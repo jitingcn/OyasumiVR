@@ -1871,6 +1871,27 @@
         },
         "title": "应用程序"
       },
+      "softwareBrightnessOverlay": {
+        "title": "软件亮度叠加层",
+        "description": "控制用于软件亮度压暗的 SteamVR 叠加层。修改会立即生效。距离过近或排序过高可能会挡住 OVR Toolkit 等其他叠加层。OyasumiVR 功能菜单的排序值为 150。",
+        "distance": {
+          "title": "距离",
+          "description": "压暗平面在头显前方的距离（米）。数值越大，一般越不容易挡住其他叠加层。"
+        },
+        "width": {
+          "title": "宽度",
+          "description": "压暗平面的宽度（米）。大视角头显若边缘没有压暗，可适当增大。"
+        },
+        "sortOrder": {
+          "title": "排序 (Sort Order)",
+          "description": "SteamVR 绘制顺序。数值越大越靠前。建议保持较低（例如 0），以便其他 UI 叠加层正常显示。"
+        },
+        "reset": {
+          "title": "恢复默认",
+          "description": "恢复为距离 3m、宽度 20m、排序 0。",
+          "action": "重置"
+        }
+      },
       "logs": {
         "openFolder": {
           "action": "打开日志文件夹",

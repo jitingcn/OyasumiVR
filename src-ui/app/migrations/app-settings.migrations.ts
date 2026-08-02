@@ -15,6 +15,7 @@ const migrations: { [v: number]: (data: any) => any } = {
   8: from7to8,
   9: from8to9,
   10: from9to10,
+  11: from10to11,
 };
 
 export function migrateAppSettings(data: any): AppSettings {
@@ -72,6 +73,16 @@ async function saveBackup(oldData: any) {
 function resetToLatest(data: any): any {
   // Reset to latest
   data = structuredClone(APP_SETTINGS_DEFAULT);
+  return data;
+}
+
+function from10to11(data: any): any {
+  data.version = 11;
+  data.softwareBrightnessOverlayDistanceM =
+    APP_SETTINGS_DEFAULT.softwareBrightnessOverlayDistanceM;
+  data.softwareBrightnessOverlayWidthM = APP_SETTINGS_DEFAULT.softwareBrightnessOverlayWidthM;
+  data.softwareBrightnessOverlaySortOrder =
+    APP_SETTINGS_DEFAULT.softwareBrightnessOverlaySortOrder;
   return data;
 }
 

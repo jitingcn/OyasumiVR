@@ -1872,6 +1872,27 @@
         },
         "title": "Application"
       },
+      "softwareBrightnessOverlay": {
+        "title": "Software Brightness Overlay",
+        "description": "Controls the SteamVR overlay used for software brightness dimming. Changes apply immediately. A plane that is too close, or a high sort order, can cover other overlays such as OVR Toolkit. OyasumiVR's own menu uses sort order 150.",
+        "distance": {
+          "title": "Distance",
+          "description": "How far in front of the headset the dimming plane is placed (meters). Larger values usually interfere less with other overlays."
+        },
+        "width": {
+          "title": "Width",
+          "description": "Width of the dimming plane in meters. Increase this if the edges of your view are not dimmed on high-FOV headsets."
+        },
+        "sortOrder": {
+          "title": "Sort Order",
+          "description": "SteamVR draw order. Higher values draw on top of other overlays. Keep this low (e.g. 0) so UI overlays stay visible."
+        },
+        "reset": {
+          "title": "Reset to defaults",
+          "description": "Restore distance 3m, width 20m, and sort order 0.",
+          "action": "Reset"
+        }
+      },
       "logs": {
         "openFolder": {
           "action": "Open Log Folder",

@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { BehaviorSubject, Observable } from 'rxjs';
+import { BehaviorSubject, Observable, combineLatest, debounceTime, distinctUntilChanged, map } from 'rxjs';
 import { info } from '@tauri-apps/plugin-log';
 import { CancellableTask } from '../../utils/cancellable-task';
 import { BrightnessTransitionTask } from './brightness-transition';
@@ -9,6 +9,9 @@ import {
   SetBrightnessOrCCTOptions,
 } from './brightness-control-models';
 import { listen } from '@tauri-apps/api/event';
+import { AppSettingsService } from '../app-settings.service';
+import { OpenVRService } from '../openvr.service';
+import { APP_SETTINGS_DEFAULT } from '../../models/settings';
 
 export const DEFAULT_SOFTWARE_BRIGHTNESS_GAMMA = 0.55;
 
@@ -27,7 +30,10 @@ export class SoftwareBrightnessControlService {
 
   public readonly brightnessStream: Observable<number> = this._brightness.asObservable();
 
-  constructor() {}
+  constructor(
+    private appSettings: AppSettingsService,
+    private openvr: OpenVRService
+  ) {}
 
   public set perceivedBrightnessAdjustmentGamma(value: number | null) {
     this._perceivedBrightnessAdjustmentGamma = value;
@@ -42,6 +48,44 @@ export class SoftwareBrightnessControlService {
     await this.setSoftwareBrightness(this.brightness);
     await listen<number>('setSoftwareBrightness', async (event) => {
       await this.setBrightness(event.payload, { cancelActiveTransition: true });
+    });
+
+    combineLatest([
+      this.appSettings.settings.pipe(
+        map((s) => ({
+          distanceM: s.softwareBrightnessOverlayDistanceM,
+          widthM: s.softwareBrightnessOverlayWidthM,
+          sortOrder: s.softwareBrightnessOverlaySortOrder,
+        })),
+        distinctUntilChanged(
+          (a, b) =>
+            a.distanceM === b.distanceM && a.widthM === b.widthM && a.sortOrder === b.sortOrder
+        )
+      ),
+      this.openvr.status,
+    ])
+      .pipe(debounceTime(100))
+      .subscribe(async ([params, status]) => {
+        if (status !== 'INITIALIZED') return;
+        await this.applyOverlayParams(params.distanceM, params.widthM, params.sortOrder);
+      });
+  }
+
+  async applyOverlayParams(distanceM: number, widthM: number, sortOrder: number) {
+    await invoke('openvr_set_brightness_overlay_params', {
+      distanceM,
+      widthM,
+      sortOrder,
+    });
+  }
+
+  resetOverlayParamsToDefaults() {
+    this.appSettings.updateSettings({
+      softwareBrightnessOverlayDistanceM:
+        APP_SETTINGS_DEFAULT.softwareBrightnessOverlayDistanceM,
+      softwareBrightnessOverlayWidthM: APP_SETTINGS_DEFAULT.softwareBrightnessOverlayWidthM,
+      softwareBrightnessOverlaySortOrder:
+        APP_SETTINGS_DEFAULT.softwareBrightnessOverlaySortOrder,
     });
   }
 
