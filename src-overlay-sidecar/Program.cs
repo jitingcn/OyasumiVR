@@ -56,16 +56,31 @@ public static class Program {
 
   private static void InitCef()
   {
+    // Own CEF root so BrowserMetrics do not land in the shared
+    // %LocalAppData%\CEF\User Data path (GitHub #168).
+    var rootCachePath = CefBrowserMetricsPruner.GetRootCachePath();
+    Directory.CreateDirectory(rootCachePath);
+    var browserMetricsPath = CefBrowserMetricsPruner.GetBrowserMetricsPath(rootCachePath);
+
+    // Clear leftover metrics before CEF starts (including the legacy shared path).
+    CefBrowserMetricsPruner.ClearDirectory(CefBrowserMetricsPruner.LegacyBrowserMetricsPath);
+    CefBrowserMetricsPruner.ClearDirectory(browserMetricsPath);
+
     var settings = new CefSettings();
-    
-    // In-memory cache - no disk persistence
+
+    // Incognito profile data; installation-level files still use RootCachePath.
     settings.CachePath = "";
-    settings.RootCachePath = "";
+    settings.RootCachePath = rootCachePath;
     settings.PersistSessionCookies = false;
-    settings.CefCommandLineArgs.Add("disable-features", "MetricsService,PersistentHistograms");
+    // Best-effort; flags alone do not stop .pma creation on current CEF.
+    settings.CefCommandLineArgs.Add("disable-metrics");
+    settings.CefCommandLineArgs.Add("disable-background-networking");
+    settings.CefCommandLineArgs.Add("disable-domain-reliability");
+    settings.CefCommandLineArgs.Add("disable-features",
+      "PersistentHistograms,UkmSamplingRate,ChromeMetrics,MetricsReporting");
     settings.CefCommandLineArgs.Add("disable-crash-reporter", "true");
     settings.CefCommandLineArgs.Add("disable-spell-checking", "true");
-    
+
     if (InReleaseMode())
     {
       settings.LogSeverity = LogSeverity.Disable;
@@ -74,6 +89,9 @@ public static class Program {
     }
 
     Cef.Initialize(settings);
+
+    // Cap growth while the sidecar stays alive.
+    CefBrowserMetricsPruner.StartPeriodicCleanup(browserMetricsPath, TimeSpan.FromSeconds(30));
   }
 
   private static void WatchMainProcess(int mainPid)
