@@ -171,14 +171,18 @@ public static class Program
       Log.Warning(e, "Could not clean up stale CEF cache directories");
     }
 
-    // Best-effort cleanup of metrics files that older builds accumulated in CEF's shared
-    // default user data directory. Files held open by another process are skipped.
-    try
+    // Best-effort cleanup of metrics files from CEF's shared default directory and
+    // this fork's former fixed cache root. Files held open by another process are skipped.
+    var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    foreach (var legacyMetricsDir in new[]
+             {
+               Path.Combine(localAppData, "CEF", "User Data", "BrowserMetrics"),
+               Path.Combine(localAppData, "OyasumiVR", "cef", "BrowserMetrics")
+             })
     {
-      var legacyMetricsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CEF", "User Data", "BrowserMetrics");
-      if (Directory.Exists(legacyMetricsDir))
+      try
       {
+        if (!Directory.Exists(legacyMetricsDir)) continue;
         foreach (var file in Directory.GetFiles(legacyMetricsDir, "*.pma"))
         {
           try
@@ -191,10 +195,10 @@ public static class Program
           }
         }
       }
-    }
-    catch (Exception e)
-    {
-      Log.Warning(e, "Could not clean up legacy CEF browser metrics files");
+      catch (Exception e)
+      {
+        Log.Warning(e, "Could not clean up legacy CEF browser metrics files in {dir}", legacyMetricsDir);
+      }
     }
   }
 

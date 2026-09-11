@@ -149,6 +149,15 @@ pub async fn openvr_set_image_brightness(
 }
 
 #[tauri::command]
+pub async fn openvr_set_brightness_overlay_params(
+    distance_m: f32,
+    width_m: f32,
+    sort_order: u32,
+) {
+    super::brightness_overlay::set_overlay_params(distance_m, width_m, sort_order).await;
+}
+
+#[tauri::command]
 pub async fn openvr_launch_binding_configuration(show_on_desktop: bool) {
     let context = OVR_CONTEXT.lock().await;
     let input = match context.as_ref() {

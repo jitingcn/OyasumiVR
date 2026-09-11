@@ -7,4 +7,4 @@ pub enum BuildFlavour {
     Steam,
 }
 
-pub const BUILD_FLAVOUR: BuildFlavour = BuildFlavour::Dev;
+pub const BUILD_FLAVOUR: BuildFlavour = BuildFlavour::Standalone;

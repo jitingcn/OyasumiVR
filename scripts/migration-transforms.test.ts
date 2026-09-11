@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 vi.mock('@tauri-apps/plugin-log', () => ({ info: vi.fn(), error: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ message: vi.fn() }));
@@ -445,4 +445,42 @@ test('v2: oldest automation schema migrates end to end through the frozen defaul
   });
   assert.deepEqual(result.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSleepModeEnable.types, ['HMD']);
   assert.equal(result.MSI_AFTERBURNER.enabled, true);
+});
+
+test('fork v11: repairs skipped lighthouse IDs without resetting saved overlay settings', async () => {
+  const [{ APP_SETTINGS_MIGRATION }, { runMigrations }] = await Promise.all([
+    import('../src-ui/app/migrations/app-settings.migrations'),
+    import('../src-shared-ts/src/migration-runner'),
+  ]);
+  const input = {
+    version: 11,
+    mqttPassword: null,
+    askForAdminOnStart: true,
+    v1LighthouseIdentifiers: {
+      'BluetoothLE#BluetoothLE00:11:22:33:44:55-aa:bb:cc:dd:ee:ff': 'BS-old',
+      '12:34:56:78:9A:BC': 'BS-modern',
+    },
+    softwareBrightnessOverlayDistanceM: 4.2,
+    softwareBrightnessOverlayWidthM: 35,
+    softwareBrightnessOverlaySortOrder: 17,
+  };
+  const original = structuredClone(input);
+  const result = await runMigrations(input, APP_SETTINGS_MIGRATION);
+  assert.equal(result.status, 'migrated');
+  if (result.status !== 'migrated') throw new Error('Expected migration to succeed');
+  expect(result.value).toEqual(
+    expect.objectContaining({
+      v1LighthouseIdentifiers: {
+        'AA:BB:CC:DD:EE:FF': 'BS-old',
+        '12:34:56:78:9A:BC': 'BS-modern',
+      },
+      softwareBrightnessOverlayDistanceM: 4.2,
+      softwareBrightnessOverlayWidthM: 35,
+      softwareBrightnessOverlaySortOrder: 17,
+      elevatedFeaturesEnabled: true,
+    })
+  );
+  assert.deepEqual(input, original);
+  const rerun = await runMigrations(result.value, APP_SETTINGS_MIGRATION);
+  assert.deepEqual(rerun, { status: 'unchanged', value: result.value });
 });

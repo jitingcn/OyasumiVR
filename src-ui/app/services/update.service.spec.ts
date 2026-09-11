@@ -10,8 +10,8 @@ const { relaunch, check } = vi.hoisted(() => ({ relaunch: vi.fn(), check: vi.fn(
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/plugin-log', () => ({ info: vi.fn(), error: vi.fn() }));
-vi.mock('../../build', () => ({ FLAVOUR: 'STANDALONE' }));
-vi.mock('src-ui/build', () => ({ FLAVOUR: 'STANDALONE' }));
+vi.mock('../../build', () => ({ FLAVOUR: 'STANDALONE', AUTOMATIC_UPDATES_ENABLED: true }));
+vi.mock('src-ui/build', () => ({ FLAVOUR: 'STANDALONE', AUTOMATIC_UPDATES_ENABLED: true }));
 vi.mock('../components/confirm-modal/confirm-modal.component', () => ({
   ConfirmModalComponent: class {},
 }));

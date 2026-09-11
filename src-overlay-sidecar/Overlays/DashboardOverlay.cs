@@ -25,6 +25,7 @@ public class DashboardOverlay : BaseWebOverlay {
       Browser!.JavascriptObjectRepository.Register("OyasumiIPCOut_Dashboard", this);
       _tooltipOverlay = new TooltipOverlay();
       OpenVR.Overlay.SetOverlayWidthInMeters(OverlayHandle, 0.45f);
+      OpenVR.Overlay.SetOverlaySortOrder(OverlayHandle, 150);
     }
     catch
     {

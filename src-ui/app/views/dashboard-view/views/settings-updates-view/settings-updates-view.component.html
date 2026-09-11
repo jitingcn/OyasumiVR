@@ -19,7 +19,21 @@
             }
           </div>
         }
-        @if (FLAVOUR === 'STANDALONE') {
+        @if (FLAVOUR === 'STANDALONE' && !AUTOMATIC_UPDATES_ENABLED) {
+          <div class="updates-disabled">
+            <div>
+              <h2 transloco="settings.updates.manualUpdates.title"></h2>
+              <p transloco="settings.updates.manualUpdates.description"></p>
+              <a
+                href="https://github.com/jitingcn/OyasumiVR"
+                target="_blank"
+                rel="noopener noreferrer"
+                transloco="settings.updates.manualUpdates.download"
+              ></a>
+            </div>
+          </div>
+        }
+        @if (FLAVOUR === 'STANDALONE' && AUTOMATIC_UPDATES_ENABLED) {
           <div class="update-checker">
             <button
               class="btn"

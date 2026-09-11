@@ -4,7 +4,7 @@ import { OneTimeFlag } from './one-time-flags';
 import { EventLogType } from './event-log-entry';
 
 export interface AppSettings {
-  version: 13;
+  version: 14;
   // General Settings
   userLanguage: string;
   userLanguagePicked: boolean;
@@ -56,6 +56,9 @@ export interface AppSettings {
   // Brightness & CCT
   cctControlEnabled: boolean;
   cctSoftwareMode: boolean;
+  softwareBrightnessOverlayDistanceM: number;
+  softwareBrightnessOverlayWidthM: number;
+  softwareBrightnessOverlaySortOrder: number;
   // HW Specific
   valveIndexMaxBrightness: number; // User limit
   bigscreenBeyondMaxBrightness: number; // User limit
@@ -95,7 +98,7 @@ export const NotificationTypes = [
 export type NotificationType = (typeof NotificationTypes)[number];
 
 export const APP_SETTINGS_DEFAULT: AppSettings = {
-  version: 13,
+  version: 14,
   // General Settings
   userLanguage: 'en',
   userLanguagePicked: false,
@@ -146,6 +149,9 @@ export const APP_SETTINGS_DEFAULT: AppSettings = {
   // Brightness & CCT
   cctControlEnabled: true,
   cctSoftwareMode: false,
+  softwareBrightnessOverlayDistanceM: 3,
+  softwareBrightnessOverlayWidthM: 20,
+  softwareBrightnessOverlaySortOrder: 0,
   // HW Specific
   valveIndexMaxBrightness: 160,
   bigscreenBeyondMaxBrightness: 150,

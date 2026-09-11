@@ -29,6 +29,8 @@ import { IPCService } from '../../../../services/ipc.service';
 import { SetDebugTranslationsRequest } from '../../../../../../src-grpc-web-client/overlay-sidecar_pb';
 import { OpenVRService } from 'src-ui/app/services/openvr.service';
 import { AppSettingsService } from '../../../../services/app-settings.service';
+import { SoftwareBrightnessControlService } from '../../../../services/brightness-control/software-brightness-control.service';
+import { APP_SETTINGS_DEFAULT } from '../../../../models/settings';
 import { FLAVOUR } from '../../../../../build';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
@@ -61,6 +63,11 @@ export class SettingsAdvancedViewComponent {
   overlayGpuAcceleration = true;
   openVrInitDelayFix = false;
   lighthousePowerOffDelay = false;
+  softwareBrightnessOverlayDistanceM =
+    APP_SETTINGS_DEFAULT.softwareBrightnessOverlayDistanceM;
+  softwareBrightnessOverlayWidthM = APP_SETTINGS_DEFAULT.softwareBrightnessOverlayWidthM;
+  softwareBrightnessOverlaySortOrder =
+    APP_SETTINGS_DEFAULT.softwareBrightnessOverlaySortOrder;
 
   constructor(
     private router: Router,
@@ -69,12 +76,16 @@ export class SettingsAdvancedViewComponent {
     private eventLogService: EventLogService,
     private ipcService: IPCService,
     private settingsService: AppSettingsService,
+    private softwareBrightnessControl: SoftwareBrightnessControlService,
     protected openvr: OpenVRService
   ) {
     this.settingsService.settings.pipe(takeUntilDestroyed()).subscribe((settings) => {
       this.overlayGpuAcceleration = settings.overlayGpuAcceleration;
       this.openVrInitDelayFix = settings.openVrInitDelayFix;
       this.lighthousePowerOffDelay = settings.lighthousePowerOffDelay;
+      this.softwareBrightnessOverlayDistanceM = settings.softwareBrightnessOverlayDistanceM;
+      this.softwareBrightnessOverlayWidthM = settings.softwareBrightnessOverlayWidthM;
+      this.softwareBrightnessOverlaySortOrder = settings.softwareBrightnessOverlaySortOrder;
     });
   }
 
@@ -324,5 +335,24 @@ export class SettingsAdvancedViewComponent {
 
   setLighthousePowerOffDelay(enabled: boolean) {
     this.settingsService.updateSettings({ lighthousePowerOffDelay: enabled });
+  }
+
+  setSoftwareBrightnessOverlayDistanceM(distanceM: number) {
+    const snapped = Math.round(distanceM * 10) / 10;
+    this.settingsService.updateSettings({ softwareBrightnessOverlayDistanceM: snapped });
+  }
+
+  setSoftwareBrightnessOverlayWidthM(widthM: number) {
+    this.settingsService.updateSettings({ softwareBrightnessOverlayWidthM: widthM });
+  }
+
+  setSoftwareBrightnessOverlaySortOrder(sortOrder: number) {
+    this.settingsService.updateSettings({
+      softwareBrightnessOverlaySortOrder: Math.round(sortOrder),
+    });
+  }
+
+  resetSoftwareBrightnessOverlayParams() {
+    this.softwareBrightnessControl.resetOverlayParamsToDefaults();
   }
 }

@@ -4,7 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { HttpClient } from '@angular/common/http';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FLAVOUR } from 'src-ui/build';
+import { AUTOMATIC_UPDATES_ENABLED, FLAVOUR } from 'src-ui/build';
 import { hshrink } from 'src-ui/app/utils/animations';
 import { UpdateService } from '../../../../services/update.service';
 import { AppSettingsService } from '../../../../services/app-settings.service';
@@ -28,6 +28,7 @@ export class SettingsUpdatesViewComponent implements OnInit {
     return this.requestInProgress || this.update.installing();
   }
   protected FLAVOUR = FLAVOUR;
+  protected AUTOMATIC_UPDATES_ENABLED = AUTOMATIC_UPDATES_ENABLED;
 
   constructor(
     private update: UpdateService,
@@ -49,9 +50,12 @@ export class SettingsUpdatesViewComponent implements OnInit {
     let changelog = '';
     try {
       changelog = await firstValueFrom(
-        this.http.get('https://raw.githubusercontent.com/Raphiiko/OyasumiVR/main/CHANGELOG.md', {
-          responseType: 'text',
-        })
+        this.http.get(
+          FLAVOUR === 'STANDALONE' && !AUTOMATIC_UPDATES_ENABLED
+            ? '/assets/CHANGELOG.md'
+            : 'https://raw.githubusercontent.com/Raphiiko/OyasumiVR/main/CHANGELOG.md',
+          { responseType: 'text' }
+        )
       );
     } catch {
       changelog = await firstValueFrom(
@@ -68,7 +72,7 @@ export class SettingsUpdatesViewComponent implements OnInit {
   }
 
   async updateOrCheck() {
-    if (this.updateOrCheckInProgress) return;
+    if (!AUTOMATIC_UPDATES_ENABLED || this.updateOrCheckInProgress) return;
     this.requestInProgress = true;
     await Promise.allSettled([
       this.updateAvailable.update ? this.update.installUpdate() : this.update.checkForUpdate(false),

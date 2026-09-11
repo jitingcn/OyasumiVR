@@ -15,6 +15,31 @@ with [SemVer](https://semver.org/) prerelease suffixes:
 - Pre-release numbering never predicts the version of the eventual stable release, and
   versions are assigned when a build is published, never before.
 
+## [26.9.0-beta.9.jitingcn.1] - 2026-09-12
+
+Unofficial Windows x64 portable fork, based on upstream `57a4281b` (`26.9.0-beta.9`).
+
+### Fixed
+
+- Ported the software brightness overlay compatibility controls to the new OpenVR wrapper
+  ([upstream #209](https://github.com/Raphiiko/OyasumiVR/issues/209)).
+  Advanced settings expose distance, width, and sort order; defaults are 3 m, 20 m, and 0.
+  The brightness overlay is hidden at full brightness. The dashboard uses sort order 150.
+- Preserved existing overlay settings and repaired the lighthouse device-ID migration skipped
+  by the older fork's conflicting settings version.
+- Retained upstream's per-process CEF cache isolation and stale-cache cleanup, and added cleanup
+  of BrowserMetrics files left in the old fork's cache directory.
+
+### Distribution
+
+- Extract the entire portable ZIP and run `OyasumiVR.exe`. Keep its DLLs and `resources`
+  directory together. Settings remain in the Windows user profile, not beside the executable;
+  back up existing OyasumiVR settings before upgrading to this prerelease.
+- Requires the Microsoft Edge WebView2 Runtime and SteamVR for VR features. The .NET runtime
+  for the overlay sidecar is included.
+- Updates are manual for this fork. Elevated components are verified with the fork's own
+  signing key; this is not a Windows Authenticode signature.
+
 ## [Unreleased]
 
 ### Added

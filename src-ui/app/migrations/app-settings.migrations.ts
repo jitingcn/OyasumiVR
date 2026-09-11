@@ -4,6 +4,13 @@ import { migrateLighthouseDeviceId } from './lighthouse-device-id';
 import { protectSecret } from '../utils/secrets';
 import { normalizeWithDefaults } from './migration-defaults';
 
+function from13to14(data: Versioned & { v1LighthouseIdentifiers?: Record<string, unknown> }): Versioned {
+  // Fork v11 added overlay settings before upstream v11 migrated lighthouse IDs.
+  migrateV1LighthouseIdentifiers(data);
+  data.version = 14;
+  return data;
+}
+
 function from12to13(data: any): any {
   data.version = 13;
   data.elevatedFeaturesEnabled = !!data.askForAdminOnStart;
@@ -20,6 +27,13 @@ async function from11to12(data: any): Promise<any> {
 
 function from10to11(data: any): any {
   data.version = 11;
+  migrateV1LighthouseIdentifiers(data);
+  return data;
+}
+
+function migrateV1LighthouseIdentifiers(
+  data: { v1LighthouseIdentifiers?: Record<string, unknown> }
+): void {
   if (data.v1LighthouseIdentifiers) {
     data.v1LighthouseIdentifiers = Object.fromEntries(
       Object.entries(data.v1LighthouseIdentifiers).map(([id, identifier]) => [
@@ -28,7 +42,6 @@ function from10to11(data: any): any {
       ])
     );
   }
-  return data;
 }
 
 function from9to10(data: any): any {
@@ -133,6 +146,7 @@ export const APP_SETTINGS_MIGRATION: MigrationDefinition<Versioned> = {
     10: from10to11,
     11: from11to12,
     12: from12to13,
+    13: from13to14,
   },
   normalizeCurrentVersion: (data) => normalizeWithDefaults(APP_SETTINGS_DEFAULT, data),
 };

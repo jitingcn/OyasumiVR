@@ -4,7 +4,7 @@ import { relaunch } from '@tauri-apps/plugin-process';
 import { ConfirmModalComponent } from '../components/confirm-modal/confirm-modal.component';
 import { ModalService } from 'src-ui/app/services/modal.service';
 import { UpdateModalComponent } from '../components/update-modal/update-modal.component';
-import { FLAVOUR } from '../../build';
+import { AUTOMATIC_UPDATES_ENABLED, FLAVOUR } from '../../build';
 import { error, info } from '@tauri-apps/plugin-log';
 import { check, Update } from '@tauri-apps/plugin-updater';
 
@@ -22,7 +22,7 @@ export class UpdateService {
   constructor(private modalService: ModalService) {}
 
   async init() {
-    if (FLAVOUR === 'STANDALONE') {
+    if (AUTOMATIC_UPDATES_ENABLED && FLAVOUR === 'STANDALONE') {
       // Check for updates every 7 days in case Oyasumi is left running for a long time.
       interval(1000 * 3600 * 24 * 7).subscribe(() => this.checkForUpdate());
       // Check for updates every 10 minutes until at least one update check has been done successfully.
@@ -37,6 +37,7 @@ export class UpdateService {
   }
 
   async checkForUpdate(showDialog = false) {
+    if (!AUTOMATIC_UPDATES_ENABLED) return;
     // Only ever check for updates in the STANDALONE flavour
     if (FLAVOUR !== 'STANDALONE') {
       this._updateAvailable.next({
