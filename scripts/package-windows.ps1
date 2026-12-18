@@ -28,12 +28,23 @@ $NshExe = if (Get-Command nsh.exe -ErrorAction SilentlyContinue) {
 }
 
 if (-not $env:PROTOC -and -not (Get-Command protoc.exe -ErrorAction SilentlyContinue)) {
-    $VendoredProtoc = Get-ChildItem -Path "$env:USERPROFILE\.cargo\registry\src" `
-        -Filter "protoc.exe" -Recurse -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -like "*protoc-bin-vendored-win32*" } |
-        Select-Object -First 1
+    $FindVendoredProtoc = {
+        Get-ChildItem -Path "$env:USERPROFILE\.cargo\registry\src" `
+            -Filter "protoc.exe" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*protoc-bin-vendored-win32*" } |
+            Select-Object -First 1
+    }
+    $VendoredProtoc = & $FindVendoredProtoc
+    if (-not $VendoredProtoc) {
+        Write-Host "== Fetching workspace crates to obtain vendored protoc.exe =="
+        cargo.exe fetch --manifest-path Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed while locating vendored protoc.exe" }
+        $VendoredProtoc = & $FindVendoredProtoc
+    }
     if ($VendoredProtoc) {
         $env:PROTOC = $VendoredProtoc.FullName
+    } elseif (-not $SkipSidecars) {
+        throw "protoc.exe not found on PATH and vendored protoc.exe could not be located"
     }
 }
 
@@ -102,7 +113,16 @@ if (-not $SkipSidecars) {
     $LauncherExe = Join-Path $RepoRoot "src-privileged-launcher\target\release\oyasumivr-privileged-launcher.exe"
 
     if (Test-Path $SidecarExe) { Copy-Item $SidecarExe -Destination $SidecarDir -Force }
-    if (Test-Path $SidecarSig) { Copy-Item $SidecarSig -Destination $SidecarDir -Force }
+    if ($env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path $SidecarExe) -and -not (Test-Path $SidecarSig)) {
+        Write-Host "== Signing elevated sidecar with tools/sign-elevated-sidecar =="
+        cargo.exe run --release --manifest-path tools\sign-elevated-sidecar\Cargo.toml -- $SidecarExe
+        if ($LASTEXITCODE -ne 0) { throw "sign-elevated-sidecar failed" }
+    }
+    if (Test-Path $SidecarSig) {
+        Copy-Item $SidecarSig -Destination $SidecarDir -Force
+    } else {
+        Write-Warning "No .minisig signature beside elevated sidecar. Signed release builds require TAURI_SIGNING_PRIVATE_KEY."
+    }
     if (Test-Path $LauncherExe) { Copy-Item $LauncherExe -Destination $LauncherDir -Force }
 }
 

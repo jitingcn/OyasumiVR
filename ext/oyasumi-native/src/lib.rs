@@ -83,9 +83,9 @@ fn discover_dashboard_icon() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn start_overlay_runtime_once() {
+fn start_overlay_runtime_once() -> Result<(), String> {
     if std::env::var_os("OYASUMI_DISABLE_VR_OVERLAY").is_some() {
-        return;
+        return Ok(());
     }
     let Some(cmd_rx) = OVERLAY_CHANNELS
         ._command_rx
@@ -93,7 +93,7 @@ fn start_overlay_runtime_once() {
         .ok()
         .and_then(|mut guard| guard.take())
     else {
-        return;
+        return Ok(());
     };
     let state_rx = OVERLAY_CHANNELS._state_rx.clone();
     let config = OverlayRuntimeConfig {
@@ -105,12 +105,14 @@ fn start_overlay_runtime_once() {
         })),
         ..OverlayRuntimeConfig::default()
     };
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("oyasumi-vr-overlay".into())
         .spawn(move || {
             let mut runtime = OverlayRuntime::new(config, state_rx, cmd_rx);
             runtime.run_blocking();
-        });
+        })
+        .map_err(|e| format!("failed to spawn oyasumi-vr-overlay thread: {e}"))?;
+    Ok(())
 }
 
 /// Primary NSH native module for OyasumiVR commands, event streaming, and overlay sync.
@@ -140,10 +142,10 @@ impl OyasumiNative {
         RUNTIME
             .spawn(async {
                 oyasumi_core::init_core_runtime().await;
-                start_overlay_runtime_once();
+                start_overlay_runtime_once()
             })
             .await
-            .map_err(|e| format!("init_core join error: {e}"))
+            .map_err(|e| format!("init_core join error: {e}"))?
     }
 
     /// Dispatches a named `oyasumi-core` or in-process VR overlay command on the Tokio runtime.

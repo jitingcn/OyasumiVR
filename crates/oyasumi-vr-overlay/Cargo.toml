@@ -1,6 +1,6 @@
 [package]
 name = "oyasumi-vr-overlay"
-description = "Windowless NSH 0.10.0 VR overlays and desktop dashboard mirror for OyasumiVR"
+description = "Windowless NSH 0.10.1 VR overlays and desktop dashboard mirror for OyasumiVR"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

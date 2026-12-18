@@ -1,5 +1,5 @@
 /**
- * Shared route identifiers for the OyasumiVR NSH 0.10.0 desktop shell.
+ * Shared route identifiers for the OyasumiVR NSH 0.10.1 desktop shell.
  * Mirrors upstream Angular AppRoutingModule paths 1:1.
  */
 export type RouteId =
