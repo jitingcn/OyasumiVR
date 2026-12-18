@@ -133,7 +133,7 @@ function ChaperoneAutomationCard(props: ChaperoneCardProps) {
             size="sm"
             icon="play"
             loading={applying()}
-            label="Test Apply"
+            label={t("comp.osc-script-code-editor.test")}
             onPress={() => {
               void handleTestApply();
             }}
@@ -156,7 +156,7 @@ export function ChaperoneAutomationsPage() {
           <Badge
             size="sm"
             tone={openvrStatus() === "INITIALIZED" ? "success" : "secondary"}
-            label={`SteamVR: ${openvrStatus()}`}
+            label={`${t("settings.troubleshooting.status.steamvr.label")}: ${t(`settings.troubleshooting.status.steamvr.${openvrStatus()}`)}`}
           />
         }
       />

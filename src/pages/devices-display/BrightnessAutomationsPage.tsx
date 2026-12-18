@@ -1,4 +1,4 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
@@ -8,59 +8,38 @@ import {
   type SunBrightnessEventAutomationConfig,
 } from "../../models";
 import {
-  activeHardwareBrightnessDriver,
-  appSettings,
   automationConfigs,
   autoSunriseTime,
   autoSunsetTime,
   brightnessAdvancedMode,
   cctBounds,
-  cctEnabled,
-  cctSoftwareMode,
-  cctTransitioning,
-  cctTransitionTarget,
-  cctValue,
   hardwareBrightness,
   hardwareBrightnessAvailable,
   hardwareBrightnessBounds,
-  hardwareBrightnessTransitioning,
-  hardwareBrightnessTransitionTarget,
   isBrightnessTransitionActive,
   isCctTransitionActive,
   setAdvancedBrightnessMode,
-  setCct,
-  setHardwareBrightness,
-  setSimpleBrightness,
-  setSoftwareBrightness,
   simpleBrightness,
-  simpleBrightnessTransitioning,
-  simpleBrightnessTransitionTarget,
   softwareBrightness,
-  softwareBrightnessTransitioning,
-  softwareBrightnessTransitionTarget,
-  triggerBrightnessCctAutomation,
-  updateAppSettings,
   updateAutomationConfig,
   updateSunriseSunsetTimes,
 } from "../../services";
 import {
-  Badge,
+  Alert,
   BrightnessSlider,
   Button,
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
-  CardTitle,
   ColorTempSlider,
-  Divider,
-  Field,
-  Icon,
+  Dialog,
+  IconButton,
   NumberInput,
   Pane,
   SectionHeader,
   SegmentedControl,
   SettingRow,
+  Spinner,
   Switch,
   TimeInput,
   type IconName,
@@ -75,13 +54,140 @@ const EVENT_ICONS: Record<BrightnessEvent, IconName> = {
   HMD_CONNECT: "glasses",
 };
 
-interface BrightnessEventCardProps {
-  event: BrightnessEvent;
+function stripHtmlTags(text: string): string {
+  return text.replace(/<[^>]+>/g, "");
 }
 
-function BrightnessEventCard(props: BrightnessEventCardProps) {
+function formatConfigSummary(
+  cfg: BrightnessEventAutomationConfig,
+  advanced: boolean,
+): string {
+  const parts: string[] = [];
+  if (cfg.changeColorTemperature) {
+    parts.push(`${cfg.colorTemperature}K`);
+  }
+  if (cfg.changeBrightness) {
+    if (advanced) {
+      parts.push(`${cfg.softwareBrightness}% / ${cfg.hardwareBrightness}%`);
+    } else {
+      parts.push(`${cfg.brightness}%`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+interface BrightnessModeInfoModalProps {
+  open: boolean;
+  initialMode: "simple" | "advanced";
+  onClose: () => void;
+}
+
+function BrightnessModeInfoModal(props: BrightnessModeInfoModalProps) {
+  const tab = signal<"simple" | "advanced">(props.initialMode);
+  const hasHardware = computed(() => hardwareBrightnessAvailable());
+
+  const modeExplanation = computed(() => {
+    const hw = hasHardware();
+    if (tab() === "simple") {
+      return stripHtmlTags(
+        t(
+          hw
+            ? "brightness-automations.modeInfoModal.simple"
+            : "brightness-automations.modeInfoModal.simpleNoHardware",
+        ),
+      );
+    }
+    return stripHtmlTags(
+      t(
+        hw
+          ? "brightness-automations.modeInfoModal.advanced"
+          : "brightness-automations.modeInfoModal.advancedNoHardware",
+      ),
+    );
+  });
+
+  return (
+    <Dialog
+      testID="brightness-mode-info-modal"
+      open={props.open}
+      size="md"
+      title={t("brightness-automations.modeInfoModal.title")}
+      showCloseButton
+      closeLabel={t("shared.modals.close")}
+      onOpen={() => tab.set(props.initialMode)}
+      onOpenChange={(event) => {
+        if (!event.open) props.onClose();
+      }}
+      footer={
+        <Button
+          testID="brightness-mode-info-close"
+          variant="secondary"
+          label={t("shared.modals.close")}
+          onPress={props.onClose}
+        />
+      }
+    >
+      <View class="gap-4">
+        <SegmentedControl<"simple" | "advanced">
+          testID="brightness-mode-info-tabs"
+          value={tab()}
+          onChange={(event) => tab.set(event.value)}
+          options={[
+            {
+              value: "simple",
+              label: t("brightness-automations.mode.simple"),
+              icon: "sun",
+            },
+            {
+              value: "advanced",
+              label: t("brightness-automations.mode.advanced"),
+              icon: "sliders",
+            },
+          ]}
+        />
+
+        <Text class="text-(length:--type-sm) text-foreground">{modeExplanation()}</Text>
+
+        <Card variant="inset" padding="sm">
+          <SettingRow
+            compact
+            showIcon
+            icon="monitor"
+            title={t("brightness-automations.modeInfoModal.hardware")}
+            description={t("brightness-automations.modeInfoModal.hardwareDescription")}
+          />
+          <SettingRow
+            compact
+            showIcon
+            icon="sun"
+            title={t("brightness-automations.modeInfoModal.software")}
+            description={t("brightness-automations.modeInfoModal.softwareDescription")}
+          />
+        </Card>
+
+        <Text class="text-(length:--type-xs) text-muted-foreground">
+          {t("brightness-automations.modeInfoModal.supportedHeadsets")}
+        </Text>
+
+        <If when={!hasHardware()}>
+          <Alert
+            tone="info"
+            description={t("brightness-automations.modeInfoModal.unsupported")}
+          />
+        </If>
+      </View>
+    </Dialog>
+  );
+}
+
+interface BrightnessEventDetailPanelProps {
+  event: BrightnessEvent;
+  onClose: () => void;
+}
+
+function BrightnessEventDetailPanel(props: BrightnessEventDetailPanelProps) {
   const config = computed<BrightnessEventAutomationConfig>(
-    () => automationConfigs().BRIGHTNESS_AUTOMATIONS[props.event]
+    () => automationConfigs().BRIGHTNESS_AUTOMATIONS[props.event],
   );
   const advanced = computed(() => brightnessAdvancedMode());
   const hwBounds = computed(() => hardwareBrightnessBounds());
@@ -90,9 +196,6 @@ function BrightnessEventCard(props: BrightnessEventCardProps) {
     const cfg = config();
     return cfg.type === "SUN" ? cfg : null;
   });
-  const isTransitioning = computed(
-    () => isBrightnessTransitionActive(props.event) || isCctTransitionActive(props.event)
-  );
 
   const patchEvent = (patch: Partial<BrightnessEventAutomationConfig>) => {
     const current = automationConfigs().BRIGHTNESS_AUTOMATIONS[props.event];
@@ -118,193 +221,311 @@ function BrightnessEventCard(props: BrightnessEventCardProps) {
   });
 
   const transitionSeconds = computed(() => Math.round(config().transitionTime / 1000));
+  const copyBrightnessLabel = computed(() =>
+    t("brightness-automations.copyBrightness").replace(/\n/g, " "),
+  );
 
   return (
-    <Card testID={`brightness-event-card-${props.event}`}>
+    <Card testID="brightness-event-detail-panel" variant="elevated">
       <CardHeader>
-        <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            <Icon
-              name={EVENT_ICONS[props.event]}
-              size={18}
-              tone={config().enabled ? "primary" : "muted-foreground"}
+        <View class="flex-row flex-wrap items-center justify-between gap-3">
+          <View class="min-w-0 flex-1 flex-row items-center gap-3">
+            <Switch
+              testID="brightness-detail-enable-switch"
+              checked={config().enabled}
+              accessibilityLabel={t(`brightness-automations.${props.event}.title`)}
+              onChange={(event) => patchEvent({ enabled: event.checked })}
             />
-            <CardTitle>{t(`brightness-automations.${props.event}.title`)}</CardTitle>
-            <If when={isTransitioning()}>
-              <Badge size="sm" tone="info" icon="activity" label="Transitioning" />
-            </If>
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-(length:--type-xs) text-muted-foreground">
+                {t("brightness-automations.detailsTitle")}
+              </Text>
+              <Text role="header" class="truncate text-(length:--type-lg) font-normal text-foreground">
+                {t(`brightness-automations.${props.event}.title`)}
+              </Text>
+            </View>
           </View>
-          <View class="flex-row items-center gap-2">
-            <Button
-              testID={`brightness-event-apply-${props.event}`}
-              variant="outline"
-              size="sm"
-              icon="play"
-              disabled={!config().changeBrightness && !config().changeColorTemperature}
-              label="Apply"
-              onPress={() => {
-                void triggerBrightnessCctAutomation(
-                  props.event,
-                  { ...config(), enabled: true },
-                  { logging: false }
-                );
-              }}
-            />
+          <View class="flex-row items-center gap-1.5 shrink-0">
             <Button
               testID={`brightness-event-reset-${props.event}`}
               variant="ghost"
               size="sm"
-              icon="rotate-ccw"
+              icon="undo"
               label={t("shared.common.resetToDefault")}
               onPress={resetEvent}
             />
-            <Switch
-              testID={`brightness-event-enable-${props.event}`}
-              checked={config().enabled}
-              accessibilityLabel={t(`brightness-automations.${props.event}.title`)}
-              onChange={(e) => patchEvent({ enabled: e.checked })}
+            <IconButton
+              testID="brightness-detail-close-btn"
+              icon="close"
+              size="sm"
+              variant="ghost"
+              accessibilityLabel={t("shared.modals.close")}
+              onPress={props.onClose}
             />
           </View>
         </View>
       </CardHeader>
 
-      <CardContent class={config().enabled ? "" : "opacity-60"}>
-        {/* Brightness Target */}
-        <SettingRow
-          compact
-          title={t("brightness-automations.changeBrightness.title")}
-          description={t("brightness-automations.changeBrightness.description")}
-          icon="sun"
-          disabled={!config().enabled}
-          bottom={
-            <If when={config().changeBrightness}>
-              <View class="gap-3 pt-1">
-                <If
-                  when={advanced()}
-                  else={
-                    <View class="gap-1.5">
-                      <BrightnessSlider
-                        testID={`brightness-event-simple-slider-${props.event}`}
-                        label={t("brightness-automations.brightness.title")}
-                        value={config().brightness}
-                        min={5}
-                        max={100}
-                        step={1}
-                        mode="simple"
-                        disabled={!config().enabled}
-                        onChange={(v) => patchEvent({ brightness: Math.round(v) })}
-                      />
-                      <View class="flex-row justify-end">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          icon="copy"
-                          disabled={!config().enabled}
-                          label="Copy current"
-                          onPress={() =>
-                            patchEvent({ brightness: Math.round(simpleBrightness()) })
-                          }
-                        />
-                      </View>
-                    </View>
+      <CardContent class="gap-4">
+        {/* Sun Event Activation Options */}
+        <If when={isSun() && sunConfig() !== null}>
+          <View class="gap-2">
+            <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
+              {t("brightness-automations.activation.category")}
+            </Text>
+            <Card variant="inset" padding="none" class="py-1.5">
+              <SettingRow
+                compact
+                title={t(
+                  props.event === "AT_SUNSET"
+                    ? "brightness-automations.activationTime.SUNSET.title"
+                    : "brightness-automations.activationTime.SUNRISE.title",
+                )}
+                description={t(
+                  props.event === "AT_SUNSET"
+                    ? "brightness-automations.activationTime.SUNSET.description"
+                    : "brightness-automations.activationTime.SUNRISE.description",
+                )}
+              >
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Switch
+                    testID={`brightness-event-auto-sun-${props.event}`}
+                    size="sm"
+                    label={t("frame-limiter.selector.auto")}
+                    checked={Boolean(sunConfig()?.autoUpdateTime)}
+                    onChange={(event) => {
+                      patchEvent({
+                        autoUpdateTime: event.checked,
+                      } as Partial<SunBrightnessEventAutomationConfig>);
+                      if (event.checked) {
+                        void updateSunriseSunsetTimes();
+                      }
+                    }}
+                  />
+                  <TimeInput
+                    testID={`brightness-event-sun-time-${props.event}`}
+                    accessibilityLabel={t(`brightness-automations.${props.event}.title`)}
+                    value={sunTimeValue()}
+                    disabled={Boolean(sunConfig()?.autoUpdateTime)}
+                    onChange={(event) =>
+                      patchEvent({
+                        activationTime: event.value,
+                      } as Partial<SunBrightnessEventAutomationConfig>)
+                    }
+                  />
+                  <IconButton
+                    testID={`brightness-event-sun-refresh-${props.event}`}
+                    icon="refresh"
+                    size="sm"
+                    variant="ghost"
+                    accessibilityLabel={t("shared.modals.refresh")}
+                    onPress={() => {
+                      void updateSunriseSunsetTimes();
+                    }}
+                  />
+                </View>
+              </SettingRow>
+
+              <SettingRow
+                compact
+                title={t("brightness-automations.onlyWhenSleepModeDisabled.title")}
+                description={t("brightness-automations.onlyWhenSleepModeDisabled.description")}
+              >
+                <Switch
+                  testID={`brightness-event-only-awake-${props.event}`}
+                  checked={Boolean(sunConfig()?.onlyWhenSleepDisabled)}
+                  accessibilityLabel={t("brightness-automations.onlyWhenSleepModeDisabled.title")}
+                  onChange={(event) =>
+                    patchEvent({
+                      onlyWhenSleepDisabled: event.checked,
+                    } as Partial<SunBrightnessEventAutomationConfig>)
                   }
-                >
-                  <View class="gap-2.5">
-                    <BrightnessSlider
-                      testID={`brightness-event-software-slider-${props.event}`}
-                      label={t("brightness-automations.softwareBrightness.title")}
-                      value={config().softwareBrightness}
-                      min={5}
-                      max={100}
-                      step={1}
-                      mode="software"
-                      disabled={!config().enabled}
-                      onChange={(v) => patchEvent({ softwareBrightness: Math.round(v) })}
-                    />
-                    <BrightnessSlider
-                      testID={`brightness-event-hardware-slider-${props.event}`}
-                      label={t("brightness-automations.hardwareBrightness.title")}
-                      value={Math.min(
-                        hwBounds()[1],
-                        Math.max(hwBounds()[0], config().hardwareBrightness)
-                      )}
-                      min={hwBounds()[0]}
-                      max={hwBounds()[1]}
-                      step={1}
-                      mode="hardware"
-                      disabled={!config().enabled}
-                      onChange={(v) => patchEvent({ hardwareBrightness: Math.round(v) })}
+                />
+              </SettingRow>
+            </Card>
+          </View>
+        </If>
+
+        {/* Brightness Section */}
+        <View class="gap-2">
+          <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
+            {t("brightness-automations.changeBrightness.category")}
+          </Text>
+          <Card variant="inset" padding="none" class="py-1.5">
+            <SettingRow
+              compact
+              title={t("brightness-automations.changeBrightness.title")}
+              description={t("brightness-automations.changeBrightness.description")}
+              bottom={
+                <If when={config().changeBrightness}>
+                  <View class="gap-3 pt-1">
+                    <If
+                      when={advanced()}
+                      else={
+                        <View class="gap-1.5">
+                          <BrightnessSlider
+                            testID={`brightness-event-simple-slider-${props.event}`}
+                            label={t("brightness-automations.brightness.title")}
+                            value={config().brightness}
+                            min={5}
+                            max={100}
+                            step={1}
+                            mode="simple"
+                            onChange={(v) => patchEvent({ brightness: Math.round(v) })}
+                          />
+                          <View class="flex-row justify-end">
+                            <Button
+                              testID={`brightness-event-copy-simple-${props.event}`}
+                              variant="secondary"
+                              size="sm"
+                              icon="copy"
+                              label={copyBrightnessLabel()}
+                              onPress={() =>
+                                patchEvent({ brightness: Math.round(simpleBrightness()) })
+                              }
+                            />
+                          </View>
+                        </View>
+                      }
+                    >
+                      <View class="gap-3" testID={`brightness-event-advanced-sliders-${props.event}`}>
+                        <View class="gap-1.5">
+                          <BrightnessSlider
+                            testID={`brightness-event-software-slider-${props.event}`}
+                            label={t("brightness-automations.softwareBrightness.title")}
+                            value={config().softwareBrightness}
+                            min={5}
+                            max={100}
+                            step={1}
+                            mode="software"
+                            onChange={(v) => patchEvent({ softwareBrightness: Math.round(v) })}
+                          />
+                          <View class="flex-row justify-end">
+                            <Button
+                              testID={`brightness-event-copy-software-${props.event}`}
+                              variant="secondary"
+                              size="sm"
+                              icon="copy"
+                              label={copyBrightnessLabel()}
+                              onPress={() =>
+                                patchEvent({ softwareBrightness: Math.round(softwareBrightness()) })
+                              }
+                            />
+                          </View>
+                        </View>
+
+                        <View class="gap-1.5">
+                          <BrightnessSlider
+                            testID={`brightness-event-hardware-slider-${props.event}`}
+                            label={t("brightness-automations.hardwareBrightness.title")}
+                            value={Math.min(
+                              hwBounds()[1],
+                              Math.max(hwBounds()[0], config().hardwareBrightness),
+                            )}
+                            min={hwBounds()[0]}
+                            max={hwBounds()[1]}
+                            step={1}
+                            mode="hardware"
+                            onChange={(v) => patchEvent({ hardwareBrightness: Math.round(v) })}
+                          />
+                          <View class="flex-row justify-end">
+                            <Button
+                              testID={`brightness-event-copy-hardware-${props.event}`}
+                              variant="secondary"
+                              size="sm"
+                              icon="copy"
+                              label={copyBrightnessLabel()}
+                              onPress={() =>
+                                patchEvent({ hardwareBrightness: Math.round(hardwareBrightness()) })
+                              }
+                            />
+                          </View>
+                        </View>
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              }
+            >
+              <Switch
+                testID={`brightness-event-change-brightness-${props.event}`}
+                checked={config().changeBrightness}
+                disabled={config().changeBrightness && !config().changeColorTemperature}
+                accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.changeBrightness.title")}`}
+                onChange={(event) => {
+                  if (!event.checked && !config().changeColorTemperature) return;
+                  patchEvent({ changeBrightness: event.checked });
+                }}
+              />
+            </SettingRow>
+          </Card>
+        </View>
+
+        {/* Colour Temperature Section */}
+        <View class="gap-2">
+          <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
+            {t("brightness-automations.changeTemperature.category")}
+          </Text>
+          <Card variant="inset" padding="none" class="py-1.5">
+            <SettingRow
+              compact
+              title={t("brightness-automations.changeTemperature.title")}
+              description={t("brightness-automations.changeTemperature.description")}
+              bottom={
+                <If when={config().changeColorTemperature}>
+                  <View class="pt-1">
+                    <ColorTempSlider
+                      testID={`brightness-event-cct-slider-${props.event}`}
+                      label={t("brightness-automations.temperature.title")}
+                      value={config().colorTemperature}
+                      min={cctBounds()[0]}
+                      max={cctBounds()[1]}
+                      step={50}
+                      onChange={(v) => patchEvent({ colorTemperature: Math.round(v) })}
                     />
                   </View>
                 </If>
-              </View>
-            </If>
-          }
-        >
-          <Switch
-            testID={`brightness-event-change-brightness-${props.event}`}
-            checked={config().changeBrightness}
-            disabled={!config().enabled}
-            accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.changeBrightness.title")}`}
-            onChange={(e) => patchEvent({ changeBrightness: e.checked })}
-          />
-        </SettingRow>
+              }
+            >
+              <Switch
+                testID={`brightness-event-change-cct-${props.event}`}
+                checked={config().changeColorTemperature}
+                disabled={config().changeColorTemperature && !config().changeBrightness}
+                accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.changeTemperature.title")}`}
+                onChange={(event) => {
+                  if (!event.checked && !config().changeBrightness) return;
+                  patchEvent({ changeColorTemperature: event.checked });
+                }}
+              />
+            </SettingRow>
+          </Card>
+        </View>
 
-        <Divider />
+        {/* Other Options (Transition) */}
+        <View class="gap-2">
+          <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
+            {t("brightness-automations.miscConfig")}
+          </Text>
+          <Card variant="inset" padding="none" class="py-1.5">
+            <SettingRow
+              compact
+              title={t("brightness-automations.transition.title")}
+              description={t("brightness-automations.transition.description")}
+            >
+              <Switch
+                testID={`brightness-event-transition-${props.event}`}
+                checked={config().transition}
+                accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.transition.title")}`}
+                onChange={(event) => patchEvent({ transition: event.checked })}
+              />
+            </SettingRow>
 
-        {/* Colour Temperature Target */}
-        <SettingRow
-          compact
-          title={t("brightness-automations.changeTemperature.title")}
-          description={t("brightness-automations.changeTemperature.description")}
-          icon="thermometer"
-          disabled={!config().enabled}
-          bottom={
-            <If when={config().changeColorTemperature}>
-              <View class="pt-1">
-                <ColorTempSlider
-                  testID={`brightness-event-cct-slider-${props.event}`}
-                  label={t("brightness-automations.temperature.title")}
-                  value={config().colorTemperature}
-                  min={cctBounds()[0]}
-                  max={cctBounds()[1]}
-                  step={50}
-                  disabled={!config().enabled}
-                  onChange={(v) => patchEvent({ colorTemperature: Math.round(v) })}
-                />
-              </View>
-            </If>
-          }
-        >
-          <Switch
-            testID={`brightness-event-change-cct-${props.event}`}
-            checked={config().changeColorTemperature}
-            disabled={!config().enabled}
-            accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.changeTemperature.title")}`}
-            onChange={(e) => patchEvent({ changeColorTemperature: e.checked })}
-          />
-        </SettingRow>
-
-        <Divider />
-
-        {/* Transition Toggle & Duration */}
-        <SettingRow
-          compact
-          title={t("brightness-automations.transition.title")}
-          description={t("brightness-automations.transition.description")}
-          icon="clock"
-          disabled={!config().enabled}
-          bottom={
             <If when={config().transition}>
-              <View class="flex-row flex-wrap items-center justify-between gap-3 pt-1">
-                <View class="min-w-0 flex-1 gap-0.5">
-                  <Text class="text-(length:--type-xs) font-medium text-foreground">
-                    {t("brightness-automations.transitionTime.title")}
-                  </Text>
-                  <Text class="text-(length:--type-xs) text-muted-foreground">
-                    {t("brightness-automations.transitionTime.description")}
-                  </Text>
-                </View>
+              <SettingRow
+                compact
+                title={t("brightness-automations.transitionTime.title")}
+                description={t("brightness-automations.transitionTime.description")}
+              >
                 <View class="flex-row items-center gap-2">
                   <NumberInput
                     testID={`brightness-event-transition-time-${props.event}`}
@@ -313,266 +534,143 @@ function BrightnessEventCard(props: BrightnessEventCardProps) {
                     min={0}
                     max={600}
                     step={1}
-                    disabled={!config().enabled}
-                    onChange={(e) => {
-                      const sec = e.value ?? 0;
+                    onChange={(event) => {
+                      const sec = event.value ?? 0;
                       patchEvent({ transitionTime: Math.max(0, Math.round(sec * 1000)) });
                     }}
-                    class="w-32"
+                    class="w-28"
                   />
                   <Text class="text-(length:--type-xs) text-muted-foreground">
                     {t("shared.time.seconds")}
                   </Text>
                 </View>
-              </View>
+              </SettingRow>
             </If>
-          }
-        >
-          <Switch
-            testID={`brightness-event-transition-${props.event}`}
-            checked={config().transition}
-            disabled={!config().enabled}
-            accessibilityLabel={`${t(`brightness-automations.${props.event}.title`)} ${t("brightness-automations.transition.title")}`}
-            onChange={(e) => patchEvent({ transition: e.checked })}
-          />
-        </SettingRow>
-
-        {/* Sun Event Options (AT_SUNSET / AT_SUNRISE) */}
-        <If when={isSun() && sunConfig() !== null}>
-          <Divider />
-          <View class="gap-2">
-            <SettingRow
-              compact
-              title={t("brightness-automations.onlyWhenSleepModeDisabled.title")}
-              description={t("brightness-automations.onlyWhenSleepModeDisabled.description")}
-              icon="moon"
-              disabled={!config().enabled}
-            >
-              <Switch
-                testID={`brightness-event-only-awake-${props.event}`}
-                checked={Boolean(sunConfig()?.onlyWhenSleepDisabled)}
-                disabled={!config().enabled}
-                accessibilityLabel={t("brightness-automations.onlyWhenSleepModeDisabled.title")}
-                onChange={(e) =>
-                  patchEvent({ onlyWhenSleepDisabled: e.checked } as Partial<SunBrightnessEventAutomationConfig>)
-                }
-              />
-            </SettingRow>
-
-            <View class="flex-row flex-wrap items-end justify-between gap-3">
-              <Field
-                label={t(
-                  props.event === "AT_SUNSET"
-                    ? "brightness-automations.activationTime.SUNSET.title"
-                    : "brightness-automations.activationTime.SUNRISE.title"
-                )}
-                description={t(
-                  props.event === "AT_SUNSET"
-                    ? "brightness-automations.activationTime.SUNSET.description"
-                    : "brightness-automations.activationTime.SUNRISE.description"
-                )}
-              >
-                <TimeInput
-                  testID={`brightness-event-sun-time-${props.event}`}
-                  accessibilityLabel={t(`brightness-automations.${props.event}.title`)}
-                  value={sunTimeValue()}
-                  disabled={!config().enabled || Boolean(sunConfig()?.autoUpdateTime)}
-                  onChange={(e) =>
-                    patchEvent({
-                      activationTime: e.value,
-                    } as Partial<SunBrightnessEventAutomationConfig>)
-                  }
-                />
-              </Field>
-
-              <View class="flex-row items-center gap-2">
-                <Switch
-                  testID={`brightness-event-auto-sun-${props.event}`}
-                  label="Auto"
-                  checked={Boolean(sunConfig()?.autoUpdateTime)}
-                  disabled={!config().enabled}
-                  onChange={(e) => {
-                    patchEvent({
-                      autoUpdateTime: e.checked,
-                    } as Partial<SunBrightnessEventAutomationConfig>);
-                    if (e.checked) {
-                      void updateSunriseSunsetTimes();
-                    }
-                  }}
-                />
-                <Button
-                  variant="outline"
-                  size="sm"
-                  icon="refresh"
-                  disabled={!config().enabled}
-                  label={t("shared.modals.refresh")}
-                  onPress={() => {
-                    void updateSunriseSunsetTimes();
-                  }}
-                />
-              </View>
-            </View>
-          </View>
-        </If>
+          </Card>
+        </View>
       </CardContent>
     </Card>
   );
 }
 
-/** Brightness & Colour Temperature Automations page with Simple/Advanced mode and live manual preview. */
+/** Brightness & Colour Temperature Automations page with header mode toggle, compact 6-event list, and detail editor. */
 export function BrightnessAutomationsPage() {
+  const selectedEvent = signal<BrightnessEvent | null>(null);
+  const modeInfoOpen = signal(false);
+
   const mode = computed<"simple" | "advanced">(() =>
-    brightnessAdvancedMode() ? "advanced" : "simple"
+    brightnessAdvancedMode() ? "advanced" : "simple",
   );
-  const hwDriver = computed(() => activeHardwareBrightnessDriver());
-  const hwBounds = computed(() => hardwareBrightnessBounds());
+
+  const toggleEventEnabled = (ev: BrightnessEvent, enabled: boolean) => {
+    const current = automationConfigs().BRIGHTNESS_AUTOMATIONS[ev];
+    updateAutomationConfig("BRIGHTNESS_AUTOMATIONS", {
+      [ev]: { ...current, enabled },
+    });
+  };
 
   return (
     <Pane scrollable testID="brightness-automations-page">
       <SectionHeader
         title={t("brightness-automations.title")}
         description={t("brightness-automations.description")}
-        icon="sun"
-        badge={
-          <Badge
-            testID="brightness-mode-badge"
-            size="sm"
-            tone={brightnessAdvancedMode() ? "primary" : "secondary"}
-            label={
-              brightnessAdvancedMode()
-                ? t("brightness-automations.mode.advanced")
-                : t("brightness-automations.mode.simple")
-            }
-          />
-        }
         actions={
-          <SegmentedControl<"simple" | "advanced">
-            testID="brightness-mode-toggle"
-            value={mode()}
-            onChange={(e) => {
-              void setAdvancedBrightnessMode(e.value === "advanced");
-            }}
-            options={[
-              {
-                value: "simple",
-                label: t("brightness-automations.mode.simple"),
-                icon: "sun",
-              },
-              {
-                value: "advanced",
-                label: t("brightness-automations.mode.advanced"),
-                icon: "sliders",
-              },
-            ]}
-          />
+          <View class="flex-row items-center gap-1.5">
+            <SegmentedControl<"simple" | "advanced">
+              testID="brightness-mode-toggle"
+              value={mode()}
+              onChange={(event) => {
+                void setAdvancedBrightnessMode(event.value === "advanced");
+              }}
+              options={[
+                {
+                  value: "simple",
+                  label: t("brightness-automations.mode.simple"),
+                  icon: "sun",
+                },
+                {
+                  value: "advanced",
+                  label: t("brightness-automations.mode.advanced"),
+                  icon: "sliders",
+                },
+              ]}
+            />
+            <IconButton
+              testID="brightness-mode-info-btn"
+              icon="question"
+              size="sm"
+              variant="ghost"
+              accessibilityLabel={t("brightness-automations.modeInfoModal.title")}
+              onPress={() => modeInfoOpen.set(true)}
+            />
+          </View>
         }
       />
 
-      {/* Live Manual Brightness & CCT Preview Card */}
-      <Card testID="brightness-live-preview-card">
-        <CardHeader>
-          <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <View class="gap-0.5">
-              <CardTitle>{t("comp.brightness-control-modal.brightness")}</CardTitle>
-              <CardDescription>
-                {hwDriver()
-                  ? `Hardware driver: ${hwDriver()!.name}`
-                  : t("brightness-automations.modeInfoModal.unsupported")}
-              </CardDescription>
-            </View>
-            <Switch
-              testID="brightness-cct-software-mode-switch"
-              size="sm"
-              label="Software CCT"
-              checked={appSettings().cctSoftwareMode}
-              onChange={(e) => updateAppSettings({ cctSoftwareMode: e.checked })}
-            />
-          </View>
-        </CardHeader>
-        <CardContent>
-          <If
-            when={brightnessAdvancedMode()}
-            else={
-              <BrightnessSlider
-                testID="brightness-live-simple-slider"
-                label={t("comp.brightness-control-modal.brightness")}
-                value={simpleBrightness()}
-                min={0}
-                max={100}
-                step={1}
-                mode="simple"
-                transitioning={simpleBrightnessTransitioning()}
-                transitionTarget={simpleBrightnessTransitionTarget() ?? undefined}
-                onChange={(v) => {
-                  void setSimpleBrightness(v);
-                }}
-              />
-            }
-          >
-            <View class="gap-3" testID="brightness-live-advanced-sliders">
-              <BrightnessSlider
-                testID="brightness-live-software-slider"
-                label={t("comp.brightness-control-modal.softwareBrightness")}
-                value={softwareBrightness()}
-                min={0}
-                max={100}
-                step={1}
-                mode="software"
-                transitioning={softwareBrightnessTransitioning()}
-                transitionTarget={softwareBrightnessTransitionTarget() ?? undefined}
-                onChange={(v) => {
-                  void setSoftwareBrightness(v);
-                }}
-              />
-              <BrightnessSlider
-                testID="brightness-live-hardware-slider"
-                label={t("comp.brightness-control-modal.hardwareBrightness")}
-                value={hardwareBrightness()}
-                min={hwBounds()[0]}
-                max={hwBounds()[1]}
-                step={1}
-                mode="hardware"
-                disabled={!hardwareBrightnessAvailable()}
-                transitioning={hardwareBrightnessTransitioning()}
-                transitionTarget={hardwareBrightnessTransitionTarget() ?? undefined}
-                onChange={(v) => {
-                  void setHardwareBrightness(v);
-                }}
-              />
-            </View>
-          </If>
+      {/* Compact 6-event .settings list */}
+      <View class="gap-2.5">
+        <Text role="header" class="text-(length:--type-base) font-medium text-foreground">
+          {t("brightness-automations.events")}
+        </Text>
 
-          <Divider />
+        <Card testID="brightness-events-card" padding="none" class="py-1.5">
+          <Each of={BrightnessEvents} key={(ev) => ev}>
+            {(ev) => {
+              const cfg = () => automationConfigs().BRIGHTNESS_AUTOMATIONS[ev()];
+              const isSelected = () => selectedEvent() === ev();
+              const isTransitioning = () =>
+                isBrightnessTransitionActive(ev()) || isCctTransitionActive(ev());
+              const summary = () => formatConfigSummary(cfg(), brightnessAdvancedMode());
 
-          <ColorTempSlider
-            testID="brightness-live-cct-slider"
-            label={t("comp.cct-control-modal.colorTemperature")}
-            value={cctValue()}
-            min={cctBounds()[0]}
-            max={cctBounds()[1]}
-            step={50}
-            disabled={!cctEnabled() && !cctSoftwareMode()}
-            transitioning={cctTransitioning()}
-            transitionTarget={cctTransitionTarget() ?? undefined}
-            onChange={(v) => {
-              void setCct(v);
+              return (
+                <SettingRow
+                  testID={`brightness-event-row-${ev()}`}
+                  compact
+                  showIcon
+                  icon={EVENT_ICONS[ev()]}
+                  iconTone={cfg().enabled ? "primary" : "muted-foreground"}
+                  title={t(`brightness-automations.${ev()}.title`)}
+                >
+                  <View class="flex-row items-center gap-2">
+                    <If when={isTransitioning()}>
+                      <Spinner size="sm" />
+                    </If>
+                    <Button
+                      testID={`brightness-event-edit-${ev()}`}
+                      variant={isSelected() ? "primary" : "secondary"}
+                      size="sm"
+                      trailingIcon="settings"
+                      label={summary()}
+                      accessibilityLabel={`${t(`brightness-automations.${ev()}.title`)} ${summary()}`}
+                      onPress={() => selectedEvent.set(isSelected() ? null : ev())}
+                    />
+                    <Switch
+                      testID={`brightness-event-enable-${ev()}`}
+                      checked={cfg().enabled}
+                      accessibilityLabel={t(`brightness-automations.${ev()}.title`)}
+                      onChange={(event) => toggleEventEnabled(ev(), event.checked)}
+                    />
+                  </View>
+                </SettingRow>
+              );
             }}
-          />
-        </CardContent>
-      </Card>
-
-      {/* Automation Event Cards */}
-      <View class="gap-3">
-        <View class="flex-row items-center gap-2">
-          <Icon name="sliders" size={16} tone="primary" />
-          <Text role="header" class="text-(length:--type-base) font-semibold text-foreground">
-            {t("brightness-automations.events")}
-          </Text>
-        </View>
-        <Each of={BrightnessEvents} key={(ev) => ev}>
-          {(ev) => <BrightnessEventCard event={ev()} />}
-        </Each>
+          </Each>
+        </Card>
       </View>
+
+      {/* Selected Event Detail Configuration Panel */}
+      <If when={selectedEvent() !== null}>
+        <BrightnessEventDetailPanel
+          event={selectedEvent()!}
+          onClose={() => selectedEvent.set(null)}
+        />
+      </If>
+
+      <BrightnessModeInfoModal
+        open={modeInfoOpen()}
+        initialMode={mode()}
+        onClose={() => modeInfoOpen.set(false)}
+      />
     </Pane>
   );
 }

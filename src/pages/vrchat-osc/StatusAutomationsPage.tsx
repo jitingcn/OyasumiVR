@@ -42,7 +42,7 @@ export function StatusAutomationsPage() {
       <SectionHeader
         icon="user"
         title={t("status-automations.title")}
-        description={t("status-automations.description")}
+        description={t("status-automations.general.description")}
       />
 
       <VrchatLoginGuard testID="status-automations-login-guard" />
@@ -54,12 +54,12 @@ export function StatusAutomationsPage() {
         options={[
           {
             value: "playerCount",
-            label: t("status-automations.playerCount.title"),
+            label: t("status-automations.tabs.playerLimit"),
             icon: "users",
           },
           {
             value: "generalEvents",
-            label: t("status-automations.generalEvents.title"),
+            label: t("status-automations.tabs.general"),
             icon: "moon",
           },
         ]}
@@ -68,41 +68,42 @@ export function StatusAutomationsPage() {
       <If when={activeTab() === "playerCount"}>
         <Card testID="status-player-count-card">
           <CardHeader>
-            <CardTitle>{t("status-automations.playerCount.title")}</CardTitle>
-            <CardDescription>{t("status-automations.playerCount.description")}</CardDescription>
+            <CardTitle>{t("status-automations.tabs.playerLimit")}</CardTitle>
+            <CardDescription>{t("status-automations.playerLimit.description")}</CardDescription>
           </CardHeader>
           <CardContent>
             <SettingRow
-              title={t("status-automations.playerCount.enable")}
+              title={t("status-automations.playerLimit.enable.title")}
+              description={t("status-automations.playerLimit.enable.description")}
               icon="users"
             >
               <Switch
                 testID="status-player-count-enabled"
-                accessibilityLabel={t("status-automations.playerCount.enable")}
+                accessibilityLabel={t("status-automations.playerLimit.enable.title")}
                 checked={playerCfg().enabled}
                 onChange={(e) => updatePlayer({ enabled: e.checked })}
               />
             </SettingRow>
 
             <SettingRow
-              title={t("status-automations.playerCount.onlyIfSleepModeEnabled")}
+              title={t("status-automations.playerLimit.onlyIfSleepModeEnabled")}
               icon="moon"
             >
               <Switch
                 testID="status-player-count-sleep-only"
-                accessibilityLabel={t("status-automations.playerCount.onlyIfSleepModeEnabled")}
+                accessibilityLabel={t("status-automations.playerLimit.onlyIfSleepModeEnabled")}
                 checked={playerCfg().onlyIfSleepModeEnabled}
                 onChange={(e) => updatePlayer({ onlyIfSleepModeEnabled: e.checked })}
               />
             </SettingRow>
 
             <SettingRow
-              title={t("status-automations.playerCount.playerLimit")}
+              title={t("status-automations.playerLimit.playerLimit")}
               icon="sliders"
             >
               <NumberInput
                 testID="status-player-count-limit"
-                accessibilityLabel={t("status-automations.playerCount.playerLimit")}
+                accessibilityLabel={t("status-automations.playerLimit.playerLimit")}
                 value={playerCfg().limit}
                 min={1}
                 max={80}
@@ -120,21 +121,24 @@ export function StatusAutomationsPage() {
 
             <View class="gap-3">
               <Text class="text-(length:--type-sm) font-semibold text-foreground">
-                {t("status-automations.playerCount.belowLimit")}
+                {t("status-automations.playerLimit.belowLimit.title")}
               </Text>
-              <SettingRow title={t("status-automations.status")} icon="activity">
+              <SettingRow
+                title={t("status-automations.playerLimit.belowLimit.description.status")}
+                icon="activity"
+              >
                 <Switch
                   testID="status-below-limit-enabled"
-                  accessibilityLabel="Change status below limit"
+                  accessibilityLabel={t("status-automations.playerLimit.belowLimit.description.status")}
                   checked={playerCfg().statusBelowLimitEnabled}
                   onChange={(e) => updatePlayer({ statusBelowLimitEnabled: e.checked })}
                 />
               </SettingRow>
               <If when={playerCfg().statusBelowLimitEnabled}>
-                <Field label={t("status-automations.status")}>
+                <Field label={t("status-automations.playerLimit.belowLimit.description.status")}>
                   <Select
                     testID="status-below-limit-select"
-                    accessibilityLabel="Status below limit"
+                    accessibilityLabel={t("status-automations.playerLimit.belowLimit.description.status")}
                     items={VRC_STATUS_SELECT_ITEMS}
                     value={playerCfg().statusBelowLimit}
                     onChange={(e) => {
@@ -143,10 +147,13 @@ export function StatusAutomationsPage() {
                   />
                 </Field>
               </If>
-              <SettingRow title={t("status-automations.statusMessage")} icon="edit">
+              <SettingRow
+                title={t("status-automations.playerLimit.belowLimit.description.statusMessage")}
+                icon="edit"
+              >
                 <Switch
                   testID="status-msg-below-limit-enabled"
-                  accessibilityLabel="Change status message below limit"
+                  accessibilityLabel={t("status-automations.playerLimit.belowLimit.description.statusMessage")}
                   checked={playerCfg().statusMessageBelowLimitEnabled}
                   onChange={(e) => updatePlayer({ statusMessageBelowLimitEnabled: e.checked })}
                 />
@@ -155,7 +162,7 @@ export function StatusAutomationsPage() {
                 <Input
                   testID="status-msg-below-limit-input"
                   value={playerCfg().statusMessageBelowLimit}
-                  placeholder={t("status-automations.statusMessagePlaceholder")}
+                  placeholder={t("status-automations.playerLimit.belowLimit.description.statusMessage")}
                   onChange={(e) => updatePlayer({ statusMessageBelowLimit: e.value.slice(0, 32) })}
                 />
               </If>
@@ -165,21 +172,24 @@ export function StatusAutomationsPage() {
 
             <View class="gap-3">
               <Text class="text-(length:--type-sm) font-semibold text-foreground">
-                {t("status-automations.playerCount.atLimitOrAbove")}
+                {t("status-automations.playerLimit.atLimitOrAbove.title")}
               </Text>
-              <SettingRow title={t("status-automations.status")} icon="activity">
+              <SettingRow
+                title={t("status-automations.playerLimit.atLimitOrAbove.description.status")}
+                icon="activity"
+              >
                 <Switch
                   testID="status-above-limit-enabled"
-                  accessibilityLabel="Change status at or above limit"
+                  accessibilityLabel={t("status-automations.playerLimit.atLimitOrAbove.description.status")}
                   checked={playerCfg().statusAtLimitOrAboveEnabled}
                   onChange={(e) => updatePlayer({ statusAtLimitOrAboveEnabled: e.checked })}
                 />
               </SettingRow>
               <If when={playerCfg().statusAtLimitOrAboveEnabled}>
-                <Field label={t("status-automations.status")}>
+                <Field label={t("status-automations.playerLimit.atLimitOrAbove.description.status")}>
                   <Select
                     testID="status-above-limit-select"
-                    accessibilityLabel="Status at or above limit"
+                    accessibilityLabel={t("status-automations.playerLimit.atLimitOrAbove.description.status")}
                     items={VRC_STATUS_SELECT_ITEMS}
                     value={playerCfg().statusAtLimitOrAbove}
                     onChange={(e) => {
@@ -188,10 +198,13 @@ export function StatusAutomationsPage() {
                   />
                 </Field>
               </If>
-              <SettingRow title={t("status-automations.statusMessage")} icon="edit">
+              <SettingRow
+                title={t("status-automations.playerLimit.atLimitOrAbove.description.statusMessage")}
+                icon="edit"
+              >
                 <Switch
                   testID="status-msg-above-limit-enabled"
-                  accessibilityLabel="Change status message at or above limit"
+                  accessibilityLabel={t("status-automations.playerLimit.atLimitOrAbove.description.statusMessage")}
                   checked={playerCfg().statusMessageAtLimitOrAboveEnabled}
                   onChange={(e) => updatePlayer({ statusMessageAtLimitOrAboveEnabled: e.checked })}
                 />
@@ -200,7 +213,7 @@ export function StatusAutomationsPage() {
                 <Input
                   testID="status-msg-above-limit-input"
                   value={playerCfg().statusMessageAtLimitOrAbove}
-                  placeholder={t("status-automations.statusMessagePlaceholder")}
+                  placeholder={t("status-automations.playerLimit.atLimitOrAbove.description.statusMessage")}
                   onChange={(e) =>
                     updatePlayer({ statusMessageAtLimitOrAbove: e.value.slice(0, 32) })
                   }
@@ -215,13 +228,16 @@ export function StatusAutomationsPage() {
         <View class="gap-4" testID="status-general-events-section">
           <Card>
             <CardHeader>
-              <CardTitle>{t("shared.events.sleepModeEnabled")}</CardTitle>
+              <CardTitle>{t("status-automations.general.onSleepEnable.title")}</CardTitle>
             </CardHeader>
             <CardContent>
-              <SettingRow title={t("status-automations.status")} icon="moon">
+              <SettingRow
+                title={t("status-automations.general.onSleepEnable.description.status")}
+                icon="moon"
+              >
                 <Switch
                   testID="status-sleep-enable-switch"
-                  accessibilityLabel="Change status on sleep mode enable"
+                  accessibilityLabel={t("status-automations.general.onSleepEnable.description.status")}
                   checked={generalCfg().changeStatusOnSleepModeEnable}
                   onChange={(e) => updateGeneral({ changeStatusOnSleepModeEnable: e.checked })}
                 />
@@ -229,7 +245,7 @@ export function StatusAutomationsPage() {
               <If when={generalCfg().changeStatusOnSleepModeEnable}>
                 <Select
                   testID="status-sleep-enable-select"
-                  accessibilityLabel="Status on sleep enable"
+                  accessibilityLabel={t("status-automations.general.onSleepEnable.description.status")}
                   items={VRC_STATUS_SELECT_ITEMS}
                   value={generalCfg().statusOnSleepModeEnable}
                   onChange={(e) => {
@@ -237,10 +253,13 @@ export function StatusAutomationsPage() {
                   }}
                 />
               </If>
-              <SettingRow title={t("status-automations.statusMessage")} icon="edit">
+              <SettingRow
+                title={t("status-automations.general.onSleepEnable.description.statusMessage")}
+                icon="edit"
+              >
                 <Switch
                   testID="status-msg-sleep-enable-switch"
-                  accessibilityLabel="Change status message on sleep enable"
+                  accessibilityLabel={t("status-automations.general.onSleepEnable.description.statusMessage")}
                   checked={generalCfg().changeStatusMessageOnSleepModeEnable}
                   onChange={(e) =>
                     updateGeneral({ changeStatusMessageOnSleepModeEnable: e.checked })
@@ -261,13 +280,16 @@ export function StatusAutomationsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>{t("shared.events.sleepModeDisabled")}</CardTitle>
+              <CardTitle>{t("status-automations.general.onSleepDisable.title")}</CardTitle>
             </CardHeader>
             <CardContent>
-              <SettingRow title={t("status-automations.status")} icon="sun">
+              <SettingRow
+                title={t("status-automations.general.onSleepDisable.description.status")}
+                icon="sun"
+              >
                 <Switch
                   testID="status-sleep-disable-switch"
-                  accessibilityLabel="Change status on sleep mode disable"
+                  accessibilityLabel={t("status-automations.general.onSleepDisable.description.status")}
                   checked={generalCfg().changeStatusOnSleepModeDisable}
                   onChange={(e) => updateGeneral({ changeStatusOnSleepModeDisable: e.checked })}
                 />
@@ -275,7 +297,7 @@ export function StatusAutomationsPage() {
               <If when={generalCfg().changeStatusOnSleepModeDisable}>
                 <Select
                   testID="status-sleep-disable-select"
-                  accessibilityLabel="Status on sleep disable"
+                  accessibilityLabel={t("status-automations.general.onSleepDisable.description.status")}
                   items={VRC_STATUS_SELECT_ITEMS}
                   value={generalCfg().statusOnSleepModeDisable}
                   onChange={(e) => {
@@ -283,10 +305,13 @@ export function StatusAutomationsPage() {
                   }}
                 />
               </If>
-              <SettingRow title={t("status-automations.statusMessage")} icon="edit">
+              <SettingRow
+                title={t("status-automations.general.onSleepDisable.description.statusMessage")}
+                icon="edit"
+              >
                 <Switch
                   testID="status-msg-sleep-disable-switch"
-                  accessibilityLabel="Change status message on sleep disable"
+                  accessibilityLabel={t("status-automations.general.onSleepDisable.description.statusMessage")}
                   checked={generalCfg().changeStatusMessageOnSleepModeDisable}
                   onChange={(e) =>
                     updateGeneral({ changeStatusMessageOnSleepModeDisable: e.checked })
@@ -307,13 +332,16 @@ export function StatusAutomationsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>{t("shared.events.sleepPreparation")}</CardTitle>
+              <CardTitle>{t("status-automations.general.onSleepPreparation.title")}</CardTitle>
             </CardHeader>
             <CardContent>
-              <SettingRow title={t("status-automations.status")} icon="bed">
+              <SettingRow
+                title={t("status-automations.general.onSleepPreparation.description.status")}
+                icon="bed"
+              >
                 <Switch
                   testID="status-sleep-prep-switch"
-                  accessibilityLabel="Change status on sleep preparation"
+                  accessibilityLabel={t("status-automations.general.onSleepPreparation.description.status")}
                   checked={generalCfg().changeStatusOnSleepPreparation}
                   onChange={(e) => updateGeneral({ changeStatusOnSleepPreparation: e.checked })}
                 />
@@ -321,7 +349,7 @@ export function StatusAutomationsPage() {
               <If when={generalCfg().changeStatusOnSleepPreparation}>
                 <Select
                   testID="status-sleep-prep-select"
-                  accessibilityLabel="Status on sleep preparation"
+                  accessibilityLabel={t("status-automations.general.onSleepPreparation.description.status")}
                   items={VRC_STATUS_SELECT_ITEMS}
                   value={generalCfg().statusOnSleepPreparation}
                   onChange={(e) => {
@@ -329,10 +357,13 @@ export function StatusAutomationsPage() {
                   }}
                 />
               </If>
-              <SettingRow title={t("status-automations.statusMessage")} icon="edit">
+              <SettingRow
+                title={t("status-automations.general.onSleepPreparation.description.statusMessage")}
+                icon="edit"
+              >
                 <Switch
                   testID="status-msg-sleep-prep-switch"
-                  accessibilityLabel="Change status message on sleep preparation"
+                  accessibilityLabel={t("status-automations.general.onSleepPreparation.description.statusMessage")}
                   checked={generalCfg().changeStatusMessageOnSleepPreparation}
                   onChange={(e) =>
                     updateGeneral({ changeStatusMessageOnSleepPreparation: e.checked })

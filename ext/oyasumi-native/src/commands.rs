@@ -720,6 +720,21 @@ pub(crate) async fn dispatch(
             let _ = overlay_tx.try_send(OverlayCommand::ShowTooltip { text });
             Ok(Value::Null)
         }
+        "overlay_set_interact" => {
+            let left_down: bool = opt(&args, &["leftDown", "left_down"])?.unwrap_or(false);
+            let right_down: bool = opt(&args, &["rightDown", "right_down"])?.unwrap_or(false);
+            let _ = overlay_tx.try_send(OverlayCommand::SetInteractState {
+                left_down,
+                right_down,
+            });
+            Ok(Value::Null)
+        }
+        "overlay_indicate_presence" => {
+            let device_ids: Vec<u32> =
+                opt(&args, &["deviceIds", "device_ids"])?.unwrap_or_default();
+            let _ = overlay_tx.try_send(OverlayCommand::IndicatePresence { device_ids });
+            Ok(Value::Null)
+        }
 
         other => Err(format!("unknown oyasumi-core command '{other}'")),
     }

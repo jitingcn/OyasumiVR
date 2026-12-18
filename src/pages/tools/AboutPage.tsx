@@ -171,14 +171,14 @@ function handleOpenExternal(url: string, label: string): void {
   void openUrl(url)
     .then((result) => {
       if (!result.opened) {
-        showToast("Could not open link", {
+        showToast(t("toasts.clipboard.failed"), {
           description: `${label} (${url})`,
           tone: "warning",
         });
       }
     })
     .catch(() => {
-      showToast("Could not open link", {
+      showToast(t("toasts.clipboard.failed"), {
         description: `${label} (${url})`,
         tone: "warning",
       });
@@ -194,7 +194,7 @@ export function AboutPage() {
       <SectionHeader
         testID="about-header"
         icon="moon"
-        title={t("dashboard-navbar.about")}
+        title={t("comp.dashboard-navbar.about")}
         description={t("shared.logo.tagline")}
         badge={<Badge testID="about-nsh-badge" label="NSH 0.10.1" tone="primary" icon="sparkles" />}
         actions={
@@ -203,7 +203,7 @@ export function AboutPage() {
             variant="outline"
             size="sm"
             icon="arrow-left"
-            label="Back to Dashboard"
+            label={t("comp.dashboard-navbar.overview")}
             onPress={() => navigateTo("overview")}
           />
         }
@@ -330,13 +330,13 @@ export function AboutPage() {
                 <CardTitle>{t("about.translations")}</CardTitle>
                 <Badge
                   testID="about-locale-count-badge"
-                  label={`${SUPPORTED_LOCALES.length} locales`}
+                  label={`${SUPPORTED_LOCALES.length} ${t("about.translations")}`}
                   tone="secondary"
                   size="sm"
                 />
               </View>
               <CardDescription>
-                Bundled community languages and translation contributors.
+                {t("settings.translationAndData.translation.contribute.description")}
               </CardDescription>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -447,8 +447,8 @@ export function AboutPage() {
                     variant="ghost"
                     size="sm"
                     icon="external-link"
-                    label="Project"
-                    accessibilityLabel={`Open ${entry().name} website`}
+                    label={t("shared.modals.open")}
+                    accessibilityLabel={`${t("shared.modals.open")} ${entry().name}`}
                     onPress={() => handleOpenExternal(entry().url, entry().name)}
                   />
                 </View>

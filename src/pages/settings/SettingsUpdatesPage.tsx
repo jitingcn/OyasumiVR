@@ -87,20 +87,41 @@ export function SettingsUpdatesPage(_props: SettingsPageProps) {
           : t("settings.updates.status.notChecked");
       case "downloading":
         return update
-          ? `Downloading v${update.version}...`
+          ? stripHtml(t("settings.updates.status.installing", { version: update.version }))
           : t("settings.updates.status.checking");
       case "ready":
         return update
-          ? `v${update.version} downloaded and ready to install.`
+          ? stripHtml(t("settings.updates.status.available", { version: update.version }))
           : t("settings.updates.status.upToDate");
       case "installing":
         return update
           ? stripHtml(t("settings.updates.status.installing", { version: update.version }))
-          : "Installing update...";
+          : t("settings.updates.status.checking");
       case "error":
-        return updateError() ?? "Update check failed.";
+        return updateError() ?? t("toasts.update.checkFailed.title");
       default:
         return t("settings.updates.status.notChecked");
+    }
+  });
+
+  const statusBadgeLabel = computed(() => {
+    switch (updateStatus()) {
+      case "upToDate":
+        return t("steamFrame.details.upToDate");
+      case "checking":
+        return t("settings.updates.status.checking");
+      case "available":
+      case "ready":
+        return t("comp.update-modal.title");
+      case "downloading":
+      case "installing":
+        return t("steamFrame.details.updating");
+      case "error":
+        return t("toasts.update.installFailed.title");
+      case "disabled":
+        return channelLabel();
+      default:
+        return t("settings.updates.title");
     }
   });
 
@@ -129,7 +150,7 @@ export function SettingsUpdatesPage(_props: SettingsPageProps) {
         <Alert
           testID="updates-error-alert"
           tone="destructive"
-          title="Update Error"
+          title={t("toasts.update.installFailed.title")}
           description={updateError() ?? ""}
         />
       </If>
@@ -144,7 +165,7 @@ export function SettingsUpdatesPage(_props: SettingsPageProps) {
             </View>
             <Badge
               testID="updates-status-badge"
-              label={updateStatus()}
+              label={statusBadgeLabel()}
               tone={statusTone(updateStatus())}
             />
           </View>

@@ -61,10 +61,12 @@ function App() {
     <Window
       id="main"
       title="OyasumiVR"
+      titleBar={{ style: "hidden", controls: "app" }}
       open={mainWindowOpen()}
       closeOnPress={false}
-      defaultSize={{ width: 1200, height: 800 }}
-      minSize={{ width: 960, height: 640 }}
+      defaultSize={{ width: 980, height: 662 }}
+      minSize={{ width: 980, height: 662 }}
+      restoreBounds
       ref={(node) => {
         mainWindowRef = node;
       }}

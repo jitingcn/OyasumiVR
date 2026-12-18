@@ -129,17 +129,13 @@ export function FrameLimiterPage() {
   const confirmAddApplication = () => {
     const appId = newAppId();
     const label = newAppLabel().trim();
-    if (appId === null || !Number.isInteger(appId) || appId <= 0) {
-      addError.set("Enter a valid numeric Steam App ID.");
-      return;
-    }
-    if (!label) {
-      addError.set("Enter an application name.");
+    if (appId === null || !Number.isInteger(appId) || appId <= 0 || !label) {
+      addError.set(t("frame-limiter.add-application-modal.instruction"));
       return;
     }
     const existing = frameLimitConfig().configs;
     if (existing.some((c) => c.appId === appId)) {
-      addError.set("This application is already configured.");
+      addError.set(t("frame-limiter.add-application-modal.instruction"));
       return;
     }
 
@@ -189,7 +185,7 @@ export function FrameLimiterPage() {
             label={
               hmdRefreshRate() !== null
                 ? `${Math.round(hmdRefreshRate()!)} Hz`
-                : `SteamVR: ${openvrStatus()}`
+                : `${t("settings.troubleshooting.status.steamvr.label")}: ${t(`settings.troubleshooting.status.steamvr.${openvrStatus()}`)}`
             }
           />
         }
@@ -261,7 +257,7 @@ export function FrameLimiterPage() {
                       <View class="min-w-0 flex-1 flex-row items-center gap-2">
                         <Icon name="gauge" size={18} tone="primary" />
                         <CardTitle>{app().appLabel}</CardTitle>
-                        <Badge size="sm" tone="secondary" label={`AppID ${app().appId}`} />
+                        <Badge size="sm" tone="secondary" label={`#${app().appId}`} />
                         <If when={liveLimit() !== null}>
                           <Badge
                             size="sm"
@@ -364,7 +360,7 @@ export function FrameLimiterPage() {
                       title={t("frame-limiter.frameLimits")}
                       description={
                         openvrStatus() === "INITIALIZED"
-                          ? "Apply a frame limit immediately to this application."
+                          ? undefined
                           : t("frame-limiter.directControlRequiresSteamVR")
                       }
                       icon="play"
@@ -428,7 +424,7 @@ export function FrameLimiterPage() {
         <View class="gap-3">
           <View class="gap-1.5">
             <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
-              Presets
+              {t("frame-limiter.add-application-modal.title")}
             </Text>
             <View class="flex-row flex-wrap gap-2">
               <Each of={FrameLimiterPresets} key={(p) => p.appId}>
@@ -451,10 +447,10 @@ export function FrameLimiterPage() {
           </View>
 
           <View class="flex-row flex-wrap gap-3">
-            <Field label="App ID" required class="w-40">
+            <Field label="Steam App ID" required class="w-40">
               <NumberInput
                 testID="frame-limiter-add-appid"
-                accessibilityLabel="App ID"
+                accessibilityLabel="Steam App ID"
                 value={newAppId()}
                 min={1}
                 step={1}
@@ -464,11 +460,11 @@ export function FrameLimiterPage() {
                 }}
               />
             </Field>
-            <Field label="Application Name" required class="min-w-44 flex-1">
+            <Field label={t("frame-limiter.add-application-modal.title")} required class="min-w-44 flex-1">
               <Input
                 testID="frame-limiter-add-appname"
-                accessibilityLabel="Application Name"
-                placeholder="e.g. Resonite"
+                accessibilityLabel={t("frame-limiter.add-application-modal.title")}
+                placeholder="Resonite"
                 value={newAppLabel()}
                 onChange={(e) => {
                   newAppLabel.set(e.value);
@@ -521,7 +517,7 @@ export function FrameLimiterPage() {
         title={t("frame-limiter.removeLimiter")}
         description={
           removeTarget()
-            ? `Remove frame limit rules for ${removeTarget()!.appLabel} (${removeTarget()!.appId})?`
+            ? `${removeTarget()!.appLabel} (#${removeTarget()!.appId})`
             : ""
         }
         confirmLabel={t("frame-limiter.removeLimiter")}

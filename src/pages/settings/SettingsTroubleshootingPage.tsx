@@ -140,7 +140,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
   const handleSave = async () => {
     const target = savePath().trim();
     if (!target) {
-      errorMessage.set("Specify a file path to save the debug report.");
+      errorMessage.set(t("settings.troubleshooting.debugReport.saveFailed"));
       return;
     }
     errorMessage.set(null);
@@ -199,7 +199,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
                 variant="primary"
                 icon="bug"
                 loading={debugReportPending()}
-                label="Generate Report"
+                label={t("settings.troubleshooting.support.debugReport.action")}
                 onPress={() => {
                   void handleGenerate();
                 }}
@@ -211,7 +211,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
               variant="outline"
               icon="trash"
               disabled={debugReportPending()}
-              label="Discard"
+              label={t("comp.event-log.clearLog")}
               onPress={() => {
                 void handleDiscard();
               }}
@@ -346,7 +346,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
           >
             <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="text-(length:--type-sm) font-medium text-foreground">
-                Debug report ready
+                {t("settings.troubleshooting.support.debugReport.title")}
               </Text>
               <If when={lastDebugReport()?.sizeBytes !== undefined}>
                 <Badge
@@ -359,7 +359,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
             <Field label={t("settings.troubleshooting.debugReport.failed.save")}>
               <Input
                 testID="debug-report-save-path-input"
-                accessibilityLabel="Debug report save path"
+                accessibilityLabel={t("settings.troubleshooting.debugReport.failed.save")}
                 value={savePath()}
                 onChange={(event) => savePath.set(event.value)}
               />
@@ -450,13 +450,13 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
       },
       {
         id: "store",
-        label: "Store Recovery",
+        label: t("settings.translationAndData.persistentData.title"),
         value:
           fallbacks.length > 0
-            ? `Fallback (${fallbacks.join(", ")})`
+            ? fallbacks.join(", ")
             : storesLoaded()
-              ? "Healthy"
-              : "Idle",
+              ? t("comp.main-status-bar.active")
+              : t("comp.main-status-bar.inactive"),
         tone: fallbacks.length > 0 ? "warning" : storesLoaded() ? "success" : "secondary",
         icon: "database",
       },
@@ -480,7 +480,7 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
       if (lastMaintenanceToastId !== null) {
         dismissToast(lastMaintenanceToastId);
       }
-      lastMaintenanceToastId = showToast(`${successTitle} failed`, {
+      lastMaintenanceToastId = showToast(t("toasts.persistentData.failed.title"), {
         description: err instanceof Error ? err.message : String(err),
         tone: "destructive",
       });
@@ -526,7 +526,6 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
       <Card testID="troubleshooting-status-card">
         <CardHeader>
           <CardTitle>{t("settings.troubleshooting.status.title")}</CardTitle>
-          <CardDescription>Live runtime status for core VR, network, and storage subsystems.</CardDescription>
         </CardHeader>
         <CardContent>
           <View testID="troubleshooting-status-grid" class="flex-row flex-wrap gap-3">
@@ -579,12 +578,12 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
               icon="trash"
               loading={busyTool() === "image-cache"}
               disabled={busyTool() !== null}
-              label="Clear Image Cache"
+              label={t("settings.translationAndData.persistentData.clearData")}
               onPress={() => {
                 void runMaintenanceAction(
                   "image-cache",
                   () => invokeCore("clean_image_cache", { onlyExpired: false }),
-                  "Image cache cleared"
+                  t("toasts.persistentData.cleared")
                 );
               }}
             />
@@ -604,12 +603,12 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
               icon="trash"
               loading={busyTool() === "clear-logs"}
               disabled={busyTool() !== null}
-              label="Clear Log Files"
+              label={t("settings.translationAndData.persistentData.clearData")}
               onPress={() => {
                 void runMaintenanceAction(
                   "clear-logs",
                   () => invokeCore("clear_log_files"),
-                  "Log files cleared"
+                  t("toasts.persistentData.cleared")
                 );
               }}
             />
@@ -634,7 +633,7 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
                 void runMaintenanceAction(
                   "reregister-manifest",
                   () => reregisterManifest(),
-                  "SteamVR manifest reregistered"
+                  t("toasts.vrManifestReregister.success.title")
                 );
               }}
             />
@@ -658,8 +657,8 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
           <Divider />
 
           <SettingRow
-            title="Reset Lighthouse Bluetooth"
-            description="Reset Bluetooth discovery and clear cached Lighthouse base station states."
+            title={t("message-center.messages.lighthouseConnectsFailing.actions.restartBluetooth")}
+            description={t("message-center.messages.lighthouseConnectsFailing.message")}
             icon="bluetooth"
           >
             <Button
@@ -669,12 +668,12 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
               icon="rotate-ccw"
               loading={busyTool() === "reset-lighthouse"}
               disabled={busyTool() !== null}
-              label="Reset Lighthouse Bluetooth"
+              label={t("message-center.messages.lighthouseConnectsFailing.actions.restartBluetooth")}
               onPress={() => {
                 void runMaintenanceAction(
                   "reset-lighthouse",
                   () => resetLighthouse(),
-                  "Lighthouse Bluetooth reset"
+                  t("message-center.messages.lighthouseConnectsFailing.actions.restartBluetooth")
                 );
               }}
             />

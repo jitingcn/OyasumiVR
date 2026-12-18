@@ -17,7 +17,8 @@ test("Device Manager switches tabs, shows grouped live devices, and creates a ta
   await app.waitFor("id:dm-group-TRACKER");
   await app.waitFor("id:dm-group-LIGHTHOUSE");
   await app.waitFor("text:84%");
-  await app.waitFor("text:Charging");
+  // Tag filter is hidden when no tags exist
+  expect(app.shows("id:dm-tag-filter-select")).toBe(false);
 
   // Trigger Bluetooth scan
   await app.press("id:dm-scan-bluetooth-btn");
@@ -30,10 +31,11 @@ test("Device Manager switches tabs, shows grouped live devices, and creates a ta
   await app.press("id:dm-create-tag-btn");
   await app.waitFor("text:Sleep Trackers");
 
-  // Return to Devices tab and click through to Bigscreen Beyond detail
+  // Return to Devices tab: tag filter now appears, and clicking device row opens Bigscreen Beyond detail
   await app.press("text:Devices");
   await app.waitFor("id:dm-devices-tab-panel");
-  await app.press("id:dm-open-device-OVR_HMD_BSB-001");
+  await app.waitFor("id:dm-tag-filter-select");
+  await app.press("id:dm-device-row-body-OVR_HMD_BSB-001");
   await app.waitFor("id:device-detail-page");
   await app.waitFor("id:device-detail-bsb-section");
 });
@@ -64,19 +66,19 @@ test("Device Detail renders Bigscreen Beyond and Steam Frame panels with interac
   await app.waitFor("text:192.168.1.77");
 
   await app.press("id:device-detail-sf-create-keys-btn");
-  await app.waitFor("text:Keys Ready");
+  await app.waitFor("id:device-detail-sf-keys-badge");
 
   await app.press("id:device-detail-sf-request-approval-btn");
-  await app.waitFor("text:Approval: registered");
+  await app.waitFor("text:Approve: registered");
 
   await app.press("id:device-detail-sf-check-ssh-btn");
   await app.waitFor("text:SSH: ok");
 
   await app.press("id:device-detail-sf-install-helper-btn");
-  await app.waitFor("text:Setup: complete");
+  await app.waitFor("text:Install helper: complete");
 
   await app.press("id:device-detail-sf-start-fade-btn");
-  await app.waitFor("text:Started brightness fade to 50% (5000 ms).");
+  await app.waitFor("text:Brightness: 50% (5 Seconds)");
   await app.waitUntil(() => app.texts().some((line) => line.includes("steam_frame_fade")));
 
   // Nickname edit and save on Device Detail
@@ -86,22 +88,50 @@ test("Device Detail renders Bigscreen Beyond and Steam Frame panels with interac
   await app.waitFor("text:Bedroom Frame");
 });
 
-test("Brightness Automations toggles Simple/Advanced mode and Sleep Enable switch", async () => {
+test("Brightness Automations shows compact 6-event list, mode info modal, detail panel, and mutual exclusion", async () => {
   const app = await openHarness();
 
   await app.press("id:nav-brightness");
   await app.waitFor("id:brightness-automations-page");
-  await app.waitFor("id:brightness-live-simple-slider");
+  await app.waitFor("id:brightness-events-card");
+  expect(app.shows("id:brightness-event-detail-panel")).toBe(false);
   await app.waitFor("text:Mode:simple SleepEnable:off");
+
+  // Open and close mode-info modal via header ? button
+  await app.press("id:brightness-mode-info-btn");
+  await app.waitFor("id:brightness-mode-info-modal");
+  await app.press("id:brightness-mode-info-close");
+  await app.waitFor("id:brightness-mode-info-modal", { state: "gone" });
 
   // Switch to Advanced Mode
   await app.press("text:Advanced Mode");
-  await app.waitFor("id:brightness-live-advanced-sliders");
   await app.waitFor("text:Mode:advanced SleepEnable:off");
 
-  // Enable SLEEP_MODE_ENABLE automation
+  // Enable SLEEP_MODE_ENABLE automation from compact list
   await app.press("id:brightness-event-enable-SLEEP_MODE_ENABLE");
   await app.waitFor("text:Mode:advanced SleepEnable:on");
+
+  // Open detail panel for SLEEP_MODE_ENABLE and verify mutual-exclusion guard
+  await app.press("id:brightness-event-edit-SLEEP_MODE_ENABLE");
+  await app.waitFor("id:brightness-event-detail-panel");
+  await app.waitFor("id:brightness-event-advanced-sliders-SLEEP_MODE_ENABLE");
+
+  // Default SLEEP_MODE_ENABLE has both changeBrightness and changeColorTemperature enabled.
+  expect(app.enabled("id:brightness-event-change-brightness-SLEEP_MODE_ENABLE")).toBe(true);
+  expect(app.enabled("id:brightness-event-change-cct-SLEEP_MODE_ENABLE")).toBe(true);
+
+  // Turning off CCT locks the remaining brightness toggle; re-enabling CCT unlocks it.
+  await app.press("id:brightness-event-change-cct-SLEEP_MODE_ENABLE");
+  await app.waitUntil(() => !app.enabled("id:brightness-event-change-brightness-SLEEP_MODE_ENABLE"));
+  await app.press("id:brightness-event-change-cct-SLEEP_MODE_ENABLE");
+  await app.waitUntil(() => app.enabled("id:brightness-event-change-brightness-SLEEP_MODE_ENABLE"));
+
+  // Turning off brightness locks the remaining CCT toggle.
+  await app.press("id:brightness-event-change-brightness-SLEEP_MODE_ENABLE");
+  await app.waitUntil(() => !app.enabled("id:brightness-event-change-cct-SLEEP_MODE_ENABLE"));
+
+  await app.press("id:brightness-detail-close-btn");
+  await app.waitFor("id:brightness-event-detail-panel", { state: "gone" });
 
   // Verify HMD Automations page also renders supported HMDs
   await app.press("id:nav-hmd");

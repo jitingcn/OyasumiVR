@@ -1,4 +1,4 @@
-import { signal, View } from "nsh";
+import { computed, signal, View } from "nsh";
 import { t } from "../../i18n";
 import { automationConfigs, updateAutomationConfig } from "../../services";
 import {
@@ -20,15 +20,9 @@ import {
   Tabs,
   type SelectItem,
 } from "../../ui";
-import { PlayerListSection, SoundConfigControl, VrchatLoginGuard } from "./shared";
+import { PlayerListSection, SoundConfigControl, stripHtmlTags, VrchatLoginGuard } from "./shared";
 
 type InviteTab = "requests" | "invites" | "sounds";
-
-const DECLINE_MODE_ITEMS: SelectItem[] = [
-  { value: "DISABLED", title: "Disabled" },
-  { value: "WHEN_SLEEPING", title: "When Sleeping" },
-  { value: "ALWAYS", title: "Always" },
-];
 
 export function InviteAutomationsPage() {
   const activeTab = signal<InviteTab>("requests");
@@ -37,6 +31,23 @@ export function InviteAutomationsPage() {
   const update = (patch: Partial<ReturnType<typeof cfg>>) => {
     updateAutomationConfig("AUTO_ACCEPT_INVITE_REQUESTS", patch);
   };
+
+  const declineModeItems = computed<SelectItem[]>(() => [
+    {
+      value: "DISABLED",
+      title: t("invite-and-invite-requests.inviteRequestsTab.options.declineOnRequest.options.DISABLED"),
+    },
+    {
+      value: "WHEN_SLEEPING",
+      title: t(
+        "invite-and-invite-requests.inviteRequestsTab.options.declineOnRequest.options.WHEN_SLEEPING",
+      ),
+    },
+    {
+      value: "ALWAYS",
+      title: t("invite-and-invite-requests.inviteRequestsTab.options.declineOnRequest.options.ALWAYS"),
+    },
+  ]);
 
   return (
     <Pane scrollable testID="invite-automations-page">
@@ -108,8 +119,10 @@ export function InviteAutomationsPage() {
               </SettingRow>
 
               <SettingRow
-                title={t(
-                  "invite-and-invite-requests.inviteRequestsTab.options.onlyBelowPlayerCount.title"
+                title={stripHtmlTags(
+                  t("invite-and-invite-requests.inviteRequestsTab.options.onlyBelowPlayerCount.title", {
+                    count: cfg().onlyBelowPlayerCount,
+                  }),
                 )}
                 icon="users"
               >
@@ -150,9 +163,24 @@ export function InviteAutomationsPage() {
                   value={cfg().listMode}
                   onChange={(e) => update({ listMode: e.value })}
                   options={[
-                    { value: "DISABLED", label: "Everyone" },
-                    { value: "WHITELIST", label: "Whitelist" },
-                    { value: "BLACKLIST", label: "Blacklist" },
+                    {
+                      value: "DISABLED",
+                      label: t(
+                        "invite-and-invite-requests.inviteRequestsTab.options.listMode.options.DISABLED.label",
+                      ),
+                    },
+                    {
+                      value: "WHITELIST",
+                      label: t(
+                        "invite-and-invite-requests.inviteRequestsTab.options.listMode.options.WHITELIST.label",
+                      ),
+                    },
+                    {
+                      value: "BLACKLIST",
+                      label: t(
+                        "invite-and-invite-requests.inviteRequestsTab.options.listMode.options.BLACKLIST.label",
+                      ),
+                    },
                   ]}
                 />
               </Field>
@@ -161,8 +189,8 @@ export function InviteAutomationsPage() {
                 <PlayerListSection
                   title={
                     cfg().listMode === "WHITELIST"
-                      ? t("invite-and-invite-requests.inviteRequestsTab.options.listMode.whitelist")
-                      : t("invite-and-invite-requests.inviteRequestsTab.options.listMode.blacklist")
+                      ? t("invite-and-invite-requests.playerList.whitelist")
+                      : t("invite-and-invite-requests.playerList.blacklist")
                   }
                   playerIds={cfg().playerIds}
                   onChange={(playerIds) => update({ playerIds })}
@@ -197,11 +225,15 @@ export function InviteAutomationsPage() {
                 />
               </If>
 
-              <Field label={t("invite-and-invite-requests.inviteRequestsTab.options.decline.title")}>
+              <Field
+                label={t("invite-and-invite-requests.inviteRequestsTab.options.declineOnRequest.title")}
+              >
                 <Select
                   testID="invite-decline-mode-select"
-                  accessibilityLabel="Decline unhandled invite requests"
-                  items={DECLINE_MODE_ITEMS}
+                  accessibilityLabel={t(
+                    "invite-and-invite-requests.inviteRequestsTab.options.declineOnRequest.title",
+                  )}
+                  items={declineModeItems()}
                   value={cfg().declineOnRequest}
                   onChange={(e) => {
                     if (e.value) {
@@ -231,18 +263,24 @@ export function InviteAutomationsPage() {
           </CardHeader>
           <CardContent>
             <SettingRow
-              title={t("invite-and-invite-requests.invitesTab.declineWhileAsleep.title")}
+              title={t("invite-and-invite-requests.invitesTab.options.declineOnInviteWhileAsleep.title")}
               icon="moon"
             >
               <Switch
                 testID="decline-invites-while-asleep"
-                accessibilityLabel="Decline invites while asleep"
+                accessibilityLabel={t(
+                  "invite-and-invite-requests.invitesTab.options.declineOnInviteWhileAsleep.title",
+                )}
                 checked={cfg().declineInvitesWhileAsleep}
                 onChange={(e) => update({ declineInvitesWhileAsleep: e.checked })}
               />
             </SettingRow>
             <If when={cfg().declineInvitesWhileAsleep}>
-              <Field label={t("invite-and-invite-requests.invitesTab.declineMessage.title")}>
+              <Field
+                label={t(
+                  "invite-and-invite-requests.invitesTab.options.declineOnInviteWhileAsleep.customMessage.title",
+                )}
+              >
                 <Input
                   testID="decline-invite-msg-input"
                   value={cfg().declineInviteMessage}
@@ -262,19 +300,23 @@ export function InviteAutomationsPage() {
             </CardHeader>
             <CardContent>
               <SoundConfigControl
-                title={t("invite-and-invite-requests.soundsTab.inviteRequestSound")}
+                title={t("invite-and-invite-requests.soundsTab.options.playSoundOnInviteRequest.title")}
                 config={cfg().playSoundOnInviteRequest}
                 toggleable
                 testIDPrefix="invite-request-sound"
                 onChange={(next) => update({ playSoundOnInviteRequest: next })}
               />
               <SettingRow
-                title={t("invite-and-invite-requests.soundsTab.onlyWhenAsleep")}
+                title={t(
+                  "invite-and-invite-requests.soundsTab.options.playSoundOnInviteRequest.onlyWhenAsleep.title",
+                )}
                 icon="moon"
               >
                 <Switch
                   testID="invite-req-sound-asleep"
-                  accessibilityLabel="Play invite request sound only when asleep"
+                  accessibilityLabel={t(
+                    "invite-and-invite-requests.soundsTab.options.playSoundOnInviteRequest.onlyWhenAsleep.title",
+                  )}
                   checked={cfg().playSoundOnInviteRequest_onlyWhenAsleep}
                   onChange={(e) =>
                     update({ playSoundOnInviteRequest_onlyWhenAsleep: e.checked })
@@ -282,12 +324,16 @@ export function InviteAutomationsPage() {
                 />
               </SettingRow>
               <SettingRow
-                title={t("invite-and-invite-requests.soundsTab.onlyWhenUnhandled")}
+                title={t(
+                  "invite-and-invite-requests.soundsTab.options.playSoundOnInviteRequest.onlyWhenUnhandled.title",
+                )}
                 icon="filter"
               >
                 <Switch
                   testID="invite-req-sound-unhandled"
-                  accessibilityLabel="Play invite request sound only when unhandled"
+                  accessibilityLabel={t(
+                    "invite-and-invite-requests.soundsTab.options.playSoundOnInviteRequest.onlyWhenUnhandled.title",
+                  )}
                   checked={cfg().playSoundOnInviteRequest_onlyWhenUnhandled}
                   onChange={(e) =>
                     update({ playSoundOnInviteRequest_onlyWhenUnhandled: e.checked })
@@ -303,19 +349,23 @@ export function InviteAutomationsPage() {
             </CardHeader>
             <CardContent>
               <SoundConfigControl
-                title={t("invite-and-invite-requests.soundsTab.inviteSound")}
+                title={t("invite-and-invite-requests.soundsTab.options.playSoundOnInvite.title")}
                 config={cfg().playSoundOnInvite}
                 toggleable
                 testIDPrefix="invite-sound"
                 onChange={(next) => update({ playSoundOnInvite: next })}
               />
               <SettingRow
-                title={t("invite-and-invite-requests.soundsTab.onlyWhenAsleep")}
+                title={t(
+                  "invite-and-invite-requests.soundsTab.options.playSoundOnInvite.onlyWhenAsleep.title",
+                )}
                 icon="moon"
               >
                 <Switch
                   testID="invite-sound-asleep"
-                  accessibilityLabel="Play invite sound only when asleep"
+                  accessibilityLabel={t(
+                    "invite-and-invite-requests.soundsTab.options.playSoundOnInvite.onlyWhenAsleep.title",
+                  )}
                   checked={cfg().playSoundOnInvite_onlyWhenAsleep}
                   onChange={(e) => update({ playSoundOnInvite_onlyWhenAsleep: e.checked })}
                 />

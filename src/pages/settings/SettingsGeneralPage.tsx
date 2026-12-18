@@ -297,19 +297,6 @@ export function SettingsGeneralPage(props: SettingsPageProps) {
               onChange={(event) => updateAppSettings({ lighthousePowerOffDelay: event.checked })}
             />
           </SettingRow>
-          <Divider />
-          <SettingRow
-            title="Hide Snowverlay"
-            description="Disable seasonal snow overlay visual effects in the application window."
-            icon="sparkles"
-          >
-            <Switch
-              testID="general-hide-snowverlay-switch"
-              accessibilityLabel="Hide Snowverlay"
-              checked={appSettings().hideSnowverlay}
-              onChange={(event) => updateAppSettings({ hideSnowverlay: event.checked })}
-            />
-          </SettingRow>
         </CardContent>
       </Card>
 
@@ -323,7 +310,7 @@ export function SettingsGeneralPage(props: SettingsPageProps) {
             <Alert
               tone="info"
               title={t("settings.general.telemetry.title")}
-              description="Telemetry is disabled automatically under regional compliance mode."
+              description={t("settings.general.telemetry.description")}
             />
           </If>
           <SettingRow

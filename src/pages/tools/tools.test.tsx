@@ -27,7 +27,7 @@ test("AboutPage renders version metadata, all 13 locales, open-source licenses, 
   await app.waitFor("id:about-page");
   await app.waitFor(`text:v${info.version}`);
   await app.waitFor("text:NSH 0.10.1");
-  await app.waitFor(`text:${SUPPORTED_LOCALES.length} locales`);
+  await app.waitFor(`text:${SUPPORTED_LOCALES.length} Translations`);
 
   const allText = app.texts().join("\n");
   expect(allText).toContain(`v${info.version}`);
@@ -90,18 +90,19 @@ test("TranslationLoaderPage validates malformed JSON and ICU syntax, applies val
     ),
   });
   await app.waitFor("id:translation-loader-valid");
-  await app.waitFor("text:2 keys");
+  await app.waitFor("id:translation-loader-key-count");
+  expect(app.texts()).toContain("2");
   expect(app.enabled("id:apply-debug-translations-btn")).toBe(true);
 
   await app.press("id:apply-debug-translations-btn");
   await app.waitFor("text:LiveRole: Custom Sleep Architect");
-  await app.waitFor("text:2 overrides active");
+  await app.waitFor("text:Active: 2");
   await app.waitFor("text:Dream Utilities Preview");
 
   // 4. Clearing debug overrides restores bundled translations immediately.
   await app.press("id:clear-debug-translations-btn");
   await app.waitFor("text:LiveRole: Developer");
-  await app.waitFor("text:No debug overrides");
+  await app.waitFor("text:None");
 
   // 5. Loading a JSON file through the system file picker populates and validates the catalog.
   const fileJson = JSON.stringify({ about: { author: { role: "Picked File Role" } } });
@@ -133,16 +134,16 @@ test("TranslationEditorPage filters keys, edits an entry with live ICU preview, 
   await app.waitFor("id:editor-translations-table");
 
   // Switch target locale to Indonesian ("id") which has partial coverage for missing-only filtering.
-  await app.press("label:Target Locale");
+  await app.press("label:Language");
   await app.waitFor("text:Bahasa Indonesia — Indonesian (id)");
   await app.press("text:Bahasa Indonesia — Indonesian (id)");
   await app.waitFor("text:Bahasa Indonesia (id)");
 
   // Toggle Missing / Untranslated Only checkbox and verify filtered count changes.
-  const beforeMissingCount = app.texts().find((line) => line.startsWith("Showing "));
+  const beforeMissingCount = app.texts().find((line) => line.includes(" / ") && line.includes(" · "));
   await app.press("id:editor-missing-only-checkbox");
   await app.waitUntil(() => {
-    const line = app.texts().find((entry) => entry.startsWith("Showing "));
+    const line = app.texts().find((entry) => entry.includes(" / ") && entry.includes(" · "));
     return line !== undefined && line !== beforeMissingCount;
   });
   await app.press("id:editor-missing-only-checkbox");
@@ -201,7 +202,7 @@ test("TranslationEditorPage filters keys, edits an entry with live ICU preview, 
   );
 
   await app.press("id:export-copy-btn");
-  await app.waitFor("text:Copied");
+  await app.waitFor("text:Disalin");
   expect(app.clipboard()).toBe(exportedText);
 
   await app.press("id:export-close-btn");

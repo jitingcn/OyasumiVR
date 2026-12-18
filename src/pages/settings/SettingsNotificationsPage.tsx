@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
   NotificationTypes,
@@ -31,13 +31,6 @@ import {
 } from "../../ui";
 import type { SettingsPageProps } from "./shared";
 
-const PROVIDER_ITEMS: SelectItem[] = [
-  { value: "OYASUMIVR", title: "OyasumiVR" },
-  { value: "DESKTOP", title: "Desktop" },
-  { value: "XSOVERLAY", title: "XSOverlay" },
-  { value: "OVRTOOLKIT", title: "OVR Toolkit" },
-];
-
 function isNotificationProvider(value: string): value is NotificationProvider {
   return (
     value === "OYASUMIVR" ||
@@ -50,6 +43,13 @@ function isNotificationProvider(value: string): value is NotificationProvider {
 export function SettingsNotificationsPage(_props: SettingsPageProps) {
   const sendingTest = signal(false);
   const lastTestSentCount = signal(0);
+
+  const providerItems = computed<SelectItem[]>(() => [
+    { value: "OYASUMIVR", title: "OyasumiVR" },
+    { value: "DESKTOP", title: t("comp.controller-binding.dropdown.desktop") },
+    { value: "XSOVERLAY", title: "XSOverlay" },
+    { value: "OVRTOOLKIT", title: "OVR Toolkit" },
+  ]);
 
   const toggleNotificationType = (type: NotificationType, enabled: boolean) => {
     const current = appSettings().notificationsEnabled.types;
@@ -119,7 +119,7 @@ export function SettingsNotificationsPage(_props: SettingsPageProps) {
             <Select
               testID="notif-provider-select"
               accessibilityLabel={t("settings.notifications.provider.title")}
-              items={PROVIDER_ITEMS}
+              items={providerItems()}
               value={appSettings().notificationProvider}
               onChange={(event) => {
                 if (event.value && isNotificationProvider(event.value)) {

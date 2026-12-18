@@ -265,7 +265,7 @@ async function evaluateSleepDetectorReport(
 export async function calibrateSleepDetector(nowMs: number = Date.now()): Promise<number> {
   let distanceInLast10Seconds = -1;
   const state = sleepDetectorState();
-  if (state && nowMs - state.startTime > 10_000) {
+  if (state && nowMs - state.startTime > 10_000 && nowMs - state.lastLog <= 15_000) {
     distanceInLast10Seconds = state.distanceInLast10Seconds;
   }
   if (distanceInLast10Seconds > 0) {
@@ -331,6 +331,13 @@ export function initSleepModeForSleepDetectorAutomation(): () => void {
       lastPose = current;
       if (current !== "SIDE_FRONT" && previous === "SIDE_FRONT") {
         lastUprightPose = Date.now();
+      }
+    }),
+    onCoreEvent<unknown>("ovr-status-update-event", (status) => {
+      if (status !== "INITIALIZED") {
+        sleepDetectorState.set(null);
+        activePresenceDevices.clear();
+        void invalidateSleepCheck();
       }
     }),
     onCoreEvent("sleep-detector-state-report-event", onReport),

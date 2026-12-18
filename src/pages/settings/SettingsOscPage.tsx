@@ -141,7 +141,9 @@ export function SettingsOscPage(_props: SettingsPageProps) {
 
           <View class="flex-row flex-wrap items-center gap-3">
             <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">OSC Server</Text>
+              <Text class="text-(length:--type-xs) text-muted-foreground">
+                {t("settings.troubleshooting.status.osc.label")}
+              </Text>
               <Badge
                 testID="osc-server-address-badge"
                 label={oscServerAddress() ?? t("shared.common.none")}
@@ -149,7 +151,7 @@ export function SettingsOscPage(_props: SettingsPageProps) {
               />
             </View>
             <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">OSCQuery Server</Text>
+              <Text class="text-(length:--type-xs) text-muted-foreground">OSCQuery</Text>
               <Badge
                 testID="osc-oscquery-address-badge"
                 label={oscQueryServerAddress() ?? t("shared.common.none")}
@@ -157,7 +159,9 @@ export function SettingsOscPage(_props: SettingsPageProps) {
               />
             </View>
             <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">VRChat OSC</Text>
+              <Text class="text-(length:--type-xs) text-muted-foreground">
+                {t("settings.osc.targets.vrchat.title")}
+              </Text>
               <Badge
                 testID="osc-vrchat-address-badge"
                 label={oscVrchatAddress() ?? t("shared.common.none")}

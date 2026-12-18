@@ -21,7 +21,6 @@ import {
   knownDevices,
   lighthouseDevices,
   lighthouseScanning,
-  lighthouseStatus,
   navigateTo,
   openvrDevices,
   refreshLighthouseDevices,
@@ -140,7 +139,11 @@ function DeviceRow(props: DeviceRowProps) {
       class={props.device.disabled ? "opacity-60" : ""}
     >
       <View class="flex-row flex-wrap items-center justify-between gap-3">
-        <View class="min-w-0 flex-1 flex-row items-center gap-3">
+        <View
+          testID={`dm-device-row-body-${safeId()}`}
+          onPress={() => props.onOpen(props.device.id)}
+          class="min-w-0 flex-1 flex-row items-center gap-3"
+        >
           <View class="size-9 shrink-0 items-center justify-center rounded-(--radius) bg-surface-2 border border-border">
             <Icon
               name={deviceTypeIcon(props.device.deviceType)}
@@ -159,7 +162,11 @@ function DeviceRow(props: DeviceRowProps) {
                       : "offline"
                 }
                 size="sm"
-                accessibilityLabel={isActive() ? "Connected" : t("device-manager.detail.notConnected")}
+                accessibilityLabel={
+                  isActive()
+                    ? t("settings.troubleshooting.status.mqtt.CONNECTED")
+                    : t("device-manager.detail.notConnected")
+                }
               />
               <Text class="truncate text-(length:--type-base) font-semibold text-foreground">
                 {displayName()}
@@ -184,15 +191,6 @@ function DeviceRow(props: DeviceRowProps) {
                   tone={batteryBadgeTone(props.liveOvr?.battery, props.liveOvr?.isCharging)}
                   icon={props.liveOvr?.isCharging ? "battery-charging" : "battery"}
                   label={`${formatBatteryPercent(props.liveOvr?.battery)}%`}
-                />
-              </If>
-              <If when={Boolean(props.liveOvr?.isCharging)}>
-                <Badge
-                  testID={`dm-device-charging-${safeId()}`}
-                  size="sm"
-                  tone="success"
-                  icon="zap"
-                  label="Charging"
                 />
               </If>
               <If when={props.liveLighthouse !== undefined}>
@@ -310,7 +308,7 @@ function DeviceRow(props: DeviceRowProps) {
             icon="edit"
             size="sm"
             variant="ghost"
-            accessibilityLabel={`Edit nickname for ${displayName()}`}
+            accessibilityLabel={`${t("device-manager.tags.edit")} ${displayName()}`}
             onPress={() => props.onEditNickname(props.device)}
           />
 
@@ -325,12 +323,12 @@ function DeviceRow(props: DeviceRowProps) {
             />
           </If>
 
-          <Button
+          <IconButton
             testID={`dm-open-device-${safeId()}`}
-            variant="outline"
+            icon="chevron-right"
             size="sm"
-            trailingIcon="chevron-right"
-            label={t("shared.modals.open")}
+            variant="ghost"
+            accessibilityLabel={t("shared.modals.open")}
             onPress={() => props.onOpen(props.device.id)}
           />
         </View>
@@ -505,15 +503,6 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     <Pane scrollable testID="device-manager-page">
       <SectionHeader
         title={t("device-manager.title")}
-        icon="glasses"
-        badge={
-          <Badge
-            size="sm"
-            tone={lighthouseStatus() === "ready" ? "success" : "secondary"}
-            icon="bluetooth"
-            label={`BLE: ${lighthouseStatus()}`}
-          />
-        }
         actions={
           <View class="flex-row items-center gap-2">
             <Button
@@ -522,7 +511,11 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
               size="sm"
               icon="bluetooth"
               loading={lighthouseScanning()}
-              label={lighthouseScanning() ? "Scanning..." : "Scan Lighthouses"}
+              label={
+                lighthouseScanning()
+                  ? t("steamFrame.waiting.search")
+                  : t("settings.troubleshooting.status.bluetooth.label")
+              }
               onPress={() => {
                 void scanLighthouses().catch(() => {});
               }}
@@ -574,15 +567,17 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
                 onChange={(e) => searchQuery.set(e.value)}
               />
             </View>
-            <View class="w-52">
-              <Select
-                testID="dm-tag-filter-select"
-                accessibilityLabel={t("device-manager.filter.allTags")}
-                items={tagFilterItems()}
-                value={selectedTagFilter()}
-                onChange={(e) => selectedTagFilter.set(e.value ?? "all")}
-              />
-            </View>
+            <If when={deviceTags().length > 0}>
+              <View class="w-52">
+                <Select
+                  testID="dm-tag-filter-select"
+                  accessibilityLabel={t("device-manager.filter.allTags")}
+                  items={tagFilterItems()}
+                  value={selectedTagFilter()}
+                  onChange={(e) => selectedTagFilter.set(e.value ?? "all")}
+                />
+              </View>
+            </If>
           </View>
 
           <If
@@ -879,7 +874,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
           </>
         }
       >
-        <Field label="Nickname" description="Leave empty to restore the default device name.">
+        <Field label={nicknameModalDevice()?.defaultName ?? ""}>
           <Input
             testID="dm-nickname-input"
             value={nicknameDraft()}

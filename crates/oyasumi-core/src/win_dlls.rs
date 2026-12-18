@@ -84,7 +84,22 @@ mod platform {
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
         let cwd = std::env::current_dir().ok();
         for candidate in candidate_dll_paths(exe_dir.as_deref(), cwd.as_deref(), dll_name) {
-            if candidate.is_file() && try_load_path(&candidate) {
+            if !candidate.is_file() {
+                continue;
+            }
+            if dll_name == OPENVR_API_DLL
+                && let Some(exe_dir) = exe_dir.as_deref()
+            {
+                let beside_exe = exe_dir.join(OPENVR_API_DLL);
+                if !beside_exe.is_file() {
+                    let _ = std::fs::copy(&candidate, &beside_exe);
+                }
+                if beside_exe.is_file() && try_load_path(&beside_exe) {
+                    debug!("[Core] Loaded bundled DLL from {}", beside_exe.display());
+                    return true;
+                }
+            }
+            if try_load_path(&candidate) {
                 debug!("[Core] Loaded bundled DLL from {}", candidate.display());
                 return true;
             }

@@ -60,12 +60,12 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
     try {
       const created = await createStoreCheckpoint("settings", "manual");
       if (created) {
-        showToast("Checkpoint created", {
+        showToast(t("shared.modals.save"), {
           description: created.id,
           tone: "success",
         });
       } else {
-        showToast("Could not create checkpoint", {
+        showToast(t("toasts.persistentData.failed.title"), {
           tone: "destructive",
         });
       }
@@ -85,18 +85,18 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
         initAutomationConfigs();
         initEventLog();
         initSleepModeState();
-        showToast("Checkpoint restored", {
+        showToast(t("shared.common.resetToDefault"), {
           description: checkpointId,
           tone: "success",
         });
       } else {
-        showToast("Could not restore checkpoint", {
+        showToast(t("toasts.persistentData.failed.title"), {
           description: checkpointId,
           tone: "destructive",
         });
       }
     } catch (err) {
-      showToast("Restore failed", {
+      showToast(t("toasts.persistentData.failed.title"), {
         description: err instanceof Error ? err.message : String(err),
         tone: "destructive",
       });
@@ -112,8 +112,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
       await resetAllStores();
       resetAppSettings();
       resetAutomationConfigs();
-      showToast("All settings reset", {
-        description: "Application and automation settings were restored to defaults.",
+      showToast(t("toasts.persistentData.cleared"), {
         tone: "success",
       });
       checkpointNonce.update((n) => n + 1);
@@ -134,7 +133,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
         <CardHeader>
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="flex-row items-center gap-2">
-              <CardTitle>Store Checkpoints & Recovery</CardTitle>
+              <CardTitle>{t("settings.translationAndData.persistentData.title")}</CardTitle>
               <Badge
                 testID="checkpoints-count-badge"
                 label={`${checkpoints().length}`}
@@ -156,7 +155,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
                 size="sm"
                 icon="save"
                 loading={creatingCheckpoint()}
-                label="Create Checkpoint"
+                label={t("shared.modals.save")}
                 onPress={() => {
                   void handleCreateCheckpoint();
                 }}
@@ -172,13 +171,17 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
             <Alert
               testID="store-recovery-fallback-alert"
               tone="warning"
-              title="Store recovery fallback active"
-              description={`Fallback defaults applied for: ${storeRecoveryFallbacks().join(", ")}`}
+              title={t("migration-recovery.title", {
+                store: storeRecoveryFallbacks().join(", "),
+              })}
+              description={t("migration-recovery.message", {
+                store: storeRecoveryFallbacks().join(", "),
+              })}
             />
           </If>
 
           <If when={checkpoints.loading() && checkpoints().length === 0}>
-            <Spinner label="Loading checkpoints..." />
+            <Spinner />
           </If>
 
           <If
@@ -188,8 +191,8 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
                 <EmptyState
                   testID="checkpoints-empty-state"
                   icon="database"
-                  title="No checkpoints yet"
-                  description="Create a manual checkpoint before making major configuration changes."
+                  title={t("shared.common.none")}
+                  description={t("settings.translationAndData.persistentData.description")}
                 />
               </If>
             }
@@ -222,7 +225,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
                       icon="rotate-ccw"
                       loading={restoringId() === cp().id}
                       disabled={restoringId() !== null}
-                      label="Restore"
+                      label={t("shared.common.resetToDefault")}
                       onPress={() => {
                         void handleRestoreCheckpoint(cp().id);
                       }}
@@ -247,7 +250,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
               size="sm"
               icon="trash"
               loading={resettingAll()}
-              label="Reset All Settings"
+              label={t("settings.translationAndData.persistentData.clearData")}
               onPress={() => resetDialogOpen.set(true)}
             />
           </SettingRow>
@@ -323,7 +326,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
           items: t("settings.translationAndData.persistentData.dataType.all.title"),
         })}
         destructive
-        confirmLabel="Reset All Settings"
+        confirmLabel={t("settings.translationAndData.persistentData.clearData")}
         cancelLabel={t("shared.modals.cancel")}
         onConfirm={() => {
           void handleConfirmResetAll();

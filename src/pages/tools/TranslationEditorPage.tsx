@@ -283,8 +283,8 @@ export function TranslationEditorPage() {
     }
     addDebugTranslations(nonEmpty);
     livePreviewActive.set(true);
-    showToast("Live preview applied", {
-      description: `Applied ${Object.keys(nonEmpty).length} keys from ${LOCALE_METADATA[targetLocale()].englishName}.`,
+    showToast(t("comp.osc-script-code-editor.test"), {
+      description: `${Object.keys(nonEmpty).length} · ${LOCALE_METADATA[targetLocale()].nativeName}`,
       tone: "success",
     });
   };
@@ -292,8 +292,7 @@ export function TranslationEditorPage() {
   const handleClearLivePreview = () => {
     clearDebugTranslations();
     livePreviewActive.set(false);
-    showToast("Live preview cleared", {
-      description: "Restored bundled translations.",
+    showToast(t("comp.event-log.clearLog"), {
       tone: "info",
     });
   };
@@ -311,13 +310,12 @@ export function TranslationEditorPage() {
     try {
       await Clipboard.writeText(json);
       copiedExport.set(true);
-      showToast("Translation JSON copied", {
-        description: `Copied ${LOCALE_METADATA[targetLocale()].code}.json to clipboard.`,
+      showToast(t("toasts.clipboard.copied"), {
+        description: `${LOCALE_METADATA[targetLocale()].code}.json`,
         tone: "success",
       });
     } catch {
-      showToast("Copy failed", {
-        description: "Select the text in the export box to copy manually.",
+      showToast(t("toasts.clipboard.failed"), {
         tone: "warning",
       });
     }
@@ -400,7 +398,7 @@ export function TranslationEditorPage() {
               variant="primary"
               size="sm"
               icon="download"
-              label="Export JSON…"
+              label={t("shared.modals.save")}
               onPress={handleOpenExport}
             />
             <Button
@@ -416,7 +414,7 @@ export function TranslationEditorPage() {
               variant="outline"
               size="sm"
               icon="arrow-left"
-              label="Back to Dashboard"
+              label={t("shared.modals.back")}
               onPress={() => navigateTo("overview")}
             />
           </View>
@@ -426,10 +424,10 @@ export function TranslationEditorPage() {
       <Card testID="editor-filter-card" padding="sm">
         <CardContent>
           <View class="flex-row flex-wrap items-end gap-3">
-            <Field label="Target Locale" class="w-72">
+            <Field label={t("settings.general.language.title")} class="w-72">
               <Select
                 testID="editor-locale-select"
-                accessibilityLabel="Target Locale"
+                accessibilityLabel={t("settings.general.language.title")}
                 items={LOCALE_SELECT_ITEMS}
                 value={targetLocale()}
                 onChange={(event) => {
@@ -440,12 +438,12 @@ export function TranslationEditorPage() {
               />
             </Field>
 
-            <Field label="Filter Translations" class="min-w-56 flex-1">
+            <Field label={t("settings.translationAndData.translation.title")} class="min-w-56 flex-1">
               <Input
                 testID="editor-search-input"
-                accessibilityLabel="Search translations"
+                accessibilityLabel={t("settings.translationAndData.translation.title")}
                 leadingIcon="search"
-                placeholder="Search key, English text, or target text…"
+                placeholder={t("settings.translationAndData.translation.editor.title")}
                 value={searchQuery()}
                 onChange={(event) => searchQuery.set(event.value)}
               />
@@ -454,7 +452,7 @@ export function TranslationEditorPage() {
             <View class="pb-1">
               <Checkbox
                 testID="editor-missing-only-checkbox"
-                label="Missing / Untranslated Only"
+                label={t("shared.common.none")}
                 checked={missingOnly()}
                 onChange={(event) => missingOnly.set(event.checked)}
               />
@@ -466,18 +464,23 @@ export function TranslationEditorPage() {
               testID="editor-match-count"
               class="text-(length:--type-xs) text-muted-foreground tabular-nums"
             >
-              {`Showing ${filteredRows().length} of ${TOTAL_ENGLISH_KEYS} keys · ${editedCount()} edited`}
+              {`${filteredRows().length} / ${TOTAL_ENGLISH_KEYS} · ${editedCount()}`}
             </Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={livePreviewActive()}>
-                <Badge label="Live preview active" tone="success" size="sm" icon="sparkles" />
+                <Badge
+                  label={t("comp.main-status-bar.active")}
+                  tone="success"
+                  size="sm"
+                  icon="sparkles"
+                />
               </If>
               <Button
                 testID="editor-clear-live-btn"
                 variant="ghost"
                 size="sm"
                 icon="rotate-ccw"
-                label="Clear Live Preview"
+                label={t("comp.event-log.clearLog")}
                 onPress={handleClearLivePreview}
               />
               <Button
@@ -485,7 +488,7 @@ export function TranslationEditorPage() {
                 variant="secondary"
                 size="sm"
                 icon="sparkles"
-                label="Apply Live Preview"
+                label={t("comp.osc-script-code-editor.test")}
                 onPress={handleApplyLivePreview}
               />
             </View>
@@ -548,7 +551,7 @@ export function TranslationEditorPage() {
               variant="outline"
               size="sm"
               icon="rotate-ccw"
-              label="Revert Key"
+              label={t("shared.common.resetToDefault")}
               disabled={!activeIsEdited()}
               onPress={handleRevertSelectedKey}
             />
@@ -672,7 +675,11 @@ export function TranslationEditorPage() {
               variant="primary"
               size="sm"
               icon={copiedExport() ? "check" : "copy"}
-              label={copiedExport() ? "Copied" : "Copy to Clipboard"}
+              label={
+                copiedExport()
+                  ? t("settings.troubleshooting.debugReport.done.copied")
+                  : t("settings.troubleshooting.support.version.copy")
+              }
               onPress={() => void handleCopyExport()}
             />
           </>

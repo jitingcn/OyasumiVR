@@ -4,7 +4,7 @@
  */
 export type VrcStatusName = "Offline" | "Busy" | "AskMe" | "Active" | "JoinMe";
 
-export type OverlayControllerRole = "Left" | "Right";
+export type OverlayControllerRole = "left" | "right";
 
 export type MicrophoneActivityMode = "Hardware" | "VRChat";
 
@@ -48,6 +48,8 @@ export interface OverlayAutomationsSummary {
     activationWindow: boolean;
     activationWindowStart: [number, number];
     activationWindowEnd: [number, number];
+    calibrationValue?: number;
+    calibrating?: boolean;
   };
 }
 

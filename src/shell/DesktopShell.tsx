@@ -1,35 +1,60 @@
-import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
+import { Clipboard, computed, Image, linkedSignal, Scroll, signal, Text, View, type JSX } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import { Window } from "nsh/desktop";
+import icon150 from "../../assets/images/icon_150x150.png";
 import type { RouteId, RouteState } from "../contracts/routes";
 import { t } from "../i18n";
-import { UserStatus, type AutomationConfigs, type DeviceSelection, type LighthouseStatus } from "../models";
+import { UserStatus } from "../models";
 import {
-  automationConfigs,
-  enabledLighthouseDevices,
-  lighthouseStatus,
+  anyBrightnessTransitionActive,
+  anyCctTransitionActive,
+  availableUpdate,
+  brightnessAdvancedMode,
+  cctBounds,
+  cctEnabled,
+  cctTransitionTarget,
+  cctTransitioning,
+  cctValue,
+  hardwareBrightness,
+  hardwareBrightnessAvailable,
+  hardwareBrightnessBounds,
+  hardwareBrightnessTransitionTarget,
+  hardwareBrightnessTransitioning,
   openModal,
-  openvrDevices,
   openvrStatus,
-  oscServerRunning,
   pulsoidConnected,
   pulsoidHeartRate,
   runtimeInfo,
+  setCct,
+  setHardwareBrightness,
+  setSimpleBrightness,
+  setSoftwareBrightness,
+  showToast,
+  simpleBrightness,
+  simpleBrightnessTransitionTarget,
+  simpleBrightnessTransitioning,
   sleepMode,
+  softwareBrightness,
+  softwareBrightnessTransitionTarget,
+  softwareBrightnessTransitioning,
+  systemMicMuted,
   toggleSleepMode,
+  toggleSystemMicMute,
   unreadMessageCount,
   vrchatStatus,
   vrchatUser,
 } from "../services";
 import {
-  Badge,
-  Button,
-  Card,
-  Divider,
+  BrightnessSlider,
+  ColorTempSlider,
   Icon,
-  IconButton,
+  Popover,
+  Spinner,
   StatusDot,
   ToastHost,
   Tooltip,
+  controlMotion,
+  focusRing,
   type IconName,
   type StatusDotKind,
 } from "../ui";
@@ -47,307 +72,262 @@ export interface DesktopShellProps {
   children?: JSX.Element;
 }
 
-interface NavItemDefinition {
+type SubMenuId = "GENERAL" | "HARDWARE" | "VRCHAT" | "MISCELLANEOUS" | "SETTINGS";
+type DrilldownSubMenuId = Exclude<SubMenuId, "GENERAL">;
+
+interface SubMenuNavItem {
   readonly id: RouteId;
   readonly labelKey: string;
   readonly icon: IconName;
-  readonly isAutomationEnabled?: (configs: AutomationConfigs) => boolean;
 }
 
-interface NavGroupDefinition {
-  readonly id: string;
-  readonly label: string;
-  readonly items: readonly NavItemDefinition[];
-}
+type RootNavEntry =
+  | {
+      readonly kind: "route";
+      readonly key: string;
+      readonly id: RouteId;
+      readonly labelKey: string;
+      readonly icon: IconName;
+    }
+  | {
+      readonly kind: "submenu";
+      readonly key: string;
+      readonly testID: string;
+      readonly target: DrilldownSubMenuId;
+      readonly labelKey: string;
+      readonly icon: IconName;
+    };
 
-function hasDeviceSelection(selection: DeviceSelection): boolean {
-  return (
-    selection.devices.length > 0 ||
-    selection.types.length > 0 ||
-    selection.tagIds.length > 0
-  );
-}
-
-const NAV_GROUPS: readonly NavGroupDefinition[] = [
+const ROOT_NAV_ENTRIES: readonly RootNavEntry[] = [
   {
-    id: "core",
-    label: "Core",
-    items: [
-      {
-        id: "overview",
-        labelKey: "comp.dashboard-navbar.overview",
-        icon: "home",
-        isAutomationEnabled: () => sleepMode(),
-      },
-      {
-        id: "sleepDetection",
-        labelKey: "comp.dashboard-navbar.sleepDetection",
-        icon: "bed",
-        isAutomationEnabled: (c) =>
-          c.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled ||
-          c.SLEEP_MODE_ENABLE_AT_TIME.enabled ||
-          c.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE.enabled ||
-          c.SLEEP_MODE_ENABLE_ON_CONTROLLERS_POWERED_OFF.enabled ||
-          c.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD.enabled ||
-          c.SLEEP_MODE_DISABLE_AT_TIME.enabled ||
-          c.SLEEP_MODE_DISABLE_AFTER_TIME.enabled ||
-          c.SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON.enabled ||
-          c.SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE.enabled ||
-          c.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE.enabled ||
-          (c.SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS.enabled &&
-            c.SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS.disableOnSteamVRStop),
-      },
-      {
-        id: "deviceManager",
-        labelKey: "comp.dashboard-navbar.deviceManager",
-        icon: "gamepad",
-        isAutomationEnabled: () =>
-          openvrDevices().some((d) => d.isConnected) || enabledLighthouseDevices().length > 0,
-      },
-    ],
+    kind: "route",
+    key: "overview",
+    id: "overview",
+    labelKey: "comp.dashboard-navbar.overview",
+    icon: "dashboard",
   },
   {
-    id: "display-vr",
-    label: "Display & VR",
-    items: [
-      {
-        id: "brightnessAutomations",
-        labelKey: "comp.dashboard-navbar.brightnessAutomations",
-        icon: "sun",
-        isAutomationEnabled: (c) =>
-          c.BRIGHTNESS_AUTOMATIONS.enabled &&
-          (c.BRIGHTNESS_AUTOMATIONS.AT_SUNSET.enabled ||
-            c.BRIGHTNESS_AUTOMATIONS.AT_SUNRISE.enabled ||
-            c.BRIGHTNESS_AUTOMATIONS.SLEEP_PREPARATION.enabled ||
-            c.BRIGHTNESS_AUTOMATIONS.SLEEP_MODE_ENABLE.enabled ||
-            c.BRIGHTNESS_AUTOMATIONS.SLEEP_MODE_DISABLE.enabled ||
-            c.BRIGHTNESS_AUTOMATIONS.HMD_CONNECT.enabled),
-      },
-      {
-        id: "hmdAutomations",
-        labelKey: "comp.dashboard-navbar.hmdAutomations",
-        icon: "glasses",
-        isAutomationEnabled: (c) =>
-          c.BIGSCREEN_BEYOND_FAN_CONTROL.onSleepEnable ||
-          c.BIGSCREEN_BEYOND_FAN_CONTROL.onSleepDisable ||
-          c.BIGSCREEN_BEYOND_FAN_CONTROL.onSleepPreparation ||
-          c.BIGSCREEN_BEYOND_RGB_CONTROL.onSleepEnable ||
-          c.BIGSCREEN_BEYOND_RGB_CONTROL.onSleepDisable ||
-          c.BIGSCREEN_BEYOND_RGB_CONTROL.onSleepPreparation,
-      },
-      {
-        id: "resolutionAutomations",
-        labelKey: "comp.dashboard-navbar.resolutionAutomations",
-        icon: "monitor",
-        isAutomationEnabled: (c) =>
-          c.RENDER_RESOLUTION_ON_SLEEP_MODE_ENABLE.enabled ||
-          c.RENDER_RESOLUTION_ON_SLEEP_MODE_DISABLE.enabled,
-      },
-      {
-        id: "chaperoneAutomations",
-        labelKey: "comp.dashboard-navbar.chaperoneAutomations",
-        icon: "layers",
-        isAutomationEnabled: (c) =>
-          c.CHAPERONE_FADE_DISTANCE_ON_SLEEP_MODE_ENABLE.enabled ||
-          c.CHAPERONE_FADE_DISTANCE_ON_SLEEP_MODE_DISABLE.enabled,
-      },
-      {
-        id: "frameLimitAutomations",
-        labelKey: "comp.dashboard-navbar.frameLimiter",
-        icon: "gauge",
-        isAutomationEnabled: (c) =>
-          c.FRAME_LIMIT_AUTOMATIONS.enabled &&
-          c.FRAME_LIMIT_AUTOMATIONS.configs.some(
-            (app) =>
-              app.onSleepEnable !== "DISABLED" ||
-              app.onSleepDisable !== "DISABLED" ||
-              app.onSleepPreparation !== "DISABLED"
-          ),
-      },
-    ],
+    kind: "route",
+    key: "sleepDetection",
+    id: "sleepDetection",
+    labelKey: "comp.dashboard-navbar.sleepDetection",
+    icon: "sleep",
   },
   {
-    id: "power-audio",
-    label: "Power & Audio",
-    items: [
-      {
-        id: "powerAutomations",
-        labelKey: "comp.dashboard-navbar.powerAutomations",
-        icon: "battery",
-        isAutomationEnabled: (c) =>
-          c.WINDOWS_POWER_POLICY_ON_SLEEP_MODE_ENABLE.enabled ||
-          c.WINDOWS_POWER_POLICY_ON_SLEEP_MODE_DISABLE.enabled ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSleepModeEnable) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSleepModeDisable) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSleepPreparation) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesWhenCharging) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesBelowBatteryLevel) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSteamVRStop) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOnDevicesOnSteamVRStart) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOnDevicesOnOyasumiStart) ||
-          hasDeviceSelection(c.DEVICE_POWER_AUTOMATIONS.turnOnDevicesOnSleepModeDisable),
-      },
-      {
-        id: "gpuAutomations",
-        labelKey: "comp.dashboard-navbar.gpuAutomations",
-        icon: "cpu",
-        isAutomationEnabled: (c) =>
-          c.GPU_POWER_LIMITS.onSleepEnable.enabled ||
-          c.GPU_POWER_LIMITS.onSleepDisable.enabled ||
-          c.MSI_AFTERBURNER.onSleepEnableProfile > 0 ||
-          c.MSI_AFTERBURNER.onSleepDisableProfile > 0,
-      },
-      {
-        id: "shutdownAutomations",
-        labelKey: "comp.dashboard-navbar.shutdownAutomations",
-        icon: "power",
-        isAutomationEnabled: (c) =>
-          c.SHUTDOWN_AUTOMATIONS.enabled &&
-          c.SHUTDOWN_AUTOMATIONS.triggersEnabled &&
-          (c.SHUTDOWN_AUTOMATIONS.triggerOnSleep || c.SHUTDOWN_AUTOMATIONS.triggerWhenAlone),
-      },
-      {
-        id: "systemMicMuteAutomations",
-        labelKey: "comp.dashboard-navbar.systemMicMuteAutomations",
-        icon: "mic-off",
-        isAutomationEnabled: (c) => c.SYSTEM_MIC_MUTE_AUTOMATIONS.enabled,
-      },
-      {
-        id: "audioVolumeAutomations",
-        labelKey: "comp.dashboard-navbar.audioVolumeAutomations",
-        icon: "volume-2",
-        isAutomationEnabled: (c) =>
-          c.AUDIO_DEVICE_AUTOMATIONS.enabled &&
-          (c.AUDIO_DEVICE_AUTOMATIONS.onSleepEnableAutomations.length > 0 ||
-            c.AUDIO_DEVICE_AUTOMATIONS.onSleepDisableAutomations.length > 0 ||
-            c.AUDIO_DEVICE_AUTOMATIONS.onSleepPreparationAutomations.length > 0),
-      },
-      {
-        id: "nightmareDetection",
-        labelKey: "comp.dashboard-navbar.nightmareDetection",
-        icon: "heart",
-        isAutomationEnabled: (c) => c.NIGHTMARE_DETECTION.enabled,
-      },
-      {
-        id: "runAutomations",
-        labelKey: "comp.dashboard-navbar.runAutomations",
-        icon: "terminal",
-        isAutomationEnabled: (c) =>
-          c.RUN_AUTOMATIONS.onSleepModeEnable ||
-          c.RUN_AUTOMATIONS.onSleepModeDisable ||
-          c.RUN_AUTOMATIONS.onSleepPreparation,
-      },
-    ],
+    kind: "submenu",
+    key: "group-hardware",
+    testID: "nav-group-hardware",
+    target: "HARDWARE",
+    labelKey: "comp.dashboard-navbar.hardwareAutomations",
+    icon: "headset",
   },
   {
-    id: "vrchat-osc",
-    label: "VRChat & OSC",
-    items: [
-      {
-        id: "oscAutomations",
-        labelKey: "comp.dashboard-navbar.oscAutomations",
-        icon: "radio",
-        isAutomationEnabled: (c) =>
-          c.OSC_GENERAL.enabled &&
-          ((c.OSC_GENERAL.onSleepModeEnable?.commands.length ?? 0) > 0 ||
-            (c.OSC_GENERAL.onSleepModeDisable?.commands.length ?? 0) > 0 ||
-            (c.OSC_GENERAL.onSleepPreparation?.commands.length ?? 0) > 0),
-      },
-      {
-        id: "sleepAnimations",
-        labelKey: "comp.dashboard-navbar.sleepAnimations",
-        icon: "sparkles",
-        isAutomationEnabled: (c) => c.SLEEPING_ANIMATIONS.enabled,
-      },
-      {
-        id: "statusAutomations",
-        labelKey: "comp.dashboard-navbar.statusAutomations",
-        icon: "activity",
-        isAutomationEnabled: (c) =>
-          c.CHANGE_STATUS_BASED_ON_PLAYER_COUNT.enabled ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusOnSleepModeEnable ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusMessageOnSleepModeEnable ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusOnSleepModeDisable ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusMessageOnSleepModeDisable ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusOnSleepPreparation ||
-          c.CHANGE_STATUS_GENERAL_EVENTS.changeStatusMessageOnSleepPreparation,
-      },
-      {
-        id: "autoInviteRequestAccept",
-        labelKey: "comp.dashboard-navbar.autoInviteRequestAccept",
-        icon: "mail",
-        isAutomationEnabled: (c) => c.AUTO_ACCEPT_INVITE_REQUESTS.enabled,
-      },
-      {
-        id: "joinNotifications",
-        labelKey: "comp.dashboard-navbar.joinNotifications",
-        icon: "bell-ring",
-        isAutomationEnabled: (c) => c.JOIN_NOTIFICATIONS.enabled,
-      },
-      {
-        id: "vrchatMicMuteAutomations",
-        labelKey: "comp.dashboard-navbar.vrchatMicMuteAutomations",
-        icon: "mic",
-        isAutomationEnabled: (c) =>
-          c.VRCHAT_MIC_MUTE_AUTOMATIONS.enabled &&
-          (c.VRCHAT_MIC_MUTE_AUTOMATIONS.onSleepModeEnable !== "NONE" ||
-            c.VRCHAT_MIC_MUTE_AUTOMATIONS.onSleepModeDisable !== "NONE" ||
-            c.VRCHAT_MIC_MUTE_AUTOMATIONS.onSleepPreparation !== "NONE"),
-      },
-      {
-        id: "vrchatAvatarAutomations",
-        labelKey: "comp.dashboard-navbar.vrchatAvatarAutomations",
-        icon: "user",
-        isAutomationEnabled: (c) =>
-          c.VRCHAT_AVATAR_AUTOMATIONS.enabled &&
-          (c.VRCHAT_AVATAR_AUTOMATIONS.onSleepEnable !== null ||
-            c.VRCHAT_AVATAR_AUTOMATIONS.onSleepDisable !== null ||
-            c.VRCHAT_AVATAR_AUTOMATIONS.onSleepPreparation !== null),
-      },
-      {
-        id: "vrchatGroupAutomations",
-        labelKey: "comp.dashboard-navbar.vrchatGroupAutomations",
-        icon: "users",
-        isAutomationEnabled: (c) =>
-          c.VRCHAT_GROUP_AUTOMATIONS.enabled &&
-          (c.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepModeEnable !== "DONT_CHANGE" ||
-            c.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepModeDisable !== "DONT_CHANGE" ||
-            c.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepPreparation !== "DONT_CHANGE"),
-      },
-    ],
+    kind: "submenu",
+    key: "group-vrchat",
+    testID: "nav-group-vrchat",
+    target: "VRCHAT",
+    labelKey: "comp.dashboard-navbar.vrcAutomations",
+    icon: "vrchat",
   },
   {
-    id: "system",
-    label: "System",
-    items: [
-      { id: "settingsGeneral", labelKey: "comp.dashboard-navbar.settings.general", icon: "settings" },
-      {
-        id: "settingsNotifications",
-        labelKey: "comp.dashboard-navbar.settings.notifications",
-        icon: "bell",
-      },
-      { id: "settingsHotkeys", labelKey: "comp.dashboard-navbar.settings.hotkeys", icon: "keyboard" },
-      { id: "settingsOsc", labelKey: "comp.dashboard-navbar.settings.osc", icon: "sliders" },
-      {
-        id: "settingsIntegrations",
-        labelKey: "comp.dashboard-navbar.settings.integrations",
-        icon: "link",
-      },
-      { id: "settingsUpdates", labelKey: "comp.dashboard-navbar.settings.updates", icon: "download" },
-      {
-        id: "settingsTranslationAndData",
-        labelKey: "comp.dashboard-navbar.settings.translationAndData",
-        icon: "globe",
-      },
-      {
-        id: "settingsTroubleshooting",
-        labelKey: "comp.dashboard-navbar.settings.troubleshooting",
-        icon: "wrench",
-      },
-      { id: "about", labelKey: "comp.dashboard-navbar.about", icon: "info" },
-    ],
+    kind: "submenu",
+    key: "group-misc",
+    testID: "nav-group-misc",
+    target: "MISCELLANEOUS",
+    labelKey: "comp.dashboard-navbar.miscAutomations",
+    icon: "automations",
+  },
+  {
+    kind: "route",
+    key: "shutdownAutomations",
+    id: "shutdownAutomations",
+    labelKey: "comp.dashboard-navbar.shutdownAutomations",
+    icon: "shutdown",
+  },
+  {
+    kind: "route",
+    key: "deviceManager",
+    id: "deviceManager",
+    labelKey: "comp.dashboard-navbar.deviceManager",
+    icon: "controller",
+  },
+  {
+    kind: "submenu",
+    key: "group-settings",
+    testID: "nav-group-settings",
+    target: "SETTINGS",
+    labelKey: "comp.dashboard-navbar.settings.subMenu",
+    icon: "settings",
+  },
+  {
+    kind: "route",
+    key: "about",
+    id: "about",
+    labelKey: "comp.dashboard-navbar.about",
+    icon: "info",
   },
 ];
+
+const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem[]>> = {
+  HARDWARE: [
+    {
+      id: "powerAutomations",
+      labelKey: "comp.dashboard-navbar.powerAutomations",
+      icon: "battery",
+    },
+    {
+      id: "gpuAutomations",
+      labelKey: "comp.dashboard-navbar.gpuAutomations",
+      icon: "gpu",
+    },
+    {
+      id: "brightnessAutomations",
+      labelKey: "comp.dashboard-navbar.brightnessAutomations",
+      icon: "brightness",
+    },
+    {
+      id: "hmdAutomations",
+      labelKey: "comp.dashboard-navbar.hmdAutomations",
+      icon: "headset",
+    },
+    {
+      id: "audioVolumeAutomations",
+      labelKey: "comp.dashboard-navbar.audioVolumeAutomations",
+      icon: "volume",
+    },
+    {
+      id: "systemMicMuteAutomations",
+      labelKey: "comp.dashboard-navbar.systemMicMuteAutomations",
+      icon: "mic-off",
+    },
+    {
+      id: "resolutionAutomations",
+      labelKey: "comp.dashboard-navbar.resolutionAutomations",
+      icon: "resolution",
+    },
+  ],
+  VRCHAT: [
+    {
+      id: "statusAutomations",
+      labelKey: "comp.dashboard-navbar.statusAutomations",
+      icon: "account",
+    },
+    {
+      id: "autoInviteRequestAccept",
+      labelKey: "comp.dashboard-navbar.autoInviteRequestAccept",
+      icon: "invite",
+    },
+    {
+      id: "vrchatMicMuteAutomations",
+      labelKey: "comp.dashboard-navbar.vrchatMicMuteAutomations",
+      icon: "mic",
+    },
+    {
+      id: "vrchatAvatarAutomations",
+      labelKey: "comp.dashboard-navbar.vrchatAvatarAutomations",
+      icon: "avatar",
+    },
+    {
+      id: "vrchatGroupAutomations",
+      labelKey: "comp.dashboard-navbar.vrchatGroupAutomations",
+      icon: "group",
+    },
+    {
+      id: "joinNotifications",
+      labelKey: "comp.dashboard-navbar.joinNotifications",
+      icon: "bell",
+    },
+    {
+      id: "oscAutomations",
+      labelKey: "comp.dashboard-navbar.oscAutomations",
+      icon: "osc",
+    },
+    {
+      id: "sleepAnimations",
+      labelKey: "comp.dashboard-navbar.sleepAnimations",
+      icon: "sleep",
+    },
+  ],
+  MISCELLANEOUS: [
+    {
+      id: "chaperoneAutomations",
+      labelKey: "comp.dashboard-navbar.chaperoneAutomations",
+      icon: "chaperone",
+    },
+    {
+      id: "nightmareDetection",
+      labelKey: "comp.dashboard-navbar.nightmareDetection",
+      icon: "heart-pulse",
+    },
+    {
+      id: "frameLimitAutomations",
+      labelKey: "comp.dashboard-navbar.frameLimiter",
+      icon: "gauge",
+    },
+    {
+      id: "runAutomations",
+      labelKey: "comp.dashboard-navbar.runAutomations",
+      icon: "run",
+    },
+  ],
+  SETTINGS: [
+    {
+      id: "settingsGeneral",
+      labelKey: "comp.dashboard-navbar.settings.general",
+      icon: "settings",
+    },
+    {
+      id: "settingsNotifications",
+      labelKey: "comp.dashboard-navbar.settings.notifications",
+      icon: "bell",
+    },
+    {
+      id: "settingsHotkeys",
+      labelKey: "comp.dashboard-navbar.settings.hotkeys",
+      icon: "hotkey",
+    },
+    {
+      id: "settingsOsc",
+      labelKey: "comp.dashboard-navbar.settings.osc",
+      icon: "osc",
+    },
+    {
+      id: "settingsUpdates",
+      labelKey: "comp.dashboard-navbar.settings.updates",
+      icon: "refresh",
+    },
+    {
+      id: "settingsIntegrations",
+      labelKey: "comp.dashboard-navbar.settings.integrations",
+      icon: "plug",
+    },
+    {
+      id: "settingsTroubleshooting",
+      labelKey: "comp.dashboard-navbar.settings.troubleshooting",
+      icon: "exclamation-circle",
+    },
+    {
+      id: "settingsTranslationAndData",
+      labelKey: "comp.dashboard-navbar.settings.translationAndData",
+      icon: "globe",
+    },
+  ],
+};
+
+function submenuTitleKey(subMenu: SubMenuId): string {
+  switch (subMenu) {
+    case "HARDWARE":
+      return "comp.dashboard-navbar.hardwareAutomations";
+    case "VRCHAT":
+      return "comp.dashboard-navbar.vrcAutomations";
+    case "MISCELLANEOUS":
+      return "comp.dashboard-navbar.miscAutomations";
+    case "SETTINGS":
+      return "comp.dashboard-navbar.settings.subMenu";
+    case "GENERAL":
+      return "comp.dashboard-navbar.overview";
+  }
+}
 
 function matchesNavRoute(activeId: RouteId, navId: RouteId): boolean {
   if (activeId === navId) return true;
@@ -359,6 +339,15 @@ function matchesNavRoute(activeId: RouteId, navId: RouteId): boolean {
     return true;
   }
   return false;
+}
+
+function submenuForRoute(routeId: RouteId): SubMenuId {
+  for (const group of ["HARDWARE", "VRCHAT", "MISCELLANEOUS", "SETTINGS"] as const) {
+    if (SUBMENU_ITEMS[group].some((item) => matchesNavRoute(routeId, item.id))) {
+      return group;
+    }
+  }
+  return "GENERAL";
 }
 
 function vrchatDotKind(): StatusDotKind {
@@ -377,45 +366,35 @@ function vrchatDotKind(): StatusDotKind {
   }
 }
 
-function lighthouseDotKind(status: LighthouseStatus): StatusDotKind {
-  switch (status) {
-    case "ready":
-      return "online";
-    case "uninitialized":
-      return "warning";
-    case "noAdapter":
-    case "adapterError":
-      return "destructive";
-  }
-}
-
-function lighthouseStatusLabel(status: LighthouseStatus): string {
-  switch (status) {
-    case "ready":
-      return t("comp.main-status-bar.active");
-    case "uninitialized":
-      return t("comp.main-status-bar.inactive");
-    case "noAdapter":
-    case "adapterError":
-      return t("comp.main-status-bar.inactive");
-  }
-}
-
-/** Main desktop shell providing frameless title bar, collapsible navigation sidebar, status bar, and global modals. */
+/** Main OyasumiVR desktop shell with frameless titlebar, 2-level drill-down sidebar, floating pane, and status bar. */
 export function DesktopShell(props: DesktopShellProps) {
-  const sidebarCollapsed = signal(false);
   const info = runtimeInfo();
+  const activeSubMenu = linkedSignal<SubMenuId>(() => submenuForRoute(props.route.id));
+  const brightnessPopoverOpen = signal(false);
+  const cctPopoverOpen = signal(false);
 
-  const steamvrDot = computed<StatusDotKind>(() => {
-    switch (openvrStatus()) {
-      case "INITIALIZED":
-        return "online";
-      case "INITIALIZING":
-        return "warning";
-      default:
-        return "offline";
-    }
+  const activeSubMenuItems = computed<readonly SubMenuNavItem[]>(() => {
+    const sub = activeSubMenu();
+    return sub === "GENERAL" ? [] : SUBMENU_ITEMS[sub];
   });
+
+  const handleCopyVersion = async () => {
+    const versionText = `v${info.version}-${info.flavour}`;
+    try {
+      const result = await Clipboard.writeText(versionText);
+      if (result === "failed") {
+        showToast(t("toasts.clipboard.failed"), { tone: "destructive" });
+        return;
+      }
+      showToast(t("toasts.clipboard.copied"), {
+        description: `${versionText} — ${t("toasts.clipboard.version")}`,
+        tone: "success",
+        timeout: 3000,
+      });
+    } catch {
+      showToast(t("toasts.clipboard.failed"), { tone: "destructive" });
+    }
+  };
 
   const handleMinimize = () => {
     if (props.onMinimize) {
@@ -456,308 +435,520 @@ export function DesktopShell(props: DesktopShellProps) {
     }
   };
 
+  const navigateFromPopover = (routeId: RouteId) => {
+    brightnessPopoverOpen.set(false);
+    cctPopoverOpen.set(false);
+    props.onNavigate(routeId);
+  };
+
   return (
-    <View testID="desktop-shell" class="flex-1 flex-col bg-background">
-      {/* Custom frameless title bar */}
+    <View testID="desktop-shell" class="flex-1 flex-col bg-surface-0">
+      {/* Custom 32px frameless title bar */}
       <View
         testID="shell-titlebar"
-        class="h-10 shrink-0 flex-row items-center gap-2 border-b border-border bg-surface-0 px-2"
+        class="h-8 shrink-0 bg-surface-0 flex-row items-center justify-between"
+        desktop={{ windowDrag: true }}
       >
-        <IconButton
-          testID="shell-sidebar-toggle"
-          icon="menu"
-          size="sm"
-          variant="ghost"
-          accessibilityLabel={sidebarCollapsed() ? "Expand sidebar" : "Collapse sidebar"}
-          tooltip={<Tooltip label={sidebarCollapsed() ? "Expand sidebar" : "Collapse sidebar"} />}
-          onPress={() => sidebarCollapsed.update((c) => !c)}
-        />
-
-        <View class="flex-row items-center gap-2">
-          <Icon name="moon" size={16} tone="primary" />
-          <Text class="text-(length:--type-sm) font-semibold text-foreground">OyasumiVR</Text>
-          <Badge testID="shell-version-badge" size="sm" tone="secondary" label={`v${info.version}`} />
+        <View class="ps-2.5 flex-row items-center gap-1.5">
+          <View class="flex-row items-baseline">
+            <Text class="text-xs font-light text-text-3">Oyasumi</Text>
+            <Text class="text-xs font-medium text-text-3">VR</Text>
+          </View>
+          <BaseButton
+            testID="shell-version-btn"
+            desktop={{ windowDrag: false }}
+            class={`group rounded-sm px-1 py-0.5 text-xs text-surface-5 hover:text-text-3 active:opacity-70 ${focusRing} ${controlMotion}`}
+            accessibilityLabel={`v${info.version}-${info.flavour}`}
+            onPress={() => {
+              void handleCopyVersion();
+            }}
+          >
+            <Text class="text-xs text-surface-5 group-hover:text-text-3">{`v${info.version}`}</Text>
+          </BaseButton>
         </View>
 
-        <View testID="shell-drag-spacer" class="flex-1 self-stretch" desktop={{ windowDrag: true }} />
-
-        <View class="flex-row items-center gap-1">
-          <Button
+        <View class="flex-row items-stretch h-full" desktop={{ windowDrag: false }}>
+          <BaseButton
             testID="shell-message-center-btn"
-            variant="ghost"
-            size="sm"
-            icon="bell"
+            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 relative ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("message-center.tooltip")}
+            tooltip={<Tooltip placement="bottom" label={t("message-center.tooltip")} />}
             onPress={() => openModal("messageCenter")}
           >
+            <Icon
+              name="comment"
+              size={14}
+              mono
+              tone={unreadMessageCount() > 0 ? "attention" : "muted-foreground"}
+            />
             <If when={unreadMessageCount() > 0}>
-              <Badge
-                testID="shell-unread-badge"
-                size="sm"
-                tone="primary"
-                label={String(unreadMessageCount())}
-              />
+              <View
+                testID="shell-unread-dot"
+                class="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-surface-0 items-center justify-center"
+              >
+                <View class="size-1.5 rounded-full bg-attention" />
+              </View>
             </If>
-          </Button>
+          </BaseButton>
 
-          <Divider axis="vertical" class="mx-1 h-4" />
+          <View class="w-px h-3.5 bg-surface-3 self-center mx-1" />
 
-          <IconButton
+          <BaseButton
             testID="shell-window-minimize"
-            icon="minus"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel="Minimize window"
+            desktop={{ windowControl: "minimize" }}
+            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
+            accessibilityLabel="Minimize"
             onPress={handleMinimize}
-          />
-          <IconButton
+          >
+            <Icon name="window-minimize" size={12} mono tone="muted-foreground" />
+          </BaseButton>
+
+          <BaseButton
             testID="shell-window-maximize"
-            icon="square"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel="Toggle maximize window"
+            desktop={{ windowControl: "maximize" }}
+            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
+            accessibilityLabel="Maximize"
             onPress={handleToggleMaximize}
-          />
-          <IconButton
+          >
+            <Icon name="window-maximize" size={12} mono tone="muted-foreground" />
+          </BaseButton>
+
+          <BaseButton
             testID="shell-window-close"
-            icon="x"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel="Close window"
+            desktop={{ windowControl: "close" }}
+            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-destructive active:bg-destructive/85 ${focusRing} ${controlMotion}`}
+            accessibilityLabel={t("shared.modals.close")}
             onPress={handleClose}
-          />
+          >
+            <Icon name="window-close" size={12} mono tone="muted-foreground" />
+          </BaseButton>
         </View>
       </View>
 
-      {/* Body: left collapsible sidebar + main page host */}
-      <View class="min-h-0 flex-1 flex-row">
-        <View
-          testID="shell-sidebar"
-          class={`shrink-0 flex-col border-r border-border bg-surface-1 ${
-            sidebarCollapsed() ? "w-16" : "w-60"
-          }`}
-        >
-          {/* Prominent Sleep Mode toggle card */}
-          <View class="shrink-0 border-b border-border p-2">
-            <If
-              when={!sidebarCollapsed()}
-              else={
-                <View class="items-center justify-center py-1">
-                  <IconButton
-                    testID="sidebar-sleep-toggle"
-                    icon="moon"
-                    size="lg"
-                    variant={sleepMode() ? "primary" : "secondary"}
-                    accessibilityLabel={t("comp.main-status-bar.sleepMode.tooltip")}
-                    tooltip={<Tooltip label={t("comp.main-status-bar.sleepMode.tooltip")} />}
-                    onPress={() => toggleSleepMode({ type: "MANUAL" })}
-                  />
-                </View>
-              }
-            >
-              <Card testID="sidebar-sleep-card" variant="elevated" padding="sm" class="gap-2">
-                <View class="flex-row items-center justify-between gap-2">
-                  <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                    <Icon
-                      name={sleepMode() ? "moon" : "sun"}
-                      size={16}
-                      tone={sleepMode() ? "primary" : "muted-foreground"}
-                    />
-                    <Text class="truncate text-(length:--type-sm) font-semibold text-foreground">
-                      {t("overview.sleep-mode.label")}
-                    </Text>
-                  </View>
-                  <StatusDot
-                    testID="sidebar-sleep-dot"
-                    status={sleepMode() ? "sleeping" : "offline"}
-                    size="sm"
-                    pulse={sleepMode()}
-                  />
-                </View>
-                <Button
-                  testID="sidebar-sleep-toggle"
-                  variant={sleepMode() ? "secondary" : "primary"}
-                  size="sm"
-                  fullWidth
-                  label={
-                    sleepMode()
-                      ? t("overview.sleep-mode.deactivate")
-                      : t("overview.sleep-mode.activate")
-                  }
-                  onPress={() => toggleSleepMode({ type: "MANUAL" })}
-                />
-              </Card>
-            </If>
+      {/* Floating main pane: 225px left navbar + right content host with 12px gutter */}
+      <View class="flex-1 min-h-0 flex-row gap-3 px-3 pb-3 bg-surface-0">
+        {/* Left Sidebar */}
+        <View testID="shell-sidebar" class="w-[225px] shrink-0 min-h-0 flex-col">
+          {/* Logo header */}
+          <View testID="shell-logo" class="py-5 px-3 flex-row items-center gap-3 shrink-0">
+            <Image src={icon150} class="size-[42px] shrink-0" />
+            <View class="min-w-0 flex-1 flex-col">
+              <View class="flex-row items-baseline">
+                <Text class="text-2xl font-light text-foreground leading-tight">Oyasumi</Text>
+                <Text class="text-2xl font-medium text-foreground leading-tight">VR</Text>
+              </View>
+              <Text class="text-xs text-text-4 truncate">{t("shared.logo.tagline")}</Text>
+            </View>
           </View>
 
-          {/* Categorized route navigation */}
-          <Scroll testID="shell-nav-scroll" class="flex-1" contentClass="p-2 gap-3">
-            <Each of={NAV_GROUPS} key={(group) => group.id}>
-              {(group) => (
-                <View class="gap-1">
-                  <If when={!sidebarCollapsed()}>
-                    <Text class="px-2 pt-1 text-(length:--type-xs) font-semibold text-muted-foreground">
-                      {group().label}
+          {/* Rounded menu container with 2-level drill-down */}
+          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2 flex-col">
+            <If
+              when={activeSubMenu() === "GENERAL"}
+              else={
+                <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
+                  <BaseButton
+                    testID="nav-submenu-back"
+                    class={`w-full bg-surface-0 hover:bg-surface-2 active:opacity-80 rounded-(--radius) px-2.5 py-2 mb-1.5 flex-row items-center gap-2 ${focusRing} ${controlMotion}`}
+                    accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
+                    onPress={() => activeSubMenu.set("GENERAL")}
+                  >
+                    <Icon name="chevron-left" size={14} mono tone="muted-foreground" />
+                    <Text
+                      style={{ numberOfLines: 1, textAlignVertical: "center" }}
+                      class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
+                    >
+                      {t(submenuTitleKey(activeSubMenu()))}
                     </Text>
-                  </If>
-                  <Each of={group().items} key={(item) => item.id}>
+                  </BaseButton>
+
+                  <Each of={activeSubMenuItems()} key={(item) => item.id}>
                     {(item) => {
                       const isSelected = () => matchesNavRoute(props.route.id, item().id);
-                      const isEnabled = () =>
-                        item().isAutomationEnabled
-                          ? item().isAutomationEnabled!(automationConfigs())
-                          : false;
                       const label = () => t(item().labelKey);
                       return (
-                        <If
-                          when={!sidebarCollapsed()}
-                          else={
-                            <View class="items-center">
-                              <IconButton
-                                testID={`nav-${item().id}`}
-                                icon={item().icon}
-                                size="md"
-                                variant={isSelected() ? "secondary" : "ghost"}
-                                accessibilityLabel={label()}
-                                tooltip={<Tooltip label={label()} />}
-                                onPress={() => props.onNavigate(item().id)}
-                              />
-                            </View>
-                          }
+                        <BaseButton
+                          testID={`nav-${item().id}`}
+                          selected={isSelected()}
+                          class={`w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
+                            isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
+                          } active:opacity-85 ${focusRing} ${controlMotion}`}
+                          accessibilityLabel={label()}
+                          onPress={() => props.onNavigate(item().id)}
                         >
-                          <Button
-                            testID={`nav-${item().id}`}
-                            variant={isSelected() ? "secondary" : "ghost"}
-                            size="sm"
-                            fullWidth
-                            class="justify-start px-2.5"
-                            accessibilityLabel={label()}
-                            onPress={() => props.onNavigate(item().id)}
+                          <Icon name={item().icon} size={20} />
+                          <Text
+                            style={{ numberOfLines: 2, textAlignVertical: "center" }}
+                            class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
+                              isSelected() ? "font-medium text-foreground" : "font-normal text-text-2"
+                            }`}
                           >
-                            <Icon
-                              name={item().icon}
-                              size={15}
-                              tone={isSelected() ? "primary" : "muted-foreground"}
-                            />
-                            <Text
-                              style={{ numberOfLines: 1, textAlignVertical: "center" }}
-                              class={`min-w-0 flex-1 truncate text-(length:--type-sm) ${
-                                isSelected()
-                                  ? "font-semibold text-foreground"
-                                  : "text-muted-foreground"
-                              }`}
-                            >
-                              {label()}
-                            </Text>
-                            <If when={isEnabled()}>
-                              <StatusDot
-                                testID={`nav-dot-${item().id}`}
-                                status="active"
-                                size="sm"
-                              />
-                            </If>
-                          </Button>
-                        </If>
+                            {label()}
+                          </Text>
+                          <If when={item().id === "settingsUpdates" && availableUpdate() !== null}>
+                            <Icon name="warning" size={16} tone="warning" />
+                          </If>
+                        </BaseButton>
                       );
                     }}
                   </Each>
-                </View>
-              )}
-            </Each>
-          </Scroll>
+                </Scroll>
+              }
+            >
+              <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
+                <Each of={ROOT_NAV_ENTRIES} key={(entry) => entry.key}>
+                  {(entry) => {
+                    const isSelected = () => {
+                      const e = entry();
+                      return e.kind === "route"
+                        ? matchesNavRoute(props.route.id, e.id)
+                        : submenuForRoute(props.route.id) === e.target;
+                    };
+                    const label = () => t(entry().labelKey);
+                    const testID = () => {
+                      const e = entry();
+                      return e.kind === "route" ? `nav-${e.id}` : e.testID;
+                    };
+                    return (
+                      <BaseButton
+                        testID={testID()}
+                        selected={isSelected()}
+                        class={`w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
+                          isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
+                        } active:opacity-85 ${focusRing} ${controlMotion}`}
+                        accessibilityLabel={label()}
+                        onPress={() => {
+                          const e = entry();
+                          if (e.kind === "route") {
+                            props.onNavigate(e.id);
+                          } else {
+                            activeSubMenu.set(e.target);
+                          }
+                        }}
+                      >
+                        <Icon name={entry().icon} size={20} />
+                        <Text
+                          style={{ numberOfLines: 2, textAlignVertical: "center" }}
+                          class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
+                            isSelected() ? "font-medium text-foreground" : "font-normal text-text-2"
+                          }`}
+                        >
+                          {label()}
+                        </Text>
+                        <If
+                          when={
+                            entry().kind === "submenu" &&
+                            (entry() as Extract<RootNavEntry, { kind: "submenu" }>).target ===
+                              "SETTINGS" &&
+                            availableUpdate() !== null
+                          }
+                        >
+                          <Icon name="warning" size={16} tone="warning" />
+                        </If>
+                        <If when={entry().kind === "submenu"}>
+                          <Icon name="chevron-right" size={14} mono tone="muted-foreground" />
+                        </If>
+                      </BaseButton>
+                    );
+                  }}
+                </Each>
+              </Scroll>
+            </If>
+          </View>
         </View>
 
-        {/* Active page content */}
-        <View testID="shell-content" class="min-w-0 flex-1 bg-background">
+        {/* Right Content Host */}
+        <View testID="shell-content" class="flex-1 min-w-0 min-h-0 flex-col">
           {props.children}
         </View>
       </View>
 
-      {/* Bottom connection status bar */}
+      {/* Bottom main-status-bar */}
       <View
         testID="shell-status-bar"
-        class="h-9 shrink-0 flex-row items-center justify-between gap-2 border-t border-border bg-surface-0 px-2"
+        class="h-8 shrink-0 bg-surface-2 px-2 flex-row items-center justify-between gap-2"
       >
-        <View class="min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden">
-          <Button
+        {/* Left: Sleep Mode toggle pill */}
+        <View class="flex-row items-center gap-1.5">
+          <BaseButton
+            testID="status-sleep-toggle"
+            class={`h-6 px-2.5 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+              sleepMode() ? "border-primary" : "border-transparent"
+            } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+            accessibilityLabel={t("comp.main-status-bar.sleepMode.tooltip")}
+            accessibilityState={{ pressed: sleepMode() }}
+            tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.sleepMode.tooltip")} />}
+            onPress={() => toggleSleepMode({ type: "MANUAL" })}
+          >
+            <Icon name="sleep" size={14} />
+            <Text class="text-xs text-foreground">
+              {`${t("comp.main-status-bar.sleepMode.label")}: ${
+                sleepMode() ? t("comp.main-status-bar.active") : t("comp.main-status-bar.inactive")
+              }`}
+            </Text>
+          </BaseButton>
+        </View>
+
+        {/* Right: Mic mute, Heartrate, CCT popover, Brightness popover, SteamVR, VRChat */}
+        <View class="flex-row items-center gap-1.5 shrink-0">
+          <If when={systemMicMuted() === true}>
+            <BaseButton
+              testID="status-pill-mic-muted"
+              class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+              accessibilityLabel={t("comp.main-status-bar.systemMicMuted.label")}
+              tooltip={
+                <Tooltip
+                  placement="top"
+                  label={t("comp.main-status-bar.systemMicMuted.tooltip.TOGGLE_MUTE")}
+                />
+              }
+              onPress={() => {
+                void toggleSystemMicMute();
+              }}
+            >
+              <Icon name="mic-off" size={14} mono tone="destructive" />
+              <Text class="text-xs text-foreground">
+                {t("comp.main-status-bar.systemMicMuted.label")}
+              </Text>
+            </BaseButton>
+          </If>
+
+          <If when={pulsoidConnected() && (pulsoidHeartRate() ?? 0) > 0}>
+            <View
+              testID="status-pill-heartrate"
+              class="h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5"
+              tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.heartrate")} />}
+            >
+              <Icon name="heart-pulse" size={14} mono tone="heart" />
+              <Text class="font-mono text-xs tabular-nums text-foreground">
+                {`${pulsoidHeartRate() ?? 0} BPM`}
+              </Text>
+            </View>
+          </If>
+
+          <If when={cctEnabled()}>
+            <Popover
+              open={cctPopoverOpen()}
+              onOpenChange={(event) => cctPopoverOpen.set(event.open)}
+              placement="top"
+              align="end"
+              offset={8}
+              popupClass="w-72 gap-2.5 p-3"
+              trigger={
+                <BaseButton
+                  testID="status-pill-cct"
+                  class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+                    anyCctTransitionActive() ? "border-attention" : "border-transparent"
+                  } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+                  accessibilityLabel={t("comp.main-status-bar.cctControl.tooltip")}
+                  tooltip={
+                    <Tooltip placement="top" label={t("comp.main-status-bar.cctControl.tooltip")} />
+                  }
+                >
+                  <Icon
+                    name="brightness-cct"
+                    size={14}
+                    mono
+                    tone={
+                      cctValue() <= 4000 ? "warning" : cctValue() >= 7000 ? "info" : "foreground"
+                    }
+                  />
+                  <Text class="font-mono text-xs tabular-nums text-foreground">
+                    {`${Math.round(cctValue())}K`}
+                  </Text>
+                </BaseButton>
+              }
+            >
+              <View testID="status-cct-popover" class="gap-2.5">
+                <ColorTempSlider
+                  testID="status-cct-slider"
+                  label={t("comp.cct-control-modal.colorTemperature")}
+                  value={cctValue()}
+                  min={cctBounds()[0]}
+                  max={cctBounds()[1]}
+                  disabled={!cctEnabled()}
+                  transitioning={cctTransitioning()}
+                  transitionTarget={cctTransitionTarget() ?? undefined}
+                  onChange={(value) => {
+                    void setCct(value, { cancelActiveTransition: true });
+                  }}
+                />
+                <View class="flex-row items-center justify-end">
+                  <BaseButton
+                    testID="status-cct-automations-btn"
+                    class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
+                    onPress={() => navigateFromPopover("brightnessAutomations")}
+                  >
+                    <Icon name="automations" size={13} />
+                    <Text class="text-xs text-text-2">
+                      {t("comp.dashboard-navbar.brightnessAutomations")}
+                    </Text>
+                  </BaseButton>
+                </View>
+              </View>
+            </Popover>
+          </If>
+
+          <Popover
+            open={brightnessPopoverOpen()}
+            onOpenChange={(event) => brightnessPopoverOpen.set(event.open)}
+            placement="top"
+            align="end"
+            offset={8}
+            popupClass="w-72 gap-2.5 p-3"
+            trigger={
+              <BaseButton
+                testID="status-pill-brightness"
+                class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+                  anyBrightnessTransitionActive() ? "border-attention" : "border-transparent"
+                } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+                accessibilityLabel={t("comp.main-status-bar.brightness.tooltip")}
+                tooltip={
+                  <Tooltip placement="top" label={t("comp.main-status-bar.brightness.tooltip")} />
+                }
+              >
+                <If
+                  when={!brightnessAdvancedMode()}
+                  else={
+                    <View class="flex-row items-center gap-1">
+                      <Icon
+                        name="monitor"
+                        size={13}
+                        mono
+                        tone={hardwareBrightnessAvailable() ? "foreground" : "muted-foreground"}
+                      />
+                      <Text
+                        class={`font-mono text-xs tabular-nums ${
+                          hardwareBrightnessAvailable()
+                            ? "text-foreground"
+                            : "text-muted-foreground"
+                        }`}
+                      >
+                        {`${Math.round(hardwareBrightness())}%`}
+                      </Text>
+                      <Text class="text-xs text-text-4">|</Text>
+                      <Text class="font-mono text-xs tabular-nums text-foreground">
+                        {`${Math.round(softwareBrightness())}%`}
+                      </Text>
+                      <Icon name="image" size={13} mono tone="foreground" />
+                    </View>
+                  }
+                >
+                  <Icon name="brightness" size={14} mono tone="foreground" />
+                  <Text class="font-mono text-xs tabular-nums text-foreground">
+                    {`${Math.round(simpleBrightness())}%`}
+                  </Text>
+                </If>
+              </BaseButton>
+            }
+          >
+            <View testID="status-brightness-popover" class="gap-2.5">
+              <If
+                when={!brightnessAdvancedMode()}
+                else={
+                  <View class="gap-3">
+                    <BrightnessSlider
+                      testID="status-hardware-brightness-slider"
+                      mode="hardware"
+                      label={t("comp.brightness-control-modal.hardwareBrightness")}
+                      value={hardwareBrightness()}
+                      min={hardwareBrightnessBounds()[0]}
+                      max={hardwareBrightnessBounds()[1]}
+                      disabled={!hardwareBrightnessAvailable()}
+                      transitioning={hardwareBrightnessTransitioning()}
+                      transitionTarget={hardwareBrightnessTransitionTarget() ?? undefined}
+                      onChange={(value) => {
+                        void setHardwareBrightness(value, { cancelActiveTransition: true });
+                      }}
+                    />
+                    <BrightnessSlider
+                      testID="status-software-brightness-slider"
+                      mode="software"
+                      label={t("comp.brightness-control-modal.softwareBrightness")}
+                      value={softwareBrightness()}
+                      transitioning={softwareBrightnessTransitioning()}
+                      transitionTarget={softwareBrightnessTransitionTarget() ?? undefined}
+                      onChange={(value) => {
+                        void setSoftwareBrightness(value, { cancelActiveTransition: true });
+                      }}
+                    />
+                  </View>
+                }
+              >
+                <BrightnessSlider
+                  testID="status-simple-brightness-slider"
+                  mode="simple"
+                  label={t("comp.brightness-control-modal.brightness")}
+                  value={simpleBrightness()}
+                  transitioning={simpleBrightnessTransitioning()}
+                  transitionTarget={simpleBrightnessTransitionTarget() ?? undefined}
+                  onChange={(value) => {
+                    void setSimpleBrightness(value, { cancelActiveTransition: true });
+                  }}
+                />
+              </If>
+              <View class="flex-row items-center justify-end">
+                <BaseButton
+                  testID="status-brightness-automations-btn"
+                  class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
+                  onPress={() => navigateFromPopover("brightnessAutomations")}
+                >
+                  <Icon name="automations" size={13} />
+                  <Text class="text-xs text-text-2">
+                    {t("comp.dashboard-navbar.brightnessAutomations")}
+                  </Text>
+                </BaseButton>
+              </View>
+            </View>
+          </Popover>
+
+          <View
             testID="status-pill-steamvr"
-            variant="ghost"
-            size="sm"
-            class="px-2"
-            onPress={() => props.onNavigate("deviceManager")}
+            class="h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5"
+            tooltip={
+              <Tooltip
+                placement="top"
+                label={`SteamVR: ${t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}`}
+              />
+            }
           >
-            <StatusDot status={steamvrDot()} size="sm" />
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {`SteamVR: ${t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}`}
+            <If
+              when={openvrStatus() === "INITIALIZING"}
+              else={<Icon name="headset" size={14} />}
+            >
+              <Spinner size={12} />
+            </If>
+            <Text class="text-xs text-foreground">
+              {t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}
             </Text>
-          </Button>
+          </View>
 
-          <Button
+          <BaseButton
             testID="status-pill-vrchat"
-            variant="ghost"
-            size="sm"
-            class="px-2"
-            onPress={() => openModal("vrchatLogin")}
+            class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+            accessibilityLabel={t("comp.main-status-bar.vrchat.tooltip")}
+            tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.vrchat.tooltip")} />}
+            onPress={() => {
+              activeSubMenu.set("SETTINGS");
+              props.onNavigate("settingsIntegrations");
+            }}
           >
-            <StatusDot status={vrchatDotKind()} size="sm" />
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {`VRChat: ${
-                vrchatStatus() === "LOGGED_IN" && vrchatUser()
-                  ? vrchatUser()!.displayName
-                  : t("comp.main-status-bar.loggedOut")
-              }`}
+            <If
+              when={
+                vrchatStatus() === "LOGGED_IN" &&
+                vrchatUser() !== null &&
+                vrchatUser()!.status !== UserStatus.Offline
+              }
+              else={<Icon name="vrchat" size={14} />}
+            >
+              <StatusDot status={vrchatDotKind()} size="sm" />
+            </If>
+            <Text class="text-xs text-foreground">
+              {vrchatStatus() === "LOGGED_IN" && vrchatUser()
+                ? vrchatUser()!.displayName
+                : t("comp.main-status-bar.loggedOut")}
             </Text>
-          </Button>
-
-          <Button
-            testID="status-pill-osc"
-            variant="ghost"
-            size="sm"
-            class="px-2"
-            onPress={() => props.onNavigate("settingsOsc")}
-          >
-            <StatusDot status={oscServerRunning() ? "online" : "offline"} size="sm" />
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {`OSC: ${
-                oscServerRunning()
-                  ? t("comp.main-status-bar.active")
-                  : t("comp.main-status-bar.inactive")
-              }`}
-            </Text>
-          </Button>
-
-          <Button
-            testID="status-pill-pulsoid"
-            variant="ghost"
-            size="sm"
-            class="px-2"
-            onPress={() => props.onNavigate("settingsIntegrations")}
-          >
-            <StatusDot status={pulsoidConnected() ? "online" : "offline"} size="sm" />
-            <Icon name="heart" size={12} tone={pulsoidConnected() ? "primary" : "muted-foreground"} />
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {pulsoidHeartRate() !== null
-                ? `${pulsoidHeartRate()} BPM`
-                : `${t("comp.main-status-bar.heartrate")}: ${
-                    pulsoidConnected()
-                      ? t("comp.main-status-bar.active")
-                      : t("comp.main-status-bar.inactive")
-                  }`}
-            </Text>
-          </Button>
-
-          <Button
-            testID="status-pill-lighthouse"
-            variant="ghost"
-            size="sm"
-            class="px-2"
-            onPress={() => props.onNavigate("deviceManager")}
-          >
-            <StatusDot status={lighthouseDotKind(lighthouseStatus())} size="sm" />
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {`${t("comp.device-list.category.Lighthouse")}: ${lighthouseStatusLabel(lighthouseStatus())}`}
-            </Text>
-          </Button>
+          </BaseButton>
         </View>
       </View>
 

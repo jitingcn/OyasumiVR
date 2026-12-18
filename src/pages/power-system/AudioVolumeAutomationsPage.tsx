@@ -433,8 +433,16 @@ export function AudioVolumeAutomationsPage() {
               value={pickerDeviceType()}
               onChange={(e) => pickerDeviceType.set(e.value)}
               options={[
-                { value: "Render", label: "Playback", icon: "volume-2" },
-                { value: "Capture", label: "Capture", icon: "mic" },
+                {
+                  value: "Render",
+                  label: t("audio-volume-automations.volume.title"),
+                  icon: "volume-2",
+                },
+                {
+                  value: "Capture",
+                  label: t("comp.event-log.filters.categories.systemMic"),
+                  icon: "mic",
+                },
               ]}
             />
             <Field class="w-44">

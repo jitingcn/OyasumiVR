@@ -18,7 +18,9 @@ use raphii_openvr_rs::{input::InputValueHandle, raw::EVRInputError};
 use strum::IntoEnumIterator;
 
 #[cfg(windows)]
-use super::events::{OpenVRInputEvent, OvrDeviceUpdateEvent};
+use super::events::{
+    OpenVRInputEvent, OvrDeviceUpdateEvent, OvrIndicatePresenceEvent, OvrOverlayInteractEvent,
+};
 #[cfg(windows)]
 use super::{
     OVR_CONTEXT, gesture_detector::GestureDetector, sleep_detector::SleepDetector, sleeping_pose,
@@ -37,6 +39,11 @@ static DEVICE_CLASS_CACHE: LazyLock<Mutex<HashMap<u32, TrackedDeviceClass>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static DEVICE_HANDLE_TYPE_CACHE: LazyLock<Mutex<HashMap<u32, OVRHandleType>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(windows)]
+static LAST_OVERLAY_INTERACT: LazyLock<Mutex<(bool, bool)>> =
+    LazyLock::new(|| Mutex::new((false, false)));
+#[cfg(windows)]
+static LAST_PRESENCE_DEVICES: LazyLock<Mutex<Vec<u32>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Call from the OpenVR task after releasing the context lock.
 pub async fn on_ovr_quit() {
@@ -44,6 +51,23 @@ pub async fn on_ovr_quit() {
     DEVICE_CLASS_CACHE.lock().await.clear();
     DEVICE_HANDLE_TYPE_CACHE.lock().await.clear();
     *NEXT_DEVICE_REFRESH.lock().await = DateTime::from_timestamp_millis(0).unwrap();
+    #[cfg(windows)]
+    {
+        *LAST_OVERLAY_INTERACT.lock().await = (false, false);
+        LAST_PRESENCE_DEVICES.lock().await.clear();
+    }
+}
+
+/// Returns the latest `(left_down, right_down)` state of `/actions/hidden/in/OverlayInteract`.
+pub async fn current_overlay_interact_state() -> (bool, bool) {
+    #[cfg(windows)]
+    {
+        *LAST_OVERLAY_INTERACT.lock().await
+    }
+    #[cfg(not(windows))]
+    {
+        (false, false)
+    }
 }
 
 #[cfg(windows)]
@@ -452,6 +476,33 @@ async fn detect_inputs() {
         return;
     }
     for action in input_ctx.actions.iter() {
+        if action.name == "/actions/hidden/in/OverlayInteract" {
+            let read_hand = |path: &str| -> bool {
+                let Ok(source) = input.get_input_source_handle(path) else {
+                    return false;
+                };
+                match input.get_digital_action_data(action.handle, source) {
+                    Ok(data) => data.0.bActive && data.0.bState,
+                    Err(e) => {
+                        error!(
+                            "[Core] Failed to get overlay interact action data for {path}: {:?}",
+                            e.to_string()
+                        );
+                        false
+                    }
+                }
+            };
+            let next = (read_hand("/user/hand/left"), read_hand("/user/hand/right"));
+            let mut last = LAST_OVERLAY_INTERACT.lock().await;
+            if *last != next {
+                *last = next;
+                OvrOverlayInteractEvent {
+                    left_down: next.0,
+                    right_down: next.1,
+                }
+                .emit();
+            }
+        }
         match input.get_digital_action_data(
             action.handle,
             InputValueHandle(ovr::raw::k_ulInvalidInputValueHandle),
@@ -459,19 +510,38 @@ async fn detect_inputs() {
             Ok(data) => {
                 if data.0.bChanged {
                     let handle = InputValueHandle(data.0.activeOrigin);
-                    let device = match input.get_origin_tracked_device_info(handle) {
-                        Ok(r) => devices
-                            .iter()
-                            .find(|d| d.index == r.0.trackedDeviceIndex)
-                            .cloned(),
+                    let origin_info = match input.get_origin_tracked_device_info(handle) {
+                        Ok(r) => r,
                         Err(e) => {
                             error!(
                                 "[Core] Failed to get origin tracked device info: {:?}",
                                 e.to_string()
                             );
-                            return;
+                            continue;
                         }
                     };
+                    let device_index = origin_info.0.trackedDeviceIndex;
+                    if action.name == "/actions/hidden/in/IndicatePresence" {
+                        let mut presence = LAST_PRESENCE_DEVICES.lock().await;
+                        let mut changed = false;
+                        if data.0.bState {
+                            if !presence.contains(&device_index) {
+                                presence.push(device_index);
+                                changed = true;
+                            }
+                        } else {
+                            let before = presence.len();
+                            presence.retain(|&id| id != device_index);
+                            changed = presence.len() != before;
+                        }
+                        if changed {
+                            OvrIndicatePresenceEvent {
+                                device_ids: presence.clone(),
+                            }
+                            .emit();
+                        }
+                    }
+                    let device = devices.iter().find(|d| d.index == device_index).cloned();
                     OpenVRInputEvent {
                         action: action.name.clone(),
                         pressed: data.0.bState,
@@ -483,7 +553,7 @@ async fn detect_inputs() {
             }
             Err(e) => {
                 error!("[Core] Failed to get action data: {:?}", e.to_string());
-                return;
+                continue;
             }
         }
     }

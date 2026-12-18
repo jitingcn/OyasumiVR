@@ -55,29 +55,32 @@ export interface HmdAutomationsPageProps {
 interface SupportedHmdEntry {
   model: HmdDisplayModel;
   name: string;
-  subtitle: string;
+  subtitle: () => string;
 }
 
 const SUPPORTED_HMDS: readonly SupportedHmdEntry[] = [
   {
     model: "VALVE_INDEX",
     name: "Valve Index",
-    subtitle: "Hardware brightness & colour temperature limits",
+    subtitle: () =>
+      `${t("brightness-automations.changeBrightness.category")} · ${t("brightness-automations.changeTemperature.category")}`,
   },
   {
     model: "BIGSCREEN_BEYOND",
     name: "Bigscreen Beyond",
-    subtitle: "Hardware brightness, fan speed & RGB LED control",
+    subtitle: () =>
+      `${t("hmd-automations.bigscreenBeyond.fanControl.title")} · ${t("hmd-automations.bigscreenBeyond.rgb.title")}`,
   },
   {
     model: "PSVR2",
     name: "PSVR2",
-    subtitle: "PlayStation VR2 hardware brightness & CCT support",
+    subtitle: () =>
+      `${t("brightness-automations.changeBrightness.category")} · ${t("brightness-automations.changeTemperature.category")}`,
   },
   {
     model: "STEAM_FRAME",
     name: "Steam Frame",
-    subtitle: "Helper pairing, display fade & controller power-off",
+    subtitle: () => t("steamFrame.details.pairing"),
   },
 ];
 
@@ -209,7 +212,7 @@ export function HmdAutomationsPage(props: HmdAutomationsPageProps) {
                           </Text>
                         </View>
                         <Text class="text-(length:--type-xs) text-muted-foreground">
-                          {entry().subtitle}
+                          {entry().subtitle()}
                         </Text>
                       </View>
                     </View>
@@ -307,7 +310,7 @@ export function HmdAutomationsPage(props: HmdAutomationsPageProps) {
                             size="sm"
                             icon="play"
                             disabled={!bsbConnected()}
-                            label="Test"
+                            label={t("comp.osc-script-code-editor.test")}
                             onPress={() => {
                               void setBsbFanSpeed(speed());
                             }}
@@ -401,7 +404,7 @@ export function HmdAutomationsPage(props: HmdAutomationsPageProps) {
                               size="sm"
                               icon="play"
                               disabled={!bsbConnected()}
-                              label="Test"
+                              label={t("comp.osc-script-code-editor.test")}
                               onPress={() => {
                                 const [r, g, b] = ledRgb();
                                 void setBsbLedColor([r, g, b]);
@@ -541,7 +544,7 @@ export function HmdAutomationsPage(props: HmdAutomationsPageProps) {
       {/* Bigscreen Beyond Safety Switches */}
       <Card testID="hmd-automations-safety-card">
         <CardHeader>
-          <CardTitle>Safety Limits</CardTitle>
+          <CardTitle>{t("device-manager.config.beyondFanSafety.title")}</CardTitle>
           <CardDescription>{t("shared.common.globalSetting")}</CardDescription>
         </CardHeader>
         <CardContent>

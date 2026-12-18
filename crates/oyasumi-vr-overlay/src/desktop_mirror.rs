@@ -44,7 +44,7 @@ mod platform {
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::HiDpi::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{Error, Interface, PWSTR, Result as WinResult, factory, w};
+    use windows::core::{Error, Interface, PCWSTR, PWSTR, Result as WinResult, factory, w};
 
     use super::DesktopFrame;
 
@@ -108,8 +108,45 @@ mod platform {
     }
 
     impl Target {
+        fn is_capturable_window(hwnd: HWND) -> bool {
+            // SAFETY: Win32 visibility, DWM cloak, and client rect queries accept live HWNDs.
+            unsafe {
+                if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                    return false;
+                }
+                let mut cloaked = 0u32;
+                if DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED,
+                    (&raw mut cloaked).cast(),
+                    size_of::<u32>() as u32,
+                )
+                .is_err()
+                    || cloaked != 0
+                {
+                    return false;
+                }
+                let mut rect = RECT::default();
+                if GetClientRect(hwnd, &mut rect).is_err() {
+                    return false;
+                }
+                rect.right > rect.left && rect.bottom > rect.top
+            }
+        }
+
+        fn window_title_equals(hwnd: HWND, expected: &str) -> bool {
+            let mut buf = [0u16; 128];
+            // SAFETY: `buf` provides writable UTF-16 storage for GetWindowTextW.
+            let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+            len > 0
+                && buf[..len as usize]
+                    .iter()
+                    .copied()
+                    .eq(expected.encode_utf16())
+        }
+
         fn find(pid: u32) -> WinResult<Self> {
-            // SAFETY: FindWindowExW searches top-level windows using static NUL-terminated UTF-16 strings.
+            // SAFETY: FindWindowExW searches top-level windows using a static NUL-terminated class name.
             unsafe {
                 let process = Handle(OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -117,14 +154,32 @@ mod platform {
                     pid,
                 )?);
                 let mut after = None;
+                let mut fallback = None;
                 loop {
-                    let hwnd = FindWindowExW(None, after, w!("NshWindow"), w!("OyasumiVR"))?;
+                    let hwnd = match FindWindowExW(None, after, w!("NshWindow"), PCWSTR::null()) {
+                        Ok(hwnd) => hwnd,
+                        Err(err) => {
+                            if let Some(hwnd) = fallback {
+                                return Ok(Self { process, pid, hwnd });
+                            }
+                            return Err(err);
+                        }
+                    };
+                    after = Some(hwnd);
                     let mut owner = 0;
                     GetWindowThreadProcessId(hwnd, Some(&mut owner));
-                    if owner == pid && GetWindow(hwnd, GW_OWNER).is_err() {
+                    if owner != pid
+                        || GetWindow(hwnd, GW_OWNER).is_ok()
+                        || !Self::is_capturable_window(hwnd)
+                    {
+                        continue;
+                    }
+                    if Self::window_title_equals(hwnd, "OyasumiVR") {
                         return Ok(Self { process, pid, hwnd });
                     }
-                    after = Some(hwnd);
+                    if fallback.is_none() {
+                        fallback = Some(hwnd);
+                    }
                 }
             }
         }
@@ -292,6 +347,7 @@ mod platform {
         rgba: Vec<u8>,
         down: bool,
         hovering: bool,
+        last_pos: Option<POINT>,
         _apartment: Apartment,
     }
 
@@ -380,6 +436,7 @@ mod platform {
                 rgba: Vec::new(),
                 down: false,
                 hovering: false,
+                last_pos: None,
                 _apartment: apartment,
             };
             mirror.session.StartCapture()?;
@@ -528,6 +585,7 @@ mod platform {
                     self.post(WM_MOUSELEAVE, 0, POINT::default())?;
                     self.hovering = false;
                 }
+                self.last_pos = None;
                 return Ok(());
             };
             self.ready()?;
@@ -535,7 +593,10 @@ mod platform {
                 return Ok(());
             };
             let mut pos = client.point(point);
-            self.post(WM_MOUSEMOVE, usize::from(self.down), pos)?;
+            if self.last_pos != Some(pos) || down != self.down {
+                self.post(WM_MOUSEMOVE, usize::from(self.down), pos)?;
+                self.last_pos = Some(pos);
+            }
             self.hovering = true;
             if down != self.down {
                 let msg = if down { WM_LBUTTONDOWN } else { WM_LBUTTONUP };

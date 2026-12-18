@@ -100,6 +100,7 @@ fn start_overlay_runtime_once() -> Result<(), String> {
         desktop_mirror_pid: Some(std::process::id()),
         dashboard_icon: discover_dashboard_icon(),
         overlay_bundle_path: discover_overlay_bundle_path(),
+        require_host_openvr_signal: true,
         action_sink: Some(Arc::new(|payload| {
             oyasumi_core::emit_event("overlay:action", &payload);
         })),
@@ -112,6 +113,110 @@ fn start_overlay_runtime_once() -> Result<(), String> {
             runtime.run_blocking();
         })
         .map_err(|e| format!("failed to spawn oyasumi-vr-overlay thread: {e}"))?;
+
+    let shutdown_tx = OVERLAY_CHANNELS.command_tx.clone();
+    oyasumi_core::openvr::set_pre_shutdown_hook(Arc::new(move || {
+        let tx = shutdown_tx.clone();
+        Box::pin(async move {
+            let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+            if tx
+                .send(OverlayCommand::ReleaseOpenVr { ack: ack_tx })
+                .await
+                .is_ok()
+            {
+                let _ = ack_rx.await;
+            }
+        })
+    }));
+
+    let cmd_tx = OVERLAY_CHANNELS.command_tx.clone();
+    RUNTIME.spawn(async move {
+        let mut rx = oyasumi_core::subscribe_events();
+        let initial_status = oyasumi_core::openvr::commands::openvr_status().await;
+        if initial_status == oyasumi_core::openvr::models::OpenVRStatus::Initialized {
+            if cmd_tx
+                .send(OverlayCommand::SetOpenVrActive(true))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let (left_down, right_down) =
+                oyasumi_core::openvr::devices::current_overlay_interact_state().await;
+            if cmd_tx
+                .send(OverlayCommand::SetInteractState {
+                    left_down,
+                    right_down,
+                })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let cmd = match ev.name.as_str() {
+                        oyasumi_core::openvr::events::OvrStatusUpdateEvent::NAME => {
+                            let active = ev.payload.as_str() == Some("INITIALIZED");
+                            Some(OverlayCommand::SetOpenVrActive(active))
+                        }
+                        oyasumi_core::openvr::events::OvrOverlayInteractEvent::NAME => {
+                            serde_json::from_value::<
+                                oyasumi_core::openvr::events::OvrOverlayInteractEvent,
+                            >(ev.payload)
+                            .ok()
+                            .map(|interact| OverlayCommand::SetInteractState {
+                                left_down: interact.left_down,
+                                right_down: interact.right_down,
+                            })
+                        }
+                        oyasumi_core::openvr::events::OvrIndicatePresenceEvent::NAME => {
+                            serde_json::from_value::<
+                                oyasumi_core::openvr::events::OvrIndicatePresenceEvent,
+                            >(ev.payload)
+                            .ok()
+                            .map(|presence| OverlayCommand::IndicatePresence {
+                                device_ids: presence.device_ids,
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(cmd) = cmd
+                        && cmd_tx.send(cmd).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    rx = oyasumi_core::subscribe_events();
+                    let status = oyasumi_core::openvr::commands::openvr_status().await;
+                    let active = status == oyasumi_core::openvr::models::OpenVRStatus::Initialized;
+                    if cmd_tx
+                        .send(OverlayCommand::SetOpenVrActive(active))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let (left_down, right_down) =
+                        oyasumi_core::openvr::devices::current_overlay_interact_state().await;
+                    if cmd_tx
+                        .send(OverlayCommand::SetInteractState {
+                            left_down,
+                            right_down,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
     Ok(())
 }
 
@@ -262,5 +367,57 @@ mod tests {
         OyasumiNative::sync_overlay_state(state).expect("sync overlay state");
         assert!(OVERLAY_CHANNELS._state_rx.borrow().sleep_mode);
         assert_eq!(OVERLAY_CHANNELS._state_rx.borrow().locale, "ja");
+    }
+
+    #[test]
+    fn overlay_commands_accept_case_variants_and_forward_input_state() {
+        use oyasumi_vr_overlay::ControllerRole;
+
+        let rt = &*RUNTIME;
+        let (tx, mut rx) = command_channel(16);
+
+        for (raw_role, expected) in [
+            ("left", ControllerRole::Left),
+            ("right", ControllerRole::Right),
+            ("Left", ControllerRole::Left),
+            ("Right", ControllerRole::Right),
+        ] {
+            rt.block_on(commands::dispatch(
+                "overlay_toggle_menu",
+                json!({ "controllerRole": raw_role }),
+                &tx,
+            ))
+            .expect("overlay_toggle_menu");
+            let cmd = rx.try_recv().expect("queued ToggleDashboard");
+            assert!(
+                matches!(cmd, OverlayCommand::ToggleDashboard { role } if role == expected),
+                "unexpected command for {raw_role}: {cmd:?}"
+            );
+        }
+
+        rt.block_on(commands::dispatch(
+            "overlay_set_interact",
+            json!({ "leftDown": true, "rightDown": false }),
+            &tx,
+        ))
+        .expect("overlay_set_interact");
+        assert!(matches!(
+            rx.try_recv().expect("queued SetInteractState"),
+            OverlayCommand::SetInteractState {
+                left_down: true,
+                right_down: false
+            }
+        ));
+
+        rt.block_on(commands::dispatch(
+            "overlay_indicate_presence",
+            json!({ "deviceIds": [1, 3] }),
+            &tx,
+        ))
+        .expect("overlay_indicate_presence");
+        assert!(matches!(
+            rx.try_recv().expect("queued IndicatePresence"),
+            OverlayCommand::IndicatePresence { device_ids } if device_ids == vec![1, 3]
+        ));
     }
 }

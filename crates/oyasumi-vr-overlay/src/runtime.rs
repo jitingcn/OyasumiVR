@@ -5,6 +5,7 @@
 //! `mpsc::Receiver<OverlayCommand>` channels with zero gRPC, zero `.unwrap()` on runtime paths,
 //! and recoverable OpenVR / capture error handling.
 
+use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::fmt;
 use std::path::PathBuf;
@@ -17,8 +18,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::OverlayAppState;
 use crate::desktop_mirror::DesktopMirror;
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+use crate::math::pointer_dot_transform;
 use crate::math::{
-    HmdMatrix34, Mat4, dashboard_target_transform, lerp_rigid, splash_target_transform,
+    HmdMatrix34, Mat4, Vec3, dashboard_target_transform, lerp_rigid, splash_target_transform,
     tooltip_transform, tooltip_width_meters,
 };
 use crate::mic_mute::MicMuteIndicatorState;
@@ -54,6 +57,7 @@ pub const SPLASH_PIXELS: [u32; 2] = [1024, 1024];
 pub const DESKTOP_DASHBOARD_KEY: &CStr = c"co.raphii.oyasumivr:DesktopDashboard";
 pub const DESKTOP_DASHBOARD_NAME: &CStr = c"OyasumiVR";
 pub const DESKTOP_DASHBOARD_WIDTH_METERS: f32 = 2.8;
+pub const DESKTOP_NOTICE_PIXELS: [u32; 2] = [1280, 720];
 
 pub const POINTER_LEFT_KEY: &CStr = c"co.raphii.oyasumivr:PointerLeft";
 pub const POINTER_LEFT_NAME: &CStr = c"OyasumiVR Left Pointer";
@@ -62,11 +66,60 @@ pub const POINTER_RIGHT_NAME: &CStr = c"OyasumiVR Right Pointer";
 pub const POINTER_WIDTH_METERS: f32 = 0.02;
 pub const POINTER_SORT_ORDER: u32 = 150;
 
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+const POINTER_PNG: &[u8] = include_bytes!("../../../assets/overlay/pointer.png");
+
+/// Compute standing-space ray origin and unit direction from a tracked controller pose
+/// (matches `OverlayPointer.cs:149`).
+pub fn controller_ray_origin_direction(pose: &HmdMatrix34) -> ([f32; 3], [f32; 3]) {
+    let ray_mat = Mat4::from_rotation_x(345.0f32) * Mat4::from_hmd_matrix34(pose);
+    let source = ray_mat.translation().to_array();
+    let direction = Vec3::new(-ray_mat.0[2][0], -ray_mat.0[2][1], -ray_mat.0[2][2])
+        .normalize()
+        .to_array();
+    (source, direction)
+}
+
+/// Build OpenVR `ComputeOverlayIntersection` parameters for a tracked controller pose.
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+pub fn controller_ray_params(pose: &HmdMatrix34) -> openvr_overlay::IntersectionParams {
+    let (source, direction) = controller_ray_origin_direction(pose);
+    openvr_overlay::IntersectionParams {
+        source,
+        direction,
+        origin: openvr_overlay::TRACKING_UNIVERSE_STANDING,
+    }
+}
+
+/// Build a standing transform anchored at `hit_point` with the overlay's 3x3 rotation basis.
+pub fn overlay_hit_transform(overlay_transform: &HmdMatrix34, hit_point: [f32; 3]) -> HmdMatrix34 {
+    let mut hit = *overlay_transform;
+    hit[0][3] = hit_point[0];
+    hit[1][3] = hit_point[1];
+    hit[2][3] = hit_point[2];
+    hit
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+fn normalize_bcp47_locale(locale: &str) -> &str {
+    match locale.trim() {
+        "" | "en" | "EN" => "en-US",
+        "cn" | "CN" => "zh-Hans",
+        "tw" | "TW" => "zh-Hant",
+        "jp" | "JP" => "ja-JP",
+        "kr" | "KR" => "ko-KR",
+        "ua" | "UA" => "uk-UA",
+        other => other,
+    }
+}
+
 /// Hand role used when opening or toggling the floating dashboard overlay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ControllerRole {
+    #[serde(alias = "Left", alias = "LEFT")]
     Left,
+    #[serde(alias = "Right", alias = "RIGHT")]
     Right,
 }
 
@@ -107,6 +160,14 @@ pub enum OverlayCommand {
     },
     ShowSplash,
     SetEnabled(bool),
+    SetOpenVrActive(bool),
+    ReleaseOpenVr {
+        ack: oneshot::Sender<()>,
+    },
+    SetInteractState {
+        left_down: bool,
+        right_down: bool,
+    },
     SetDesktopMirrorEnabled(bool),
     SetDesktopMirrorTargetPid(Option<u32>),
     Shutdown,
@@ -289,6 +350,7 @@ pub struct OverlayRuntimeConfig {
     pub action_sink: Option<OverlayActionSink>,
     pub attach_existing_openvr: bool,
     pub allow_standalone_openvr: bool,
+    pub require_host_openvr_signal: bool,
     pub show_startup_splash: bool,
     pub splash_delay: Duration,
     pub splash_duration: Duration,
@@ -313,6 +375,10 @@ impl fmt::Debug for OverlayRuntimeConfig {
             )
             .field("attach_existing_openvr", &self.attach_existing_openvr)
             .field("allow_standalone_openvr", &self.allow_standalone_openvr)
+            .field(
+                "require_host_openvr_signal",
+                &self.require_host_openvr_signal,
+            )
             .field("show_startup_splash", &self.show_startup_splash)
             .field("splash_delay", &self.splash_delay)
             .field("splash_duration", &self.splash_duration)
@@ -336,6 +402,7 @@ impl Default for OverlayRuntimeConfig {
             action_sink: None,
             attach_existing_openvr: true,
             allow_standalone_openvr: false,
+            require_host_openvr_signal: false,
             show_startup_splash: true,
             splash_delay: Duration::from_secs(1),
             splash_duration: Duration::from_secs(10),
@@ -800,11 +867,7 @@ impl JsOverlayPanel {
         let mut config = EngineConfig::new(bundle);
         config.environment.pixel_ratio = 2.0;
         config.environment.color_scheme = ColorScheme::Dark;
-        let locale_tag = if locale.trim().is_empty() {
-            "en-US"
-        } else {
-            locale
-        };
+        let locale_tag = normalize_bcp47_locale(locale);
         config.environment.locale = Locale::parse(locale_tag).unwrap_or(Locale::EN_US);
 
         let (tx, actions) = std::sync::mpsc::channel();
@@ -970,6 +1033,35 @@ mod surfaces {
             .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
     }
 
+    #[component]
+    pub(super) fn DashboardNoticeRoot() -> impl IntoElement {
+        let notice = signal(String::new());
+        on_host_event("dashboardNotice", move |json| {
+            if let Ok(payload) = serde_json::from_value::<TooltipPayload>(json.clone()) {
+                notice.set(payload.text.unwrap_or_default());
+            }
+        });
+        view()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x11131a))
+            .p(px(24.0))
+            .gap(px(12.0))
+            .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
+            .child(
+                text(move || {
+                    let msg = notice.get();
+                    if msg.trim().is_empty() {
+                        "Open the OyasumiVR desktop window to mirror it in SteamVR.".to_owned()
+                    } else {
+                        msg
+                    }
+                })
+                .text_color(rgb(0x94a3b8)),
+            )
+    }
+
     pub(super) struct PanelSurface {
         pub surface: Surface,
         pub host: HostChannel,
@@ -1084,6 +1176,25 @@ mod surfaces {
             }
         }
 
+        pub(super) fn push_dashboard_notice(
+            &self,
+            state: &OverlayAppState,
+            notice: Option<String>,
+        ) {
+            match self {
+                Self::Rust(panel) => {
+                    panel.send_json("dashboardNotice", &TooltipPayload { text: notice })
+                }
+                Self::Js(panel) => {
+                    if let Err(err) = panel
+                        .push_host_payload(&OverlayHostPayload::dashboard_notice(state, notice))
+                    {
+                        log::warn!("failed to push JS dashboard notice payload: {err}");
+                    }
+                }
+            }
+        }
+
         pub(super) fn drain_actions(&self) -> Vec<serde_json::Value> {
             match self {
                 Self::Rust(_) => Vec::new(),
@@ -1101,6 +1212,9 @@ struct LiveOpenVrSession {
     notifications: Option<openvr_overlay::OverlaySurfaceHandle>,
     mic_mute: Option<openvr_overlay::OverlaySurfaceHandle>,
     splash: Option<openvr_overlay::OverlaySurfaceHandle>,
+    pointer_left: Option<openvr_overlay::OverlaySurfaceHandle>,
+    pointer_right: Option<openvr_overlay::OverlaySurfaceHandle>,
+    pointer_visible: [bool; 2],
     desktop_tab: Option<(
         openvr_overlay::OverlaySurfaceHandle,
         openvr_overlay::OverlaySurfaceHandle,
@@ -1109,6 +1223,10 @@ struct LiveOpenVrSession {
     tooltip_surface: Option<surfaces::OverlaySurface>,
     notification_surface: Option<surfaces::OverlaySurface>,
     splash_surface: Option<surfaces::OverlaySurface>,
+    notice_surface: Option<surfaces::OverlaySurface>,
+    notice_showing: bool,
+    js_source: Option<String>,
+    surface_locale: String,
     mic_muted_rgba: Option<(Vec<u8>, u32, u32)>,
     mic_unmuted_rgba: Option<(Vec<u8>, u32, u32)>,
     #[cfg(windows)]
@@ -1122,6 +1240,27 @@ struct LiveOpenVrSession {
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 impl LiveOpenVrSession {
+    fn init_surface(
+        js_source: Option<&str>,
+        locale: &str,
+        pixels: [u32; 2],
+        label: &str,
+        fallback: fn([u32; 2]) -> Result<surfaces::PanelSurface, String>,
+    ) -> Option<surfaces::OverlaySurface> {
+        if let Some(source) = js_source {
+            match JsOverlayPanel::from_source(source.to_owned(), pixels, locale) {
+                Ok(panel) => return Some(surfaces::OverlaySurface::Js(panel)),
+                Err(err) => {
+                    log::warn!("init JS {label} NSH surface failed (falling back): {err}");
+                }
+            }
+        }
+        fallback(pixels)
+            .map(surfaces::OverlaySurface::Rust)
+            .map_err(|e| log::warn!("init {label} NSH surface failed: {e}"))
+            .ok()
+    }
+
     fn connect(config: &OverlayRuntimeConfig, locale: &str) -> Result<Self, String> {
         let host = if config.attach_existing_openvr {
             match openvr_overlay::MultiOverlayHost::attach() {
@@ -1195,6 +1334,33 @@ impl LiveOpenVrSession {
             .map_err(|e| log::warn!("create splash overlay handle failed: {e}"))
             .ok();
 
+        let pointer_rgba = crate::image_loader::decode_png(POINTER_PNG)
+            .map(|p| {
+                let (w, h) = (p.width(), p.height());
+                (p.take(), w, h)
+            })
+            .map_err(|e| log::warn!("decode pointer.png failed: {e}"))
+            .ok();
+
+        let init_pointer =
+            |key: &CStr, name: &CStr| -> Option<openvr_overlay::OverlaySurfaceHandle> {
+                host.find_or_create_overlay(key, name)
+                    .and_then(|mut h| {
+                        h.set_width(POINTER_WIDTH_METERS)?;
+                        h.set_sort_order(POINTER_SORT_ORDER)?;
+                        h.set_premultiplied(true)?;
+                        if let Some((rgba, w, h_px)) = &pointer_rgba {
+                            h.set_raw(rgba, *w, *h_px, 4)?;
+                        }
+                        let _ = h.hide();
+                        Ok(h)
+                    })
+                    .map_err(|e| log::warn!("create pointer overlay handle failed: {e}"))
+                    .ok()
+            };
+        let pointer_left = init_pointer(POINTER_LEFT_KEY, POINTER_LEFT_NAME);
+        let pointer_right = init_pointer(POINTER_RIGHT_KEY, POINTER_RIGHT_NAME);
+
         let desktop_tab = if config.desktop_mirror_enabled {
             host.create_dashboard_overlay(
                 DESKTOP_DASHBOARD_KEY,
@@ -1222,43 +1388,41 @@ impl LiveOpenVrSession {
                     .ok()
             });
 
-        let init_surface = |pixels: [u32; 2],
-                            label: &str,
-                            fallback: fn([u32; 2]) -> Result<surfaces::PanelSurface, String>|
-         -> Option<surfaces::OverlaySurface> {
-            if let Some(source) = &js_source {
-                match JsOverlayPanel::from_source(source.clone(), pixels, locale) {
-                    Ok(panel) => return Some(surfaces::OverlaySurface::Js(panel)),
-                    Err(err) => {
-                        log::warn!("init JS {label} NSH surface failed (falling back): {err}");
-                    }
-                }
-            }
-            fallback(pixels)
-                .map(surfaces::OverlaySurface::Rust)
-                .map_err(|e| log::warn!("init {label} NSH surface failed: {e}"))
-                .ok()
-        };
-
-        let dashboard_surface = init_surface(
+        let surface_locale = normalize_bcp47_locale(locale).to_owned();
+        let dashboard_surface = Self::init_surface(
+            js_source.as_deref(),
+            &surface_locale,
             DASHBOARD_PIXELS,
             "dashboard",
             surfaces::PanelSurface::new::<surfaces::DashboardRoot>,
         );
-        let tooltip_surface = init_surface(
+        let tooltip_surface = Self::init_surface(
+            js_source.as_deref(),
+            &surface_locale,
             TOOLTIP_PIXELS,
             "tooltip",
             surfaces::PanelSurface::new::<surfaces::TooltipRoot>,
         );
-        let notification_surface = init_surface(
+        let notification_surface = Self::init_surface(
+            js_source.as_deref(),
+            &surface_locale,
             DASHBOARD_PIXELS,
             "notification",
             surfaces::PanelSurface::new::<surfaces::NotificationRoot>,
         );
-        let splash_surface = init_surface(
+        let splash_surface = Self::init_surface(
+            js_source.as_deref(),
+            &surface_locale,
             SPLASH_PIXELS,
             "splash",
             surfaces::PanelSurface::new::<surfaces::SplashRoot>,
+        );
+        let notice_surface = Self::init_surface(
+            js_source.as_deref(),
+            &surface_locale,
+            DESKTOP_NOTICE_PIXELS,
+            "dashboard notice",
+            surfaces::PanelSurface::new::<surfaces::DashboardNoticeRoot>,
         );
 
         let mic_muted_rgba = MicIcon::Muted
@@ -1285,11 +1449,18 @@ impl LiveOpenVrSession {
             notifications,
             mic_mute,
             splash,
+            pointer_left,
+            pointer_right,
+            pointer_visible: [false, false],
             desktop_tab,
             dashboard_surface,
             tooltip_surface,
             notification_surface,
             splash_surface,
+            notice_surface,
+            notice_showing: false,
+            js_source,
+            surface_locale,
             mic_muted_rgba,
             mic_unmuted_rgba,
             #[cfg(windows)]
@@ -1298,8 +1469,66 @@ impl LiveOpenVrSession {
             uploader_512: None,
             #[cfg(windows)]
             uploader_desktop: None,
-            desktop_scale: [1280.0, 720.0],
+            desktop_scale: [
+                DESKTOP_NOTICE_PIXELS[0] as f32,
+                DESKTOP_NOTICE_PIXELS[1] as f32,
+            ],
         })
+    }
+
+    fn rebuild_js_surfaces(&mut self, locale: &str) {
+        let normalized = normalize_bcp47_locale(locale);
+        self.surface_locale = normalized.to_owned();
+        let Some(source) = self.js_source.as_deref() else {
+            return;
+        };
+        let specs: [(&mut Option<surfaces::OverlaySurface>, [u32; 2], &str); 5] = [
+            (&mut self.dashboard_surface, DASHBOARD_PIXELS, "dashboard"),
+            (&mut self.tooltip_surface, TOOLTIP_PIXELS, "tooltip"),
+            (
+                &mut self.notification_surface,
+                DASHBOARD_PIXELS,
+                "notification",
+            ),
+            (&mut self.splash_surface, SPLASH_PIXELS, "splash"),
+            (
+                &mut self.notice_surface,
+                DESKTOP_NOTICE_PIXELS,
+                "dashboard notice",
+            ),
+        ];
+        for (slot, pixels, label) in specs {
+            match JsOverlayPanel::from_source(source.to_owned(), pixels, normalized) {
+                Ok(panel) => *slot = Some(surfaces::OverlaySurface::Js(panel)),
+                Err(err) => {
+                    log::warn!(
+                        "rebuild JS {label} NSH surface for locale '{normalized}' failed: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn hide_pointer_dots(&mut self) {
+        if self.pointer_visible[0] {
+            if let Some(handle) = &mut self.pointer_left {
+                let _ = handle.hide();
+            }
+            self.pointer_visible[0] = false;
+        }
+        if self.pointer_visible[1] {
+            if let Some(handle) = &mut self.pointer_right {
+                let _ = handle.hide();
+            }
+            self.pointer_visible[1] = false;
+        }
+    }
+
+    fn clear_dashboard_pointer(&mut self) {
+        if let Some(surface) = &mut self.dashboard_surface {
+            surface.surface_mut().cancel_input();
+        }
+        self.hide_pointer_dots();
     }
 
     fn upload_rgba(
@@ -1340,6 +1569,10 @@ pub struct OverlayRuntime {
     latest_state: OverlayAppState,
     state_dirty: bool,
     enabled: bool,
+    openvr_ready: bool,
+    interact_down: [bool; 2],
+    interact_queue: VecDeque<[bool; 2]>,
+    pending_open_dashboard: Option<ControllerRole>,
     shutdown: bool,
     next_openvr_attempt: Option<Instant>,
     dashboard: DashboardOverlayState,
@@ -1364,6 +1597,7 @@ impl OverlayRuntime {
     ) -> Self {
         let latest_state = state_rx.borrow().clone();
         let enabled = config.enabled;
+        let openvr_ready = !config.require_host_openvr_signal;
         let dashboard = DashboardOverlayState::new(config.dashboard_close_delay);
         let tooltip = TooltipOverlayState::new(config.tooltip_hide_delay);
         let splash = SplashOverlayState::new(config.splash_duration);
@@ -1374,6 +1608,10 @@ impl OverlayRuntime {
             latest_state,
             state_dirty: true,
             enabled,
+            openvr_ready,
+            interact_down: [false, false],
+            interact_queue: VecDeque::new(),
+            pending_open_dashboard: None,
             shutdown: false,
             next_openvr_attempt: None,
             dashboard,
@@ -1455,6 +1693,9 @@ impl OverlayRuntime {
             self.openvr = None;
         }
         self.desktop_mirror = None;
+        self.interact_down = [false, false];
+        self.interact_queue.clear();
+        self.pending_open_dashboard = None;
         self.dashboard.force_close();
         self.tooltip.force_hide();
         self.notifications.reset_pose();
@@ -1463,56 +1704,68 @@ impl OverlayRuntime {
         self.next_openvr_attempt = retry_after;
     }
 
+    fn try_open_dashboard_now(&mut self, role: ControllerRole) -> bool {
+        let head = self.current_head_pose();
+        let hand = self.current_controller_pose(role);
+        let Some(transform) = self.dashboard.open(head.as_ref(), hand.as_ref()) else {
+            return false;
+        };
+        self.pending_open_dashboard = None;
+        self.tooltip.force_hide();
+        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+        if let Some(session) = &mut self.openvr {
+            if let Some(handle) = &mut session.dashboard {
+                if let Err(err) = handle
+                    .set_transform_absolute(openvr_overlay::TRACKING_UNIVERSE_STANDING, &transform)
+                {
+                    log::warn!("set dashboard transform failed: {err}");
+                }
+                if let Err(err) = handle.show() {
+                    log::warn!("show dashboard overlay failed: {err}");
+                }
+            }
+            session.host.trigger_haptic_pulse(role.into(), 65535);
+        }
+        let _ = transform;
+        true
+    }
+
     fn drain_commands(&mut self, now: Instant) {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
                 OverlayCommand::OpenDashboard { role } => {
-                    let head = self.current_head_pose();
-                    let hand = self.current_controller_pose(role);
-                    self.tooltip.force_hide();
-                    if let Some(transform) = self.dashboard.open(head.as_ref(), hand.as_ref()) {
-                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                        if let Some(session) = &mut self.openvr
-                            && let Some(handle) = &mut session.dashboard
-                        {
-                            if let Err(err) = handle.set_transform_absolute(
-                                openvr_overlay::TRACKING_UNIVERSE_STANDING,
-                                &transform,
-                            ) {
-                                log::warn!("set dashboard transform failed: {err}");
-                            }
-                            if let Err(err) = handle.show() {
-                                log::warn!("show dashboard overlay failed: {err}");
-                            }
-                        }
-                        let _ = transform;
+                    if !self.try_open_dashboard_now(role) && self.enabled && self.openvr_ready {
+                        self.pending_open_dashboard = Some(role);
                     }
                 }
                 OverlayCommand::CloseDashboard => {
+                    self.pending_open_dashboard = None;
                     if self.dashboard.close(now) {
                         self.tooltip.set_text(None, now);
+                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+                        if let Some(session) = &mut self.openvr {
+                            session.clear_dashboard_pointer();
+                        }
                     }
                 }
                 OverlayCommand::ToggleDashboard { role } => {
-                    let head = self.current_head_pose();
-                    let hand = self.current_controller_pose(role);
-                    let was_open = self.dashboard.is_open();
-                    if self.dashboard.toggle(head.as_ref(), hand.as_ref(), now) {
-                        if was_open {
+                    if self.dashboard.is_open() {
+                        self.pending_open_dashboard = None;
+                        if self.dashboard.close(now) {
                             self.tooltip.set_text(None, now);
-                        } else if let Some(transform) = self.dashboard.transform() {
                             #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                            if let Some(session) = &mut self.openvr
-                                && let Some(handle) = &mut session.dashboard
-                            {
-                                let _ = handle.set_transform_absolute(
-                                    openvr_overlay::TRACKING_UNIVERSE_STANDING,
-                                    &transform,
-                                );
-                                let _ = handle.show();
+                            if let Some(session) = &mut self.openvr {
+                                session.clear_dashboard_pointer();
+                                session.host.trigger_haptic_pulse(role.into(), 65535);
                             }
-                            let _ = transform;
                         }
+                    } else if self.pending_open_dashboard.is_some() {
+                        self.pending_open_dashboard = None;
+                    } else if !self.try_open_dashboard_now(role)
+                        && self.enabled
+                        && self.openvr_ready
+                    {
+                        self.pending_open_dashboard = Some(role);
                     }
                 }
                 OverlayCommand::ShowTooltip { text } => {
@@ -1554,6 +1807,38 @@ impl OverlayRuntime {
                         self.next_openvr_attempt = None;
                     }
                 }
+                OverlayCommand::SetOpenVrActive(active) => {
+                    self.openvr_ready = active;
+                    if active {
+                        self.next_openvr_attempt = None;
+                    } else {
+                        self.drop_openvr(None);
+                    }
+                }
+                OverlayCommand::ReleaseOpenVr { ack } => {
+                    self.openvr_ready = false;
+                    self.drop_openvr(None);
+                    let _ = ack.send(());
+                }
+                OverlayCommand::SetInteractState {
+                    left_down,
+                    right_down,
+                } => {
+                    let next = [left_down, right_down];
+                    let last = self
+                        .interact_queue
+                        .back()
+                        .copied()
+                        .unwrap_or(self.interact_down);
+                    if next != last {
+                        if self.interact_queue.len() >= 8
+                            && let Some(oldest) = self.interact_queue.pop_front()
+                        {
+                            self.interact_down = oldest;
+                        }
+                        self.interact_queue.push_back(next);
+                    }
+                }
                 OverlayCommand::SetDesktopMirrorEnabled(enabled) => {
                     self.config.desktop_mirror_enabled = enabled;
                     if !enabled {
@@ -1583,11 +1868,33 @@ impl OverlayRuntime {
             let vis = self.mic_mute.apply_app_state(&self.latest_state, now);
             #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
             if let Some(session) = &mut self.openvr {
+                let next_locale = self.latest_state.locale.trim();
+                if !next_locale.is_empty() {
+                    let normalized = normalize_bcp47_locale(next_locale);
+                    if normalized != session.surface_locale {
+                        session.rebuild_js_surfaces(normalized);
+                        if let Some(surface) = &session.tooltip_surface {
+                            surface.push_tooltip(
+                                &self.latest_state,
+                                self.tooltip.text().map(str::to_owned),
+                            );
+                        }
+                        if let Some(surface) = &session.notification_surface {
+                            surface.push_notifications(
+                                &self.latest_state,
+                                &self.notifications.queue().active(),
+                            );
+                        }
+                    }
+                }
                 if let Some(surface) = &session.dashboard_surface {
                     surface.push_dashboard(&self.latest_state);
                 }
                 if let Some(surface) = &session.splash_surface {
                     surface.push_splash(&self.latest_state);
+                }
+                if let Some(surface) = &session.notice_surface {
+                    surface.push_dashboard_notice(&self.latest_state, None);
                 }
                 if let Some(show) = vis
                     && let Some(handle) = &mut session.mic_mute
@@ -1605,7 +1912,7 @@ impl OverlayRuntime {
 
     #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
     fn ensure_openvr_connected(&mut self, now: Instant) {
-        if !self.enabled || self.openvr.is_some() {
+        if !self.enabled || !self.openvr_ready || self.openvr.is_some() {
             return;
         }
         if self.next_openvr_attempt.is_some_and(|at| now < at) {
@@ -1630,6 +1937,9 @@ impl OverlayRuntime {
                 }
                 if let Some(surface) = &session.splash_surface {
                     surface.push_splash(&self.latest_state);
+                }
+                if let Some(surface) = &session.notice_surface {
+                    surface.push_dashboard_notice(&self.latest_state, None);
                 }
                 if self.mic_mute.is_enabled()
                     && let Some(handle) = &mut session.mic_mute
@@ -1666,6 +1976,9 @@ impl OverlayRuntime {
             if let Some(mirror) = &mut self.desktop_mirror {
                 let _ = mirror.pointer(None, false, 0.0);
             }
+            if let Some(notice) = &mut session.notice_surface {
+                notice.surface_mut().cancel_input();
+            }
             return;
         }
         if self.desktop_mirror.is_none() && self.next_mirror_attempt.is_none_or(|at| now >= at) {
@@ -1682,8 +1995,53 @@ impl OverlayRuntime {
             }
         }
         let Some(mirror) = &mut self.desktop_mirror else {
+            let notice_scale = [
+                DESKTOP_NOTICE_PIXELS[0] as f32,
+                DESKTOP_NOTICE_PIXELS[1] as f32,
+            ];
+            if session.desktop_scale != notice_scale {
+                session.desktop_scale = notice_scale;
+                let _ = tab_main.set_mouse_scale(notice_scale);
+            }
+            if let Some(notice) = &mut session.notice_surface {
+                if !session.notice_showing {
+                    session.notice_showing = true;
+                    notice.surface_mut().suspend();
+                    notice.push_dashboard_notice(&self.latest_state, None);
+                }
+                notice.surface_mut().point([ray, None], true);
+                let pixels = notice.pixels();
+                match notice.surface_mut().render() {
+                    Ok(Some(rgba)) => {
+                        if let Err(err) = LiveOpenVrSession::upload_rgba(
+                            #[cfg(windows)]
+                            &session.host,
+                            #[cfg(windows)]
+                            &mut session.uploader_desktop,
+                            tab_main,
+                            rgba,
+                            pixels,
+                        ) {
+                            log::warn!("dashboard notice texture upload failed: {err}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => log::warn!("dashboard notice surface render failed: {err}"),
+                }
+                for action in notice.drain_actions() {
+                    if let Some(sink) = &self.config.action_sink {
+                        sink(action);
+                    }
+                }
+            }
             return;
         };
+        if session.notice_showing {
+            session.notice_showing = false;
+            if let Some(notice) = &mut session.notice_surface {
+                notice.surface_mut().cancel_input();
+            }
+        }
         if let Err(err) = mirror.pointer(
             ray.and_then(|r| r.point),
             ray.is_some_and(|r| r.down),
@@ -1745,15 +2103,124 @@ impl OverlayRuntime {
             }
         }
 
+        if let Some(role) = self.pending_open_dashboard {
+            let _ = self.try_open_dashboard_now(role);
+        }
+
         let head = self.current_head_pose();
 
         // 1. Floating Dashboard overlay
         let dashboard_closed = self.dashboard.tick(now);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+        let controller_poses = if self.dashboard.is_open() {
+            [
+                self.current_controller_pose(ControllerRole::Left),
+                self.current_controller_pose(ControllerRole::Right),
+            ]
+        } else {
+            [None, None]
+        };
+        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr {
-            if dashboard_closed && let Some(handle) = &mut session.dashboard {
-                let _ = handle.hide();
-                let _ = handle.clear_texture();
+            if dashboard_closed {
+                session.clear_dashboard_pointer();
+                if let Some(handle) = &mut session.dashboard {
+                    let _ = handle.hide();
+                    let _ = handle.clear_texture();
+                }
+            }
+            if self.dashboard.is_open() {
+                let mut hit_uvs: [Option<[f32; 2]>; 2] = [None, None];
+                let has_pose = [controller_poses[0].is_some(), controller_poses[1].is_some()];
+                let mut hit_transforms: [Option<HmdMatrix34>; 2] = [None, None];
+                if let Some(dash_handle) = &session.dashboard {
+                    let overlay_transform = dash_handle
+                        .get_transform_absolute()
+                        .ok()
+                        .map(|(_, m)| m)
+                        .or_else(|| self.dashboard.transform());
+                    for (idx, pose_opt) in controller_poses.iter().enumerate() {
+                        let pointer_handle = if idx == 0 {
+                            &mut session.pointer_left
+                        } else {
+                            &mut session.pointer_right
+                        };
+                        let hit = pose_opt.and_then(|pose| {
+                            let params = controller_ray_params(&pose);
+                            let res = dash_handle.compute_intersection(&params)?;
+                            ((0.0..=1.0).contains(&res.uv[0]) && (0.0..=1.0).contains(&res.uv[1]))
+                                .then_some(res)
+                        });
+                        if let Some(res) = hit {
+                            hit_uvs[idx] = Some([res.uv[0], 1.0 - res.uv[1]]);
+                            if let Some(ov_tf) = overlay_transform {
+                                let hit_transform = overlay_hit_transform(&ov_tf, res.point);
+                                hit_transforms[idx] = Some(hit_transform);
+                                let dot_transform = pointer_dot_transform(&hit_transform);
+                                if let Some(ptr_handle) = pointer_handle {
+                                    let _ = ptr_handle.set_transform_absolute(
+                                        openvr_overlay::TRACKING_UNIVERSE_STANDING,
+                                        &dot_transform,
+                                    );
+                                    if !session.pointer_visible[idx] && ptr_handle.show().is_ok() {
+                                        session.pointer_visible[idx] = true;
+                                    }
+                                }
+                            }
+                        } else if session.pointer_visible[idx] {
+                            if let Some(ptr_handle) = pointer_handle {
+                                let _ = ptr_handle.hide();
+                            }
+                            session.pointer_visible[idx] = false;
+                        }
+                    }
+                }
+                let build_rays = |down: [bool; 2]| -> [Option<openvr_overlay::Ray>; 2] {
+                    [0, 1].map(|idx| {
+                        if let Some(uv) = hit_uvs[idx] {
+                            Some(openvr_overlay::Ray {
+                                point: Some(uv),
+                                down: down[idx],
+                            })
+                        } else if has_pose[idx] {
+                            Some(openvr_overlay::Ray {
+                                point: None,
+                                down: down[idx],
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                };
+                let mut active_hand = None;
+                if self.interact_queue.is_empty() {
+                    active_hand = session.dashboard_surface.as_mut().and_then(|surface| {
+                        surface
+                            .surface_mut()
+                            .point(build_rays(self.interact_down), false)
+                    });
+                } else {
+                    while let Some(state) = self.interact_queue.pop_front() {
+                        self.interact_down = state;
+                        active_hand = session.dashboard_surface.as_mut().and_then(|surface| {
+                            surface.surface_mut().point(build_rays(state), false)
+                        });
+                    }
+                }
+                let preferred_hit = active_hand
+                    .and_then(|(hand, _)| hit_transforms[hand])
+                    .or_else(|| {
+                        if self.interact_down[1] {
+                            hit_transforms[1].or(hit_transforms[0])
+                        } else {
+                            hit_transforms[0].or(hit_transforms[1])
+                        }
+                    });
+                if let Some(hit_transform) = preferred_hit {
+                    self.tooltip.set_hit_transform(&hit_transform);
+                }
+            } else if session.pointer_visible.iter().any(|&v| v) {
+                session.hide_pointer_dots();
             }
             if self.dashboard.is_visible()
                 && let (Some(surface), Some(handle)) =
@@ -1791,15 +2258,31 @@ impl OverlayRuntime {
                 drained_actions.extend(surface.drain_actions());
             }
             for action in drained_actions {
-                if action.get("type").and_then(|v| v.as_str()) == Some("closeDashboard")
-                    && self.dashboard.close(now)
-                {
-                    self.tooltip.set_text(None, now);
+                match action.get("type").and_then(|v| v.as_str()) {
+                    Some("closeDashboard") => {
+                        if self.dashboard.close(now) {
+                            self.tooltip.set_text(None, now);
+                            session.clear_dashboard_pointer();
+                        }
+                    }
+                    Some("showTooltip") => {
+                        let text = action
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned);
+                        self.tooltip.set_text(text, now);
+                    }
+                    _ => {}
                 }
                 if let Some(sink) = &self.config.action_sink {
                     sink(action);
                 }
             }
+        }
+        if let Some(latest) = self.interact_queue.pop_back() {
+            self.interact_down = latest;
+            self.interact_queue.clear();
         }
         let _ = dashboard_closed;
 
@@ -2249,5 +2732,256 @@ mod tests {
 
         let mut splash = surfaces::PanelSurface::new::<surfaces::SplashRoot>([256, 256]).unwrap();
         assert!(splash.surface.render().unwrap().is_some());
+    }
+
+    #[test]
+    fn controller_role_deserializes_case_aliases() {
+        for (raw, expected) in [
+            ("\"left\"", ControllerRole::Left),
+            ("\"Left\"", ControllerRole::Left),
+            ("\"LEFT\"", ControllerRole::Left),
+            ("\"right\"", ControllerRole::Right),
+            ("\"Right\"", ControllerRole::Right),
+            ("\"RIGHT\"", ControllerRole::Right),
+        ] {
+            let parsed: ControllerRole =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("parse {raw}: {e}"));
+            assert_eq!(parsed, expected);
+        }
+        assert_eq!(
+            serde_json::to_string(&ControllerRole::Left).unwrap(),
+            "\"left\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ControllerRole::Right).unwrap(),
+            "\"right\""
+        );
+    }
+
+    #[test]
+    fn openvr_active_signal_gates_connection_and_drops_state_on_false() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+
+        let cfg = OverlayRuntimeConfig {
+            enabled: true,
+            require_host_openvr_signal: true,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+        let head = head_at(0.0, 1.6, 0.0);
+        rt.set_simulated_poses(Some(head), None, None);
+
+        // Host has not signaled OpenVR active yet: no connection attempt should be scheduled.
+        assert!(!rt.openvr_ready);
+        assert!(rt.step(t0));
+        assert!(rt.next_openvr_attempt.is_none());
+        assert!(!rt.snapshot().openvr_connected);
+
+        // Open overlays and set interact state, then signal OpenVR inactive.
+        cmd_tx
+            .try_send(OverlayCommand::SetOpenVrActive(true))
+            .unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::OpenDashboard {
+                role: ControllerRole::Left,
+            })
+            .unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::ShowTooltip {
+                text: Some("Tip".into()),
+            })
+            .unwrap();
+        cmd_tx.try_send(OverlayCommand::ShowSplash).unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::SetInteractState {
+                left_down: true,
+                right_down: false,
+            })
+            .unwrap();
+        assert!(rt.step(t0 + Duration::from_millis(10)));
+        assert!(rt.openvr_ready);
+        assert!(rt.snapshot().dashboard_open);
+        assert!(rt.snapshot().tooltip_shown);
+        assert!(rt.snapshot().splash_active);
+        assert_eq!(rt.interact_down, [true, false]);
+
+        cmd_tx
+            .try_send(OverlayCommand::SetOpenVrActive(false))
+            .unwrap();
+        assert!(rt.step(t0 + Duration::from_millis(20)));
+        let snap = rt.snapshot();
+        assert!(!rt.openvr_ready);
+        assert!(rt.next_openvr_attempt.is_none());
+        assert!(!snap.openvr_connected);
+        assert!(!snap.dashboard_open);
+        assert!(!snap.dashboard_closing);
+        assert!(!snap.tooltip_shown);
+        assert!(!snap.splash_active);
+        assert_eq!(rt.interact_down, [false, false]);
+    }
+
+    #[test]
+    fn set_interact_state_command_updates_both_hands() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+
+        let cfg = OverlayRuntimeConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+        assert_eq!(rt.interact_down, [false, false]);
+
+        for (left_down, right_down) in [(true, false), (true, true), (false, true), (false, false)]
+        {
+            cmd_tx
+                .try_send(OverlayCommand::SetInteractState {
+                    left_down,
+                    right_down,
+                })
+                .unwrap();
+            assert!(rt.step(t0));
+            assert_eq!(rt.interact_down, [left_down, right_down]);
+        }
+    }
+
+    #[test]
+    fn controller_ray_params_and_overlay_hit_transform_match_geometry() {
+        let approx = |a: f32, b: f32| (a - b).abs() < 1e-5;
+
+        let pose = Mat4::from_translation(1.0, 1.5, -0.4).to_hmd_matrix34();
+        let (source, direction) = controller_ray_origin_direction(&pose);
+        assert!(approx(source[0], 1.0) && approx(source[1], 1.5) && approx(source[2], -0.4));
+        let (sin_a, cos_a) = 345.0f32.sin_cos();
+        assert!(approx(direction[0], 0.0));
+        assert!(approx(direction[1], sin_a));
+        assert!(approx(direction[2], -cos_a));
+        let dir_len = Vec3::from_array(direction).length();
+        assert!(approx(dir_len, 1.0));
+
+        // Rotate controller 90 deg CCW around +Y: unrotated (0, sin_a, -cos_a) maps to (-cos_a, sin_a, 0).
+        let rotated_pose = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            .with_translation(Vec3::new(-0.2, 1.1, 0.3))
+            .to_hmd_matrix34();
+        let (rot_src, rot_dir) = controller_ray_origin_direction(&rotated_pose);
+        assert!(approx(rot_src[0], -0.2) && approx(rot_src[1], 1.1) && approx(rot_src[2], 0.3));
+        assert!(approx(rot_dir[0], -cos_a));
+        assert!(approx(rot_dir[1], sin_a));
+        assert!(approx(rot_dir[2], 0.0));
+
+        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+        {
+            let params = controller_ray_params(&rotated_pose);
+            assert_eq!(params.source, rot_src);
+            assert_eq!(params.direction, rot_dir);
+            assert_eq!(params.origin, openvr_overlay::TRACKING_UNIVERSE_STANDING);
+        }
+
+        let overlay_tf = Mat4::from_rotation_y(0.7)
+            .with_translation(Vec3::new(0.5, 1.4, -1.2))
+            .to_hmd_matrix34();
+        let hit_point = [0.25, 1.35, -0.8];
+        let hit_tf = overlay_hit_transform(&overlay_tf, hit_point);
+        for row in 0..3 {
+            for col in 0..3 {
+                assert_eq!(hit_tf[row][col], overlay_tf[row][col]);
+            }
+            assert_eq!(hit_tf[row][3], hit_point[row]);
+        }
+    }
+
+    #[test]
+    fn release_openvr_sends_ack_and_clears_ready_flag() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+        let cfg = OverlayRuntimeConfig {
+            enabled: false,
+            require_host_openvr_signal: true,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+        cmd_tx
+            .try_send(OverlayCommand::SetOpenVrActive(true))
+            .unwrap();
+        assert!(rt.step(t0));
+        assert!(rt.openvr_ready);
+
+        let (ack_tx, mut ack_rx) = oneshot::channel();
+        cmd_tx
+            .try_send(OverlayCommand::ReleaseOpenVr { ack: ack_tx })
+            .unwrap();
+        assert!(rt.step(t0));
+        assert!(!rt.openvr_ready);
+        assert!(ack_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn toggle_dashboard_defers_until_head_pose_is_available() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+        let cfg = OverlayRuntimeConfig {
+            enabled: true,
+            require_host_openvr_signal: true,
+            attach_existing_openvr: false,
+            allow_standalone_openvr: false,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+
+        // Toggle arrives together with OpenVR activation before a head pose exists.
+        cmd_tx
+            .try_send(OverlayCommand::SetOpenVrActive(true))
+            .unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::ToggleDashboard {
+                role: ControllerRole::Right,
+            })
+            .unwrap();
+        assert!(rt.step(t0));
+        assert!(!rt.dashboard.is_open());
+        assert_eq!(rt.pending_open_dashboard, Some(ControllerRole::Right));
+
+        // Once the first valid head pose arrives, the deferred open fires automatically.
+        rt.set_simulated_poses(Some(head_at(0.0, 1.5, 0.0)), None, None);
+        assert!(rt.step(t0 + Duration::from_millis(16)));
+        assert!(rt.dashboard.is_open());
+        assert_eq!(rt.pending_open_dashboard, None);
+    }
+
+    #[test]
+    fn queued_interact_press_and_release_preserve_transitions() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+        let cfg = OverlayRuntimeConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+        cmd_tx
+            .try_send(OverlayCommand::SetInteractState {
+                left_down: true,
+                right_down: false,
+            })
+            .unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::SetInteractState {
+                left_down: false,
+                right_down: false,
+            })
+            .unwrap();
+        rt.drain_commands(t0);
+        assert_eq!(
+            rt.interact_queue,
+            VecDeque::from([[true, false], [false, false]])
+        );
+        assert!(rt.step(t0));
+        assert_eq!(rt.interact_down, [false, false]);
+        assert!(rt.interact_queue.is_empty());
     }
 }

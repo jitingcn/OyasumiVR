@@ -31,8 +31,8 @@ export function VrchatGroupAutomationsPage() {
 
   const groupItems = computed<SelectItem[]>(() => {
     const items: SelectItem[] = [
-      { value: "DONT_CHANGE", title: t("vrchat-group-automations.options.dontChange") },
-      { value: "CLEAR_GROUP", title: t("vrchat-group-automations.options.clearGroup") },
+      { value: "DONT_CHANGE", title: t("vrchatGroupAutomations.options.dontChange") },
+      { value: "CLEAR_GROUP", title: t("vrchatGroupAutomations.options.clearGroup") },
     ];
     for (const group of vrchatGroups()) {
       const value = group.groupId ?? group.id;
@@ -53,15 +53,15 @@ export function VrchatGroupAutomationsPage() {
     <Pane scrollable testID="vrchat-group-page">
       <SectionHeader
         icon="users"
-        title={t("vrchat-group-automations.title")}
-        description={t("vrchat-group-automations.description")}
+        title={t("vrchatGroupAutomations.title")}
+        description={t("vrchatGroupAutomations.description")}
         actions={
           <Button
             testID="vrc-groups-refresh"
             variant="secondary"
             size="sm"
             icon="refresh"
-            label={t("shared.common.refresh")}
+            label={t("shared.modals.refresh")}
             loading={refreshing()}
             disabled={vrchatStatus() !== "LOGGED_IN"}
             onPress={handleRefresh}
@@ -73,15 +73,15 @@ export function VrchatGroupAutomationsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t("vrchat-group-automations.title")}</CardTitle>
-          <CardDescription>{t("vrchat-group-automations.description")}</CardDescription>
+          <CardTitle>{t("vrchatGroupAutomations.title")}</CardTitle>
+          <CardDescription>{t("vrchatGroupAutomations.description")}</CardDescription>
         </CardHeader>
         <CardContent>
           <View class="gap-4">
-            <Field label={t("shared.events.sleepModeEnabled")}>
+            <Field label={t("vrchatGroupAutomations.onSleepEnable.title")}>
               <Select
                 testID="vrc-group-sleep-enable"
-                accessibilityLabel="VRChat group on sleep enable"
+                accessibilityLabel={t("vrchatGroupAutomations.onSleepEnable.title")}
                 items={groupItems()}
                 value={cfg().representGroupIdOnSleepModeEnable}
                 onChange={(e) => {
@@ -90,10 +90,10 @@ export function VrchatGroupAutomationsPage() {
               />
             </Field>
 
-            <Field label={t("shared.events.sleepModeDisabled")}>
+            <Field label={t("vrchatGroupAutomations.onSleepDisable.title")}>
               <Select
                 testID="vrc-group-sleep-disable"
-                accessibilityLabel="VRChat group on sleep disable"
+                accessibilityLabel={t("vrchatGroupAutomations.onSleepDisable.title")}
                 items={groupItems()}
                 value={cfg().representGroupIdOnSleepModeDisable}
                 onChange={(e) => {
@@ -102,10 +102,10 @@ export function VrchatGroupAutomationsPage() {
               />
             </Field>
 
-            <Field label={t("shared.events.sleepPreparation")}>
+            <Field label={t("vrchatGroupAutomations.onSleepPreparation.title")}>
               <Select
                 testID="vrc-group-sleep-prep"
-                accessibilityLabel="VRChat group on sleep preparation"
+                accessibilityLabel={t("vrchatGroupAutomations.onSleepPreparation.title")}
                 items={groupItems()}
                 value={cfg().representGroupIdOnSleepPreparation}
                 onChange={(e) => {

@@ -1,4 +1,5 @@
 import { Text, View, type JSX } from "nsh";
+import { hasTranslation, t } from "../i18n";
 import { Icon, type IconName, type IconTone } from "./Icon";
 import { iconSize, type ControlSize } from "./styles";
 
@@ -36,13 +37,14 @@ export interface BadgeProps {
   tone?: BadgeTone;
   icon?: IconName;
   size?: "sm" | "md";
+  pill?: boolean;
   children?: JSX.Element;
   testID?: string;
   class?: string;
   textClass?: string;
 }
 
-/** Semantic pill badge for status labels, counts, and categories. */
+/** Semantic status badge using compact 3px corners by default (`pill` for capsule badges). */
 export function Badge(props: BadgeProps) {
   const tone = () => badgeTones[props.tone ?? "default"];
   const isSm = () => (props.size ?? "md") === "sm";
@@ -50,7 +52,7 @@ export function Badge(props: BadgeProps) {
   return (
     <View
       testID={props.testID}
-      class={`flex-row items-center justify-center gap-1.5 self-start rounded-full ${isSm() ? "min-h-5 px-2 py-0.5" : "min-h-6 px-2.5 py-0.5"} ${tone().container} ${props.class ?? ""}`}
+      class={`flex-row items-center justify-center gap-1.5 self-start ${props.pill ? "rounded-full" : "rounded-sm"} ${isSm() ? "min-h-5 px-2 py-0.5" : "min-h-6 px-2.5 py-0.5"} ${tone().container} ${props.class ?? ""}`}
     >
       <If when={props.icon !== undefined}>
         <Icon name={props.icon!} size={isSm() ? 11 : 12} tone={tone().icon} />
@@ -212,7 +214,11 @@ export function Spinner(props: SpinnerProps) {
     <View
       testID={props.testID}
       role="status"
-      accessibilityLabel={props.accessibilityLabel ?? props.label ?? "Loading"}
+      accessibilityLabel={
+        props.accessibilityLabel ??
+        props.label ??
+        (hasTranslation("shared.common.loading") ? t("shared.common.loading") : undefined)
+      }
       class={`flex-row items-center gap-2 ${props.class ?? ""}`}
     >
       <Icon
@@ -243,7 +249,7 @@ export function EmptyState(props: EmptyStateProps) {
   return (
     <View
       testID={props.testID}
-      class={`items-center justify-center gap-3 rounded-(--radius) border border-border bg-surface-1 px-6 py-10 ${props.class ?? ""}`}
+      class={`items-center justify-center gap-3 rounded-(--radius) bg-surface-1 px-6 py-10 ${props.class ?? ""}`}
     >
       <If when={props.icon !== undefined}>
         <View class="size-11 items-center justify-center rounded-full bg-surface-3">

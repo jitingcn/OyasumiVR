@@ -7,6 +7,7 @@ import type {
   OverlayStateSnapshot,
   VrcStatusName,
 } from "../../contracts/overlay-state";
+import { t } from "../../i18n";
 import { UserStatus } from "../../models/vrchat";
 import {
   appSettings,
@@ -23,7 +24,14 @@ import {
   triggerSleepPreparation,
   updateAutomationConfig,
 } from "../foundation";
-import { vrchatUser } from "./vrchat-api";
+import { openvrStatus } from "../hardware-system/openvr";
+import { showMainWindow } from "../hardware-system/system-tray";
+import {
+  calibrateSleepDetector,
+  sleepDetectorState,
+  type SleepDetectorSensitivity,
+} from "../sleep-display";
+import { vrchatProcessActive, vrchatUser } from "./vrchat-api";
 
 export interface OverlayStateProviders {
   getBrightnessSnapshot?: () => OverlayBrightnessSnapshot;
@@ -49,7 +57,7 @@ export interface OverlayActionHandlers {
 }
 
 export type OverlayActionPayload =
-  | { type: "toggleSleepMode" }
+  | { type: "toggleSleepMode"; enabled?: boolean }
   | { type: "setSleepMode"; enabled: boolean }
   | { type: "prepareForSleep" }
   | { type: "setBrightness"; value: number }
@@ -61,10 +69,18 @@ export type OverlayActionPayload =
   | { type: "toggleStatusBasedOnPlayerCount" }
   | { type: "toggleSleepingAnimations" }
   | { type: "toggleSleepDetector" }
+  | { type: "setSleepDetectorSensitivity"; sensitivity: SleepDetectorSensitivity }
+  | { type: "calibrateSleepDetector" }
   | { type: "triggerShutdownSequence" }
   | { type: "powerOffDevice"; index: number }
-  | { type: "powerOffAllDevices"; kind: "controllers" | "trackers" }
-  | { type: "closeDashboard" };
+  | {
+      type: "powerOffAllDevices";
+      kind?: "controllers" | "trackers" | "all";
+      target?: "controllers" | "trackers" | "all";
+    }
+  | { type: "closeDashboard" }
+  | { type: "showMainWindow" }
+  | { type: "showTooltip"; text?: string | null };
 
 const DEFAULT_BRIGHTNESS: OverlayBrightnessSnapshot = {
   advancedMode: false,
@@ -91,12 +107,160 @@ const DEFAULT_CCT: OverlayCctSnapshot = {
   transitionTarget: 6600,
 };
 
+const VALID_SLEEP_DETECTOR_SENSITIVITIES = new Set<SleepDetectorSensitivity>([
+  "LOWEST",
+  "LOW",
+  "MEDIUM",
+  "HIGH",
+  "HIGHEST",
+]);
+
+const DEFAULT_CALIBRATION_PREPARE_MS = 5_000;
+const DEFAULT_CALIBRATION_MEASURE_MS = 10_000;
+
+export interface OverlayCalibrationTimings {
+  prepareMs?: number;
+  measureMs?: number;
+}
+
+/** True while a 15-second VR-guided sleep detector calibration sequence is active. */
+export const vrCalibrating = signal<boolean>(false);
+
 let stateProviders: OverlayStateProviders = {};
 let actionHandlers: OverlayActionHandlers = {};
 const overlaySyncActive = signal(false);
 const providerRevision = signal(0);
 let syncEffectInstalled = false;
 let stopActionListener: (() => void) | null = null;
+let stopOvrStatusListener: (() => void) | null = null;
+let prevOpenvrInitialized = false;
+let calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
+let calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
+let calibrationGeneration = 0;
+let calibrationTimer: ReturnType<typeof setTimeout> | null = null;
+let calibrationResolve: (() => void) | null = null;
+
+/** Overrides the 5s preparation and 10s measurement delays for VR calibration in unit tests. */
+export function setOverlayCalibrationTimingsForTest(timings: OverlayCalibrationTimings): void {
+  if (timings.prepareMs !== undefined) {
+    calibrationPrepareMs = Math.max(0, timings.prepareMs);
+  }
+  if (timings.measureMs !== undefined) {
+    calibrationMeasureMs = Math.max(0, timings.measureMs);
+  }
+}
+
+function cancelPendingCalibrationDelay(): void {
+  if (calibrationTimer !== null) {
+    clearTimeout(calibrationTimer);
+    calibrationTimer = null;
+  }
+  const resolve = calibrationResolve;
+  calibrationResolve = null;
+  resolve?.();
+}
+
+function waitCalibrationDelay(ms: number, generation: number): Promise<boolean> {
+  if (generation !== calibrationGeneration) {
+    return Promise.resolve(false);
+  }
+  if (ms <= 0) {
+    return Promise.resolve(generation === calibrationGeneration);
+  }
+  return new Promise<boolean>((resolve) => {
+    calibrationResolve = () => resolve(false);
+    calibrationTimer = setTimeout(() => {
+      calibrationTimer = null;
+      calibrationResolve = null;
+      resolve(generation === calibrationGeneration);
+    }, ms);
+  });
+}
+
+async function sendCalibrationNotification(message: string, duration: number): Promise<void> {
+  try {
+    await invokeCore("overlay_add_notification", { message, duration });
+  } catch {
+    // Overlay notifications are best-effort when SteamVR or test mocks are absent.
+  }
+}
+
+function abortVrCalibrationOnDisconnect(): void {
+  sleepDetectorState.set(null);
+  if (!vrCalibrating()) return;
+  calibrationGeneration += 1;
+  cancelPendingCalibrationDelay();
+  vrCalibrating.set(false);
+  void sendCalibrationNotification(
+    `${t("sleep-detection.modals.sleepDetectorCalibration.failed.instruction")}\n${t("sleep-detection.modals.sleepDetectorCalibration.failed.note")}`,
+    6_000
+  );
+}
+
+function startVrSleepDetectorCalibration(): void {
+  if (vrCalibrating()) return;
+  const generation = ++calibrationGeneration;
+  vrCalibrating.set(true);
+
+  void (async () => {
+    try {
+      const prepareMs = calibrationPrepareMs;
+      const measureMs = calibrationMeasureMs;
+      const prepareSeconds = Math.round(prepareMs / 1000) || 5;
+      const measureSeconds = Math.round(measureMs / 1000) || 10;
+
+      await sendCalibrationNotification(
+        `${t("sleep-detection.modals.sleepDetectorCalibration.countdown.instruction", { counter: prepareSeconds })}\n${t("sleep-detection.modals.sleepDetectorCalibration.countdown.note")}`,
+        5_000
+      );
+
+      if (!(await waitCalibrationDelay(prepareMs, generation))) return;
+
+      await sendCalibrationNotification(
+        `${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction")}: ${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.countdown", { counter: measureSeconds })}\n${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.note")}`,
+        10_000
+      );
+
+      if (!(await waitCalibrationDelay(measureMs, generation))) return;
+
+      let calibratedValue = -1;
+      try {
+        calibratedValue = await calibrateSleepDetector();
+      } catch {
+        calibratedValue = -1;
+      }
+
+      if (generation !== calibrationGeneration) return;
+
+      if (calibratedValue > 0) {
+        await sendCalibrationNotification(
+          `${t("sleep-detection.modals.sleepDetectorCalibration.done.instruction")} (${calibratedValue.toFixed(4)})\n${t("sleep-detection.modals.sleepDetectorCalibration.done.note")}`,
+          5_000
+        );
+      } else {
+        await sendCalibrationNotification(
+          `${t("sleep-detection.modals.sleepDetectorCalibration.failed.instruction")}\n${t("sleep-detection.modals.sleepDetectorCalibration.failed.note")}`,
+          6_000
+        );
+      }
+    } finally {
+      if (generation === calibrationGeneration) {
+        vrCalibrating.set(false);
+      }
+    }
+  })();
+}
+
+function syncOverlayMenuPolicy(): void {
+  const settings = appSettings();
+  const enabled = settings.overlayMenuEnabled;
+  const onlyWhenVrcRunning = settings.overlayMenuOnlyOpenWhenVRChatIsRunning;
+  const vrcRunning = vrchatProcessActive();
+
+  if (!enabled || (onlyWhenVrcRunning && !vrcRunning)) {
+    void invokeCore("overlay_close_menu").catch(() => undefined);
+  }
+}
 
 function mapVrcStatus(status: UserStatus | undefined): VrcStatusName {
   switch (status) {
@@ -180,6 +344,8 @@ export function buildOverlayStateSnapshot(): OverlayStateSnapshot {
         activationWindow: configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.activationWindow,
         activationWindowStart: configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.activationWindowStart,
         activationWindowEnd: configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.activationWindowEnd,
+        calibrationValue: configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.calibrationValue,
+        calibrating: vrCalibrating(),
       },
     },
     deviceInfo: stateProviders.getDeviceInfo?.() ?? { controllers: [], trackers: [] },
@@ -200,7 +366,12 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
   const typed = action as OverlayActionPayload;
   switch (typed.type) {
     case "toggleSleepMode":
-      toggleSleepMode({ type: "MANUAL" });
+      if (typeof typed.enabled === "boolean") {
+        if (typed.enabled) enableSleepMode({ type: "MANUAL" });
+        else disableSleepMode({ type: "MANUAL" });
+      } else {
+        toggleSleepMode({ type: "MANUAL" });
+      }
       return true;
     case "setSleepMode":
       if (typed.enabled) enableSleepMode({ type: "MANUAL" });
@@ -256,6 +427,20 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
         enabled: !automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled,
       });
       return true;
+    case "setSleepDetectorSensitivity":
+      if (
+        typeof typed.sensitivity === "string" &&
+        VALID_SLEEP_DETECTOR_SENSITIVITIES.has(typed.sensitivity as SleepDetectorSensitivity)
+      ) {
+        updateAutomationConfig("SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR", {
+          sensitivity: typed.sensitivity as SleepDetectorSensitivity,
+        });
+        return true;
+      }
+      return false;
+    case "calibrateSleepDetector":
+      startVrSleepDetectorCalibration();
+      return true;
     case "triggerShutdownSequence":
       await actionHandlers.triggerShutdownSequence?.();
       return true;
@@ -265,31 +450,61 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
         return true;
       }
       return false;
-    case "powerOffAllDevices":
-      if (typed.kind === "controllers" || typed.kind === "trackers") {
-        await actionHandlers.powerOffAllDevices?.(typed.kind);
+    case "powerOffAllDevices": {
+      const target = typed.target ?? typed.kind;
+      if (target === "controllers" || target === "trackers") {
+        await actionHandlers.powerOffAllDevices?.(target);
+        return true;
+      }
+      if (target === "all") {
+        await actionHandlers.powerOffAllDevices?.("controllers");
+        await actionHandlers.powerOffAllDevices?.("trackers");
         return true;
       }
       return false;
+    }
     case "closeDashboard":
       await invokeCore("overlay_close_menu").catch(() => undefined);
+      return true;
+    case "showMainWindow":
+      showMainWindow();
+      return true;
+    case "showTooltip":
+      await invokeCore("overlay_show_tooltip", {
+        text: typeof typed.text === "string" ? typed.text : null,
+      }).catch(() => undefined);
       return true;
     default:
       return false;
   }
 }
 
-/** Starts reactive `OverlayStateSnapshot` syncing and `"overlay:action"` listening. */
+/** Starts reactive `OverlayStateSnapshot` syncing, menu policy syncing, and `"overlay:action"` listening. */
 export function initOverlaySyncService(): () => void {
+  const wasActive = overlaySyncActive();
   overlaySyncActive.set(true);
+  prevOpenvrInitialized = openvrStatus() === "INITIALIZED";
   if (!syncEffectInstalled) {
     syncEffectInstalled = true;
     effect(() => {
       if (!overlaySyncActive()) return;
       syncOverlayState(buildOverlayStateSnapshot());
     });
-  } else {
+    effect(() => {
+      if (!overlaySyncActive()) return;
+      syncOverlayMenuPolicy();
+    });
+    effect(() => {
+      if (!overlaySyncActive()) return;
+      const initialized = openvrStatus() === "INITIALIZED";
+      if (prevOpenvrInitialized && !initialized) {
+        abortVrCalibrationOnDisconnect();
+      }
+      prevOpenvrInitialized = initialized;
+    });
+  } else if (wasActive) {
     syncOverlayState(buildOverlayStateSnapshot());
+    syncOverlayMenuPolicy();
   }
 
   if (!stopActionListener) {
@@ -297,19 +512,36 @@ export function initOverlaySyncService(): () => void {
       void dispatchOverlayAction(payload);
     });
   }
+  if (!stopOvrStatusListener) {
+    stopOvrStatusListener = onCoreEvent<unknown>("ovr-status-update-event", (status) => {
+      if (status !== "INITIALIZED") {
+        abortVrCalibrationOnDisconnect();
+      }
+    });
+  }
 
   return () => {
     overlaySyncActive.set(false);
     stopActionListener?.();
     stopActionListener = null;
+    stopOvrStatusListener?.();
+    stopOvrStatusListener = null;
   };
 }
 
-/** Resets overlay sync providers, action handlers, and listeners between tests. */
+/** Resets overlay sync providers, action handlers, calibration state, and listeners between tests. */
 export function resetOverlaySyncForTest(): void {
   overlaySyncActive.set(false);
+  calibrationGeneration += 1;
+  cancelPendingCalibrationDelay();
+  calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
+  calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
+  vrCalibrating.set(false);
+  prevOpenvrInitialized = false;
   stopActionListener?.();
   stopActionListener = null;
+  stopOvrStatusListener?.();
+  stopOvrStatusListener = null;
   stateProviders = {};
   actionHandlers = {};
 }

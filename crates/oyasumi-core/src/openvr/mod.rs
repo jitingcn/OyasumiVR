@@ -13,7 +13,9 @@ pub mod sleep_detector;
 pub mod sleeping_pose;
 mod supersampling;
 
-use std::sync::LazyLock;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Mutex;
@@ -44,6 +46,16 @@ pub const fn steam_app_key() -> &'static str {
 }
 
 pub const STEAM_APP_KEY: &str = steam_app_key();
+
+pub type OvrPreShutdownHook =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+static OVR_PRE_SHUTDOWN_HOOK: OnceLock<OvrPreShutdownHook> = OnceLock::new();
+
+/// Registers an async callback invoked and awaited before `context.shutdown()` tears down OpenVR.
+pub fn set_pre_shutdown_hook(hook: OvrPreShutdownHook) {
+    let _ = OVR_PRE_SHUTDOWN_HOOK.set(hook);
+}
 
 #[cfg(windows)]
 #[derive(Default)]
@@ -339,6 +351,10 @@ pub async fn task() {
 /// Clears runtime, overlay, and device state before reconnecting.
 #[cfg(windows)]
 async fn shutdown_ovr() {
+    update_status(OpenVRStatus::Inactive).await;
+    if let Some(hook) = OVR_PRE_SHUTDOWN_HOOK.get() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), hook()).await;
+    }
     let mut context = OVR_CONTEXT.lock().await;
     brightness_overlay::on_ovr_quit().await;
     if let Some(context) = context.as_ref() {
@@ -365,6 +381,9 @@ pub fn settings_interface_available(context: &ovr::Context) -> bool {
 #[cfg(windows)]
 async fn update_status(new_status: OpenVRStatus) {
     let mut status = OVR_STATUS.lock().await;
+    if *status == new_status {
+        return;
+    }
     *status = new_status;
     events::OvrStatusUpdateEvent(new_status).emit();
 }

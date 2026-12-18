@@ -26,6 +26,7 @@ import {
   type ToastStackProps as BaseToastStackProps,
   type TooltipProps as BaseTooltipProps,
 } from "nsh/base";
+import { t } from "../i18n";
 import { Button, IconButton } from "./Button";
 import { Icon, type IconName, type IconTone } from "./Icon";
 import { backdrop, controlMotion, focusRing, popupEnter, popupExit, popupMotion, popupSurface } from "./styles";
@@ -97,7 +98,7 @@ export function Dialog(props: DialogProps) {
             <IconButton
               icon="x"
               size="sm"
-              accessibilityLabel={own.closeLabel ?? "Close"}
+              accessibilityLabel={own.closeLabel ?? t("shared.modals.close")}
               onPress={() => rest.onOpenChange?.({ open: false, reason: "cancel" })}
             />
           </If>
@@ -155,10 +156,10 @@ function AlertDialogComponent(props: AlertDialogProps) {
       class={props.class}
       footer={
         <>
-          <Button variant="secondary" label={props.cancelLabel ?? "Cancel"} onPress={close} />
+          <Button variant="secondary" label={props.cancelLabel ?? t("shared.modals.cancel")} onPress={close} />
           <Button
             variant={props.destructive ? "destructive" : "primary"}
-            label={props.confirmLabel ?? "Confirm"}
+            label={props.confirmLabel ?? t("shared.modals.confirm")}
             disabled={props.confirmDisabled}
             onPress={confirm}
           />
@@ -395,7 +396,7 @@ export function Toast(props: ToastProps) {
         <IconButton
           icon="x"
           size="sm"
-          accessibilityLabel={own.closeLabel ?? "Dismiss notification"}
+          accessibilityLabel={own.closeLabel ?? t("shared.modals.close")}
           onPress={own.onClose}
         />
       </If>

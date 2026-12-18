@@ -31,8 +31,8 @@ export function Switch(props: SwitchProps) {
       {...rest}
       accessibilityLabel={own.accessibilityLabel ?? own.label}
       class={`${choiceClass} ${own.label !== undefined || own.children !== undefined ? controlSize[own.size ?? "md"] : "p-0.5"} ${own.class ?? ""}`}
-      trackClass={`w-11 h-6 shrink-0 justify-center rounded-full border border-input bg-surface-3 p-0.5 ${controlMotion} checked:border-primary checked:bg-primary active:opacity-80`}
-      thumbClass={`size-4.5 self-start rounded-full bg-muted-foreground checked:bg-primary-foreground checked:translate-x-5 rtl:checked:-translate-x-5 ${controlMotion}`}
+      trackClass={`w-8 h-[18px] shrink-0 justify-center rounded-full border border-surface-4 bg-surface-3 p-[1px] ${controlMotion} checked:border-primary checked:bg-primary active:opacity-80`}
+      thumbClass={`size-3.5 self-start rounded-full bg-primary-foreground checked:translate-x-3.5 rtl:checked:-translate-x-3.5 ${controlMotion}`}
     >
       <If when={own.label !== undefined || own.description !== undefined}>
         <View class="min-w-0 shrink gap-0.5">
@@ -64,10 +64,10 @@ export function Checkbox(props: CheckboxProps) {
       {...rest}
       accessibilityLabel={own.accessibilityLabel ?? own.label}
       class={`${choiceClass} ${own.label !== undefined || own.children !== undefined ? controlSize[own.size ?? "md"] : "p-0.5"} ${own.class ?? ""}`}
-      indicatorClass={`size-5 shrink-0 items-center justify-center rounded-sm border border-input bg-surface-1 checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary ${rest.invalid ? "border-destructive" : ""} ${controlMotion}`}
+      indicatorClass={`size-4 shrink-0 items-center justify-center rounded-sm border border-surface-4 bg-surface-0 checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary ${rest.invalid ? "border-destructive" : ""} ${controlMotion}`}
       indicator={
         <If when={rest.checked || rest.indeterminate}>
-          <Icon name={rest.indeterminate ? "minus" : "check"} size={13} tone="primary-foreground" />
+          <Icon name={rest.indeterminate ? "minus" : "check"} size={11} tone="primary-foreground" mono />
         </If>
       }
     >
@@ -119,9 +119,9 @@ export function RadioGroup<T extends string = string>(props: RadioGroupProps<T>)
             disabled={Boolean(own.disabled || option().disabled)}
             onChange={() => own.onChange({ value: option().value })}
           >
-            <View class="size-5 shrink-0 items-center justify-center rounded-full border border-input bg-surface-1 group-checked:border-primary">
+            <View class="size-4 shrink-0 items-center justify-center rounded-full border border-surface-4 bg-surface-0 group-checked:border-primary">
               <If when={own.value === option().value}>
-                <View class="size-2.5 rounded-full bg-primary" />
+                <View class="size-2 rounded-full bg-primary" />
               </If>
             </View>
             <View class="min-w-0 shrink gap-0.5">

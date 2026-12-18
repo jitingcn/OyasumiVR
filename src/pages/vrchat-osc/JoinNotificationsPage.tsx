@@ -1,3 +1,4 @@
+import { computed } from "nsh";
 import { t } from "../../i18n";
 import type { JoinNotificationsMode } from "../../models";
 import { automationConfigs, updateAutomationConfig } from "../../services";
@@ -18,19 +19,19 @@ import {
 } from "../../ui";
 import { PlayerListSection, SoundConfigControl, VrchatLoginGuard } from "./shared";
 
-const JOIN_MODE_ITEMS: SelectItem[] = [
-  { value: "DISABLED", title: "Disabled" },
-  { value: "EVERYONE", title: "Everyone" },
-  { value: "FRIEND", title: "Friends Only" },
-  { value: "WHITELIST", title: "Whitelist" },
-  { value: "BLACKLIST", title: "Blacklist" },
-];
-
 export function JoinNotificationsPage() {
   const cfg = () => automationConfigs().JOIN_NOTIFICATIONS;
   const update = (patch: Partial<ReturnType<typeof cfg>>) => {
     updateAutomationConfig("JOIN_NOTIFICATIONS", patch);
   };
+
+  const joinModeItems = computed<SelectItem[]>(() => [
+    { value: "DISABLED", title: t("join-notifications.modeOptions.DISABLED") },
+    { value: "EVERYONE", title: t("join-notifications.modeOptions.EVERYONE") },
+    { value: "FRIEND", title: t("join-notifications.modeOptions.FRIEND") },
+    { value: "WHITELIST", title: t("join-notifications.modeOptions.WHITELIST") },
+    { value: "BLACKLIST", title: t("join-notifications.modeOptions.BLACKLIST") },
+  ]);
 
   const usesPlayerList = () => {
     const c = cfg();
@@ -51,33 +52,33 @@ export function JoinNotificationsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t("join-notifications.conditions.title")}</CardTitle>
-          <CardDescription>{t("join-notifications.conditions.description")}</CardDescription>
+          <CardTitle>{t("invite-and-invite-requests.inviteRequestsTab.conditions.title")}</CardTitle>
+          <CardDescription>{t("join-notifications.description")}</CardDescription>
         </CardHeader>
         <CardContent>
-          <SettingRow title={t("join-notifications.conditions.onlyDuringSleepMode")} icon="moon">
+          <SettingRow title={t("join-notifications.onlyWhenSleepModeActive.title")} icon="moon">
             <Switch
               testID="join-notif-sleep-only"
-              accessibilityLabel="Only notify during sleep mode"
+              accessibilityLabel={t("join-notifications.onlyWhenSleepModeActive.title")}
               checked={cfg().onlyDuringSleepMode}
               onChange={(e) => update({ onlyDuringSleepMode: e.checked })}
             />
           </SettingRow>
           <SettingRow
-            title={t("join-notifications.conditions.onlyWhenPreviouslyAlone")}
+            title={t("join-notifications.onlyWhenPreviouslyAlone.title")}
             icon="user"
           >
             <Switch
               testID="join-notif-previously-alone"
-              accessibilityLabel="Only notify when previously alone"
+              accessibilityLabel={t("join-notifications.onlyWhenPreviouslyAlone.title")}
               checked={cfg().onlyWhenPreviouslyAlone}
               onChange={(e) => update({ onlyWhenPreviouslyAlone: e.checked })}
             />
           </SettingRow>
-          <SettingRow title={t("join-notifications.conditions.onlyWhenLeftAlone")} icon="users">
+          <SettingRow title={t("join-notifications.onlyWhenLeftAlone.title")} icon="users">
             <Switch
               testID="join-notif-left-alone"
-              accessibilityLabel="Only notify when left alone"
+              accessibilityLabel={t("join-notifications.onlyWhenLeftAlone.title")}
               checked={cfg().onlyWhenLeftAlone}
               onChange={(e) => update({ onlyWhenLeftAlone: e.checked })}
             />
@@ -87,25 +88,25 @@ export function JoinNotificationsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t("join-notifications.notifications.title")}</CardTitle>
+          <CardTitle>{t("join-notifications.title")}</CardTitle>
         </CardHeader>
         <CardContent>
-          <Field label={t("join-notifications.notifications.onJoin")}>
+          <Field label={t("join-notifications.joinNotifications.title")}>
             <Select
               testID="join-notif-mode-select"
-              accessibilityLabel="Join notification mode"
-              items={JOIN_MODE_ITEMS}
+              accessibilityLabel={t("join-notifications.joinNotifications.title")}
+              items={joinModeItems()}
               value={cfg().joinNotification}
               onChange={(e) => {
                 if (e.value) update({ joinNotification: e.value as JoinNotificationsMode });
               }}
             />
           </Field>
-          <Field label={t("join-notifications.notifications.onLeave")}>
+          <Field label={t("join-notifications.leaveNotifications.title")}>
             <Select
               testID="leave-notif-mode-select"
-              accessibilityLabel="Leave notification mode"
-              items={JOIN_MODE_ITEMS}
+              accessibilityLabel={t("join-notifications.leaveNotifications.title")}
+              items={joinModeItems()}
               value={cfg().leaveNotification}
               onChange={(e) => {
                 if (e.value) update({ leaveNotification: e.value as JoinNotificationsMode });
@@ -115,11 +116,11 @@ export function JoinNotificationsPage() {
 
           <Divider />
 
-          <Field label={t("join-notifications.sounds.onJoin")}>
+          <Field label={t("join-notifications.joinSounds.title")}>
             <Select
               testID="join-sound-mode-select"
-              accessibilityLabel="Join sound mode"
-              items={JOIN_MODE_ITEMS}
+              accessibilityLabel={t("join-notifications.joinSounds.title")}
+              items={joinModeItems()}
               value={cfg().joinSoundMode}
               onChange={(e) => {
                 if (e.value) update({ joinSoundMode: e.value as JoinNotificationsMode });
@@ -128,18 +129,18 @@ export function JoinNotificationsPage() {
           </Field>
           <If when={cfg().joinSoundMode !== "DISABLED"}>
             <SoundConfigControl
-              title={t("join-notifications.sounds.onJoin")}
+              title={t("join-notifications.joinSound.title")}
               config={cfg().joinSound}
               testIDPrefix="join-sound"
               onChange={(next) => update({ joinSound: next })}
             />
           </If>
 
-          <Field label={t("join-notifications.sounds.onLeave")}>
+          <Field label={t("join-notifications.leaveSounds.title")}>
             <Select
               testID="leave-sound-mode-select"
-              accessibilityLabel="Leave sound mode"
-              items={JOIN_MODE_ITEMS}
+              accessibilityLabel={t("join-notifications.leaveSounds.title")}
+              items={joinModeItems()}
               value={cfg().leaveSoundMode}
               onChange={(e) => {
                 if (e.value) update({ leaveSoundMode: e.value as JoinNotificationsMode });
@@ -148,7 +149,7 @@ export function JoinNotificationsPage() {
           </Field>
           <If when={cfg().leaveSoundMode !== "DISABLED"}>
             <SoundConfigControl
-              title={t("join-notifications.sounds.onLeave")}
+              title={t("join-notifications.leaveSound.title")}
               config={cfg().leaveSound}
               testIDPrefix="leave-sound"
               onChange={(next) => update({ leaveSound: next })}
@@ -161,7 +162,7 @@ export function JoinNotificationsPage() {
         <Card>
           <CardContent>
             <PlayerListSection
-              title={t("join-notifications.playerList.title")}
+              title={t("comp.player-list.title")}
               playerIds={cfg().playerIds}
               onChange={(playerIds) => update({ playerIds })}
               showPresets

@@ -32,13 +32,16 @@ export function DashboardNotice(props: DashboardNoticeProps) {
         <Text class="text-center text-(length:--type-sm) text-muted-foreground">
           {message()}
         </Text>
-        <OverlayButton
-          testID="overlay-dashboard-notice-action"
-          variant="primary"
-          size="md"
-          label={t("steamvr-dashboard.desktopNotice.button")}
-          onPress={() => props.onAction({ type: "closeDashboard" })}
-        />
+        <View class="flex-row items-center gap-2">
+          <OverlayButton
+            testID="overlay-dashboard-notice-action"
+            variant="primary"
+            size="md"
+            icon="home"
+            label={t("steamvr-dashboard.desktopNotice.button")}
+            onPress={() => props.onAction({ type: "showMainWindow" })}
+          />
+        </View>
       </View>
     </View>
   );

@@ -75,3 +75,32 @@ impl OvrAnalogGainUpdateEvent {
         crate::events::emit_event(Self::NAME, self);
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OvrOverlayInteractEvent {
+    pub left_down: bool,
+    pub right_down: bool,
+}
+
+impl OvrOverlayInteractEvent {
+    pub const NAME: &'static str = "ovr-overlay-interact-event";
+
+    pub fn emit(&self) {
+        crate::events::emit_event(Self::NAME, self);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OvrIndicatePresenceEvent {
+    pub device_ids: Vec<u32>,
+}
+
+impl OvrIndicatePresenceEvent {
+    pub const NAME: &'static str = "ovr-indicate-presence-event";
+
+    pub fn emit(&self) {
+        crate::events::emit_event(Self::NAME, self);
+    }
+}

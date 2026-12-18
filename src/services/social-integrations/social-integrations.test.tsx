@@ -21,6 +21,12 @@ import {
   updateAppSettings,
   updateAutomationConfig,
 } from "../foundation";
+import { applyOpenvrStatusUpdate } from "../hardware-system/openvr";
+import { hideMainWindow, mainWindowOpen, resetSystemTrayForTest } from "../hardware-system/system-tray";
+import {
+  resetSleepModeForSleepDetectorAutomationForTest,
+  sleepDetectorState,
+} from "../sleep-display";
 import {
   addMessage,
   buildHomeAssistantDiscovery,
@@ -50,9 +56,11 @@ import {
   registerOverlayActionHandlers,
   registerOverlayStateProviders,
   resetSocialIntegrationsForTest,
+  setOverlayCalibrationTimingsForTest,
   unhideAllMessages,
   unreadMessageCount,
   visibleMessages,
+  vrCalibrating,
   vrchatProcessActive,
   vrchatStatus,
   vrchatUser,
@@ -62,6 +70,9 @@ import {
 
 function resetAll(): void {
   resetSocialIntegrationsForTest();
+  resetSleepModeForSleepDetectorAutomationForTest();
+  applyOpenvrStatusUpdate("INACTIVE");
+  resetSystemTrayForTest();
   resetSleepModeForTest();
   resetEventLogForTest();
   resetAppSettings();
@@ -211,6 +222,157 @@ test("OverlayStateSnapshot syncs reactively and overlay:action events dispatch c
 
   await dispatchOverlayAction({ type: "closeDashboard" });
   expect(calls).toContain("overlay_close_menu");
+  stop();
+});
+
+test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices target, showMainWindow, showTooltip, sensitivity, calibration, and menu policy", async () => {
+  resetAll();
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  setTestCommandHandler((cmd, args) => {
+    calls.push({ cmd, args });
+    return null;
+  });
+
+  const powerOffKinds: Array<"controllers" | "trackers"> = [];
+  registerOverlayActionHandlers({
+    powerOffAllDevices: (kind) => {
+      powerOffKinds.push(kind);
+    },
+  });
+
+  const stop = initOverlaySyncService();
+  expect(
+    calls.some((c) => c.cmd === "overlay_set_enabled" && c.args?.enabled === false)
+  ).toBe(false);
+
+  // Explicit toggleSleepMode with enabled boolean.
+  expect(await dispatchOverlayAction({ type: "toggleSleepMode", enabled: true })).toBe(true);
+  expect(sleepMode()).toBe(true);
+  expect(await dispatchOverlayAction({ type: "toggleSleepMode", enabled: true })).toBe(true);
+  expect(sleepMode()).toBe(true);
+  expect(await dispatchOverlayAction({ type: "toggleSleepMode", enabled: false })).toBe(true);
+  expect(sleepMode()).toBe(false);
+
+  // powerOffAllDevices supports target ("controllers", "trackers", "all") and legacy kind.
+  expect(await dispatchOverlayAction({ type: "powerOffAllDevices", target: "controllers" })).toBe(true);
+  expect(await dispatchOverlayAction({ type: "powerOffAllDevices", target: "trackers" })).toBe(true);
+  expect(await dispatchOverlayAction({ type: "powerOffAllDevices", target: "all" })).toBe(true);
+  expect(powerOffKinds).toEqual(["controllers", "trackers", "controllers", "trackers"]);
+
+  // showMainWindow restores hidden window state.
+  hideMainWindow();
+  expect(mainWindowOpen()).toBe(false);
+  expect(await dispatchOverlayAction({ type: "showMainWindow" })).toBe(true);
+  expect(mainWindowOpen()).toBe(true);
+
+  // showTooltip forwards text or null to overlay_show_tooltip.
+  expect(await dispatchOverlayAction({ type: "showTooltip", text: "Sleep Mode" })).toBe(true);
+  expect(await dispatchOverlayAction({ type: "showTooltip", text: null })).toBe(true);
+  expect(
+    calls.some((c) => c.cmd === "overlay_show_tooltip" && c.args?.text === "Sleep Mode")
+  ).toBe(true);
+  expect(
+    calls.some((c) => c.cmd === "overlay_show_tooltip" && c.args?.text === null)
+  ).toBe(true);
+
+  // setSleepDetectorSensitivity validates preset and updates automation config + snapshot.
+  expect(await dispatchOverlayAction({ type: "setSleepDetectorSensitivity", sensitivity: "HIGH" })).toBe(true);
+  expect(automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.sensitivity).toBe("HIGH");
+  expect(getLastSyncedOverlayState()?.automations.sleepModeEnableForSleepDetector.sensitivity).toBe("HIGH");
+  expect(await dispatchOverlayAction({ type: "setSleepDetectorSensitivity", sensitivity: "INVALID" })).toBe(false);
+  expect(automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.sensitivity).toBe("HIGH");
+
+  // calibrateSleepDetector runs non-blocking, idempotent 15s VR-guided flow and persists calibrationValue.
+  setOverlayCalibrationTimingsForTest({ prepareMs: 10, measureMs: 10 });
+  sleepDetectorState.set({
+    distanceInLast15Minutes: 0.2,
+    distanceInLast10Minutes: 0.15,
+    distanceInLast5Minutes: 0.1,
+    distanceInLast1Minute: 0.05,
+    distanceInLast10Seconds: 0.0245,
+    rotationInLast15Minutes: 0,
+    rotationInLast10Minutes: 0,
+    rotationInLast5Minutes: 0,
+    rotationInLast1Minute: 0,
+    rotationInLast10Seconds: 0,
+    startTime: Date.now() - 20_000,
+    lastLog: Date.now(),
+  });
+
+  expect(await dispatchOverlayAction({ type: "calibrateSleepDetector" })).toBe(true);
+  expect(vrCalibrating()).toBe(true);
+  expect(getLastSyncedOverlayState()?.automations.sleepModeEnableForSleepDetector.calibrating).toBe(true);
+  // Second call while active is idempotent and does not start another sequence.
+  expect(await dispatchOverlayAction({ type: "calibrateSleepDetector" })).toBe(true);
+
+  await new Promise((r) => setTimeout(r, 80));
+  expect(vrCalibrating()).toBe(false);
+  expect(automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.calibrationValue).toBe(0.0245);
+  expect(
+    getLastSyncedOverlayState()?.automations.sleepModeEnableForSleepDetector.calibrationValue
+  ).toBe(0.0245);
+  expect(getLastSyncedOverlayState()?.automations.sleepModeEnableForSleepDetector.calibrating).toBe(false);
+
+  const notifications = calls.filter((c) => c.cmd === "overlay_add_notification");
+  expect(notifications.length).toBe(3);
+  expect(notifications[0].args?.duration).toBe(5_000);
+  expect(notifications[1].args?.duration).toBe(10_000);
+  expect(String(notifications[2].args?.message ?? "")).toContain("0.0245");
+
+  // SteamVR disconnect mid-calibration aborts immediately and does not persist pre-disconnect sample.
+  calls.length = 0;
+  setOverlayCalibrationTimingsForTest({ prepareMs: 50, measureMs: 50 });
+  applyOpenvrStatusUpdate("INITIALIZED");
+  sleepDetectorState.set({
+    distanceInLast15Minutes: 0.2,
+    distanceInLast10Minutes: 0.15,
+    distanceInLast5Minutes: 0.1,
+    distanceInLast1Minute: 0.05,
+    distanceInLast10Seconds: 0.0999,
+    rotationInLast15Minutes: 0,
+    rotationInLast10Minutes: 0,
+    rotationInLast5Minutes: 0,
+    rotationInLast1Minute: 0,
+    rotationInLast10Seconds: 0,
+    startTime: Date.now() - 20_000,
+    lastLog: Date.now(),
+  });
+  expect(await dispatchOverlayAction({ type: "calibrateSleepDetector" })).toBe(true);
+  expect(vrCalibrating()).toBe(true);
+  applyOpenvrStatusUpdate("INACTIVE");
+  expect(vrCalibrating()).toBe(false);
+  expect(sleepDetectorState()).toBeNull();
+  await new Promise((r) => setTimeout(r, 130));
+  expect(automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.calibrationValue).toBe(0.0245);
+  expect(
+    calls.some(
+      (c) => c.cmd === "overlay_add_notification" && c.args?.duration === 6_000
+    )
+  ).toBe(true);
+
+  // Reactive menu policy closes floating menu when disabled or VRChat not running without disabling other overlays.
+  calls.length = 0;
+  updateAppSettings({ overlayMenuEnabled: false });
+  expect(calls.some((c) => c.cmd === "overlay_set_enabled")).toBe(false);
+  expect(calls.some((c) => c.cmd === "overlay_close_menu")).toBe(true);
+
+  calls.length = 0;
+  vrchatProcessActive.set(false);
+  updateAppSettings({
+    overlayMenuEnabled: true,
+    overlayMenuOnlyOpenWhenVRChatIsRunning: true,
+  });
+  expect(calls.some((c) => c.cmd === "overlay_set_enabled")).toBe(false);
+  expect(calls.some((c) => c.cmd === "overlay_close_menu")).toBe(true);
+
+  calls.length = 0;
+  vrchatProcessActive.set(true);
+  expect(calls.some((c) => c.cmd === "overlay_close_menu")).toBe(false);
+
+  calls.length = 0;
+  vrchatProcessActive.set(false);
+  expect(calls.some((c) => c.cmd === "overlay_close_menu")).toBe(true);
+
   stop();
 });
 

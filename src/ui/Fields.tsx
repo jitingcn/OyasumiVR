@@ -10,12 +10,13 @@ import {
   type SelectProps as BaseSelectProps,
   type TimeFieldProps as BaseTimeFieldProps,
 } from "nsh/base";
+import { hasTranslation, t } from "../i18n";
 import { IconButton } from "./Button";
 import { Icon, type IconName } from "./Icon";
 import {
   backdrop,
   controlMotion,
-  controlSize,
+  fieldSize,
   fieldSurface,
   focusRing,
   iconSize,
@@ -46,14 +47,14 @@ export function Input(props: InputProps) {
       <BaseInput
         {...rest}
         accessibilityState={{ ...rest.accessibilityState, invalid: own.invalid ?? rest.accessibilityState?.invalid }}
-        class={`${fieldSurface} ${controlSize[own.size ?? "md"]} ${focusRing} ${own.invalid ? "border-destructive" : ""} disabled:opacity-50 placeholder:text-muted-foreground caret-ring ${own.class ?? ""}`}
+        class={`${fieldSurface} ${fieldSize[own.size ?? "md"]} ${focusRing} ${own.invalid ? "border-destructive" : ""} disabled:opacity-50 placeholder:text-muted-foreground caret-ring ${own.class ?? ""}`}
       />
     );
   }
 
   return (
     <View
-      class={`flex-row items-center gap-2 ${fieldSurface} px-2.5 focus-within:ring-2 focus-within:ring-ring ${own.invalid ? "border-destructive" : ""} ${own.class ?? ""}`}
+      class={`flex-row items-center gap-2 ${fieldSurface} px-2.5 focus-within:border-primary focus-within:ring-2 focus-within:ring-ring ${own.invalid ? "border-destructive" : ""} ${own.class ?? ""}`}
     >
       <If when={own.leadingIcon !== undefined}>
         <Icon name={own.leadingIcon!} size={iconSize[own.size ?? "md"]} tone="muted-foreground" />
@@ -61,7 +62,7 @@ export function Input(props: InputProps) {
       <BaseInput
         {...rest}
         accessibilityState={{ ...rest.accessibilityState, invalid: own.invalid ?? rest.accessibilityState?.invalid }}
-        class={`min-w-0 flex-1 text-foreground ${controlSize[own.size ?? "md"]} px-0 disabled:opacity-50 placeholder:text-muted-foreground caret-ring`}
+        class={`min-w-0 flex-1 text-foreground ${fieldSize[own.size ?? "md"]} px-0 disabled:opacity-50 placeholder:text-muted-foreground caret-ring`}
       />
       {own.trailing}
     </View>
@@ -107,8 +108,8 @@ export type NumberInputProps = Omit<
   invalid?: boolean;
 };
 
-const stepButton = `items-center justify-center self-stretch rounded-sm ${focusRing} hover:bg-accent active:opacity-75 disabled:opacity-40 ${controlMotion}`;
-const stepWidths = { sm: "w-7", md: "w-8", lg: "w-10" } satisfies Record<ControlSize, string>;
+const stepButton = `items-center justify-center self-stretch rounded-sm ${focusRing} hover:bg-surface-2 active:opacity-75 disabled:opacity-40 ${controlMotion}`;
+const stepWidths = { sm: "w-6", md: "w-7", lg: "w-8" } satisfies Record<ControlSize, string>;
 
 /** Numeric field with stepper buttons wrapping `nsh/base` `NumberInput`. */
 export function NumberInput(props: NumberInputProps) {
@@ -118,12 +119,16 @@ export function NumberInput(props: NumberInputProps) {
   return (
     <BaseNumberInput
       {...rest}
-      class={`flex-row items-center ${fieldSurface} ${own.invalid ? "border-destructive" : ""} focus-within:ring-2 focus-within:ring-ring disabled:opacity-50 ${own.class ?? ""}`}
-      inputClass={`min-w-0 flex-1 text-center font-mono tabular-nums placeholder:text-muted-foreground ${controlSize[own.size ?? "md"]}`}
+      class={`flex-row items-center ${fieldSurface} ${own.invalid ? "border-destructive" : ""} focus-within:border-primary focus-within:ring-2 focus-within:ring-ring disabled:opacity-50 ${own.class ?? ""}`}
+      inputClass={`min-w-0 flex-1 text-center font-mono tabular-nums placeholder:text-muted-foreground ${fieldSize[own.size ?? "md"]}`}
       decrementButtonClass={stepClass()}
       incrementButtonClass={stepClass()}
-      decrementButton={platform.idiom === "terminal" ? undefined : <Icon name="minus" size={iconSize[own.size ?? "md"]} />}
-      incrementButton={platform.idiom === "terminal" ? undefined : <Icon name="plus" size={iconSize[own.size ?? "md"]} />}
+      decrementButton={
+        platform.idiom === "terminal" ? undefined : <Icon name="minus" size={12} tone="foreground" mono />
+      }
+      incrementButton={
+        platform.idiom === "terminal" ? undefined : <Icon name="plus" size={12} tone="foreground" mono />
+      }
     />
   );
 }
@@ -230,7 +235,7 @@ export function Select(props: SelectProps) {
             </View>
           ) : (
             <View
-              class={`flex-row items-center gap-2 self-stretch ${fieldSurface} ${own.invalid ? "border-destructive" : ""} ${focusRing} ${controlMotion} ${controlSize[own.size ?? "md"]} hover:bg-surface-2 active:opacity-80 aria-expanded:border-ring aria-expanded:bg-surface-2 disabled:opacity-50`}
+              class={`flex-row items-center gap-2 self-stretch ${fieldSurface} ${own.invalid ? "border-destructive" : ""} ${focusRing} ${controlMotion} ${fieldSize[own.size ?? "md"]} hover:bg-surface-1 active:opacity-80 aria-expanded:border-primary aria-expanded:bg-surface-1 disabled:opacity-50`}
             >
               <Text class={`min-w-0 flex-1 truncate ${selected() ? "text-foreground" : "text-muted-foreground"}`}>
                 {selected()?.title ?? rest.placeholder ?? ""}
@@ -247,14 +252,17 @@ export function Select(props: SelectProps) {
         listClass="gap-0.5"
         itemClass="rounded-sm px-2.5 py-1.5 text-(length:--type-sm) text-popover-foreground pointer-coarse:min-h-10 focus:bg-accent focus:text-accent-foreground selected:font-semibold selected:text-primary active:opacity-80 disabled:opacity-50"
         groupClass="px-2.5 pb-1 pt-2 text-(length:--type-xs) font-semibold text-muted-foreground"
-        searchClass={`${fieldSurface} ${focusRing} ${controlSize[own.size ?? "md"]} mb-1 placeholder:text-muted-foreground`}
+        searchClass={`${fieldSurface} ${focusRing} ${fieldSize[own.size ?? "md"]} mb-1 placeholder:text-muted-foreground`}
       />
       <If when={own.cleanable}>
         <IconButton
           icon="x"
           size={own.size}
           disabled={Boolean(rest.disabled || currentValue() === null)}
-          accessibilityLabel={own.clearButtonAccessibilityLabel ?? "Clear selection"}
+          accessibilityLabel={
+            own.clearButtonAccessibilityLabel ??
+            (hasTranslation("shared.modals.clear") ? t("shared.modals.clear") : t("comp.event-log.clearLog"))
+          }
           onPress={() => handleChange({ value: null })}
         />
       </If>
@@ -276,7 +284,7 @@ export function TimeInput(props: TimeInputProps) {
 
   return (
     <View
-      class={`flex-row items-center gap-2 self-start ${fieldSurface} ${own.invalid ? "border-destructive" : ""} ${controlSize[own.size ?? "md"]} focus-within:ring-2 focus-within:ring-ring ${rest.disabled ? "opacity-50" : ""} ${own.class ?? ""}`}
+      class={`flex-row items-center gap-2 self-start ${fieldSurface} ${own.invalid ? "border-destructive" : ""} ${fieldSize[own.size ?? "md"]} focus-within:border-primary focus-within:ring-2 focus-within:ring-ring ${rest.disabled ? "opacity-50" : ""} ${own.class ?? ""}`}
     >
       <Icon name="clock" size={iconSize[own.size ?? "md"]} tone="muted-foreground" />
       <BaseTimeField

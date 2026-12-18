@@ -27,6 +27,7 @@ import {
   updateAppSettings,
   updateAutomationConfig,
 } from "../foundation";
+import { vrchatProcessActive } from "../social-integrations/vrchat-api/vrchat";
 import {
   activeWindowsPowerPolicy,
   applyOpenvrDeviceUpdate,
@@ -178,6 +179,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(() => {
+  vrchatProcessActive.set(false);
   resetHardwareSystemForTest();
   resetSleepModeForTest();
   resetEventLogForTest();
@@ -188,6 +190,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vrchatProcessActive.set(false);
   resetHardwareSystemForTest();
   resetSleepModeForTest();
   resetEventLogForTest();
@@ -1135,7 +1138,18 @@ describe("OpenVR Input, Hotkeys, System Tray, Quit-with-SteamVR, Updater, Steam,
     });
     await flushMicrotasks();
     expect(
-      calls.some((c) => c.command === "overlay_toggle_menu" && c.args?.controllerRole === "Left")
+      calls.some((c) => c.command === "overlay_toggle_menu" && c.args?.controllerRole === "left")
+    ).toBe(true);
+
+    emitTestCoreEvent("open-vr-input-event", {
+      action: OVRInputEventAction.OpenOverlay,
+      pressed: true,
+      timeAgo: 0,
+      device: makeController({ role: "RightHand" }),
+    });
+    await flushMicrotasks();
+    expect(
+      calls.some((c) => c.command === "overlay_toggle_menu" && c.args?.controllerRole === "right")
     ).toBe(true);
 
     // Hotkey triggers disable sleep mode.
@@ -1172,5 +1186,59 @@ describe("OpenVR Input, Hotkeys, System Tray, Quit-with-SteamVR, Updater, Steam,
     applyOpenvrStatusUpdate("INACTIVE");
     await sleep(40);
     expect(quitCount).toBe(1);
+  });
+
+  test("enforces overlayMenuEnabled and overlayMenuOnlyOpenWhenVRChatIsRunning for OpenOverlay input", async () => {
+    const calls: CommandCall[] = [];
+    setTestCommandHandler((command, args) => {
+      calls.push({ command, args });
+      if (command === "openvr_status") return "INITIALIZED";
+      if (command === "openvr_get_devices") return [];
+      return null;
+    });
+
+    await initOpenvrService({ pollAutoLaunch: false });
+    initOpenvrInputService();
+
+    // Disabled overlay menu blocks overlay_toggle_menu.
+    updateAppSettings({
+      overlayMenuEnabled: false,
+      overlayMenuOnlyOpenWhenVRChatIsRunning: false,
+    });
+    emitTestCoreEvent("open-vr-input-event", {
+      action: OVRInputEventAction.OpenOverlay,
+      pressed: true,
+      timeAgo: 0,
+      device: makeController({ role: "LeftHand" }),
+    });
+    await flushMicrotasks();
+    expect(calls.some((c) => c.command === "overlay_toggle_menu")).toBe(false);
+
+    // VRChat-only gate blocks while VRChat is inactive, then allows once active.
+    updateAppSettings({
+      overlayMenuEnabled: true,
+      overlayMenuOnlyOpenWhenVRChatIsRunning: true,
+    });
+    vrchatProcessActive.set(false);
+    emitTestCoreEvent("open-vr-input-event", {
+      action: OVRInputEventAction.OpenOverlay,
+      pressed: true,
+      timeAgo: 0,
+      device: makeController({ role: "LeftHand" }),
+    });
+    await flushMicrotasks();
+    expect(calls.some((c) => c.command === "overlay_toggle_menu")).toBe(false);
+
+    vrchatProcessActive.set(true);
+    emitTestCoreEvent("open-vr-input-event", {
+      action: OVRInputEventAction.OpenOverlay,
+      pressed: true,
+      timeAgo: 0,
+      device: makeController({ role: "RightHand" }),
+    });
+    await flushMicrotasks();
+    expect(
+      calls.some((c) => c.command === "overlay_toggle_menu" && c.args?.controllerRole === "right")
+    ).toBe(true);
   });
 });

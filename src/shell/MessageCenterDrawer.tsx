@@ -11,29 +11,20 @@ import {
   visibleMessages,
   type MessageCenterSeverity,
 } from "../services";
-import { Badge, Button, Card, Dialog, EmptyState, type BadgeTone } from "../ui";
+import { Button, Card, Dialog, EmptyState, Icon, type IconName, type IconTone } from "../ui";
 
-function severityToBadgeTone(severity: MessageCenterSeverity | undefined): BadgeTone {
+function severityToIcon(severity: MessageCenterSeverity | undefined): {
+  name: IconName;
+  tone: IconTone;
+} {
   switch (severity) {
     case "error":
-      return "destructive";
+      return { name: "exclamation-circle", tone: "destructive" };
     case "warning":
-      return "warning";
+      return { name: "warning", tone: "warning" };
     case "info":
     default:
-      return "info";
-  }
-}
-
-function severityLabel(severity: MessageCenterSeverity | undefined): string {
-  switch (severity) {
-    case "error":
-      return "Error";
-    case "warning":
-      return "Warning";
-    case "info":
-    default:
-      return "Info";
+      return { name: "info", tone: "info" };
   }
 }
 
@@ -100,10 +91,11 @@ export function MessageCenterDrawer() {
               >
                 <View class="flex-row items-start justify-between gap-2">
                   <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                    <Badge
-                      size="sm"
-                      tone={severityToBadgeTone(item().type)}
-                      label={severityLabel(item().type)}
+                    <Icon
+                      name={severityToIcon(item().type).name}
+                      size={18}
+                      mono
+                      tone={severityToIcon(item().type).tone}
                     />
                     <Text class="min-w-0 flex-1 text-(length:--type-sm) font-semibold text-foreground">
                       {resolveTranslatableString(item().title)}

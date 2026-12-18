@@ -193,7 +193,11 @@ export function GpuAutomationsPage() {
               testID="gpu-elevated-active-badge"
               tone="success"
               icon="check-circle"
-              label={elevatedFeaturesEnabled() ? "Active" : "Running"}
+              label={
+                elevatedFeaturesEnabled()
+                  ? t("comp.main-status-bar.active")
+                  : t("settings.troubleshooting.status.steamvr.INITIALIZED")
+              }
             />
           }
         />
@@ -256,7 +260,7 @@ export function GpuAutomationsPage() {
                             {gpu().name}
                           </Text>
                           <If when={gpu().selected}>
-                            <Badge label="Selected" tone="primary" size="sm" />
+                            <Badge label={t("comp.main-status-bar.active")} tone="primary" size="sm" />
                           </If>
                         </View>
                         <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
@@ -270,7 +274,11 @@ export function GpuAutomationsPage() {
                         size="sm"
                         variant={gpu().selected ? "primary" : "outline"}
                         disabled={gpu().selected}
-                        label={gpu().selected ? "Active" : "Select"}
+                        label={
+                          gpu().selected
+                            ? t("comp.main-status-bar.active")
+                            : t("comp.vrc-avatar-select-button.select")
+                        }
                         onPress={() => selectPowerLimitingDevice(gpu())}
                       />
                     </View>

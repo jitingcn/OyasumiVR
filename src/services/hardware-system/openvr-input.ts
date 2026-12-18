@@ -8,7 +8,9 @@ import {
   type OVRDevice,
   type OVRInputEvent,
 } from "../../models";
+import type { OverlayControllerRole } from "../../contracts/overlay-state";
 import {
+  appSettings,
   disableSleepMode,
   enableSleepMode,
   invokeCore,
@@ -16,6 +18,7 @@ import {
   toggleSleepMode,
   triggerSleepPreparation,
 } from "../foundation";
+import { vrchatProcessActive } from "../social-integrations/vrchat-api/vrchat";
 import {
   getBindingOrigins,
   launchBindingConfiguration,
@@ -89,8 +92,8 @@ function isKnownInputAction(action: string): action is OVRInputEventAction {
   );
 }
 
-function controllerRoleForDevice(device: OVRDevice | null): "Left" | "Right" {
-  return device?.role === "LeftHand" ? "Left" : "Right";
+function controllerRoleForDevice(device: OVRDevice | null): OverlayControllerRole {
+  return device?.role === "LeftHand" ? "left" : "right";
 }
 
 async function dispatchBoundCommand(
@@ -128,11 +131,17 @@ async function dispatchBoundCommand(
     case "RUN_SLEEP_PREPARATION":
       triggerSleepPreparation();
       break;
-    case "OPEN_OVERLAY":
+    case "OPEN_OVERLAY": {
+      const settings = appSettings();
+      if (!settings.overlayMenuEnabled) break;
+      if (settings.overlayMenuOnlyOpenWhenVRChatIsRunning && !vrchatProcessActive()) break;
       await invokeCore("overlay_toggle_menu", {
         controllerRole: controllerRoleForDevice(device),
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn("[OpenVRInput] overlay_toggle_menu failed:", err);
+      });
       break;
+    }
     case "TOGGLE_SYSTEM_MIC_MUTE":
       // Handled by registered system-mic-mute listener when active.
       break;

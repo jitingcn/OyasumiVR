@@ -168,7 +168,7 @@ function ResolutionAutomationCard(props: ResolutionCardProps) {
             size="sm"
             icon="play"
             loading={applying()}
-            label="Test Apply"
+            label={t("comp.osc-script-code-editor.test")}
             onPress={() => {
               void handleTestApply();
             }}
@@ -191,7 +191,7 @@ export function ResolutionAutomationsPage() {
           <Badge
             size="sm"
             tone={openvrStatus() === "INITIALIZED" ? "success" : "secondary"}
-            label={`SteamVR: ${openvrStatus()}`}
+            label={`${t("settings.troubleshooting.status.steamvr.label")}: ${t(`settings.troubleshooting.status.steamvr.${openvrStatus()}`)}`}
           />
         }
       />

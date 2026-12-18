@@ -113,7 +113,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
     { value: "pulsoid", label: t("settings.integrations.pulsoid.title"), icon: "heart" },
     {
       value: "mqtt",
-      label: "MQTT & Home Assistant",
+      label: t("settings.integrations.homeAssistant.title"),
       icon: "home",
       badge: mqttProperties().length,
     },
@@ -150,7 +150,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
   const handleManualPulsoidConnect = async () => {
     const token = pulsoidTokenDraft().trim();
     if (!token) {
-      pulsoidError.set("Enter a Pulsoid access token first.");
+      pulsoidError.set(t("comp.vrchat-login-modal.errors.INVALID_CREDENTIALS"));
       return;
     }
     pulsoidBusy.set(true);
@@ -410,8 +410,8 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
                 title={pulsoidUsername() ?? t("settings.troubleshooting.status.pulsoid.loggedIn")}
                 description={
                   pulsoidConnected()
-                    ? "Receiving live heart rate stream"
-                    : "Authenticated, waiting for heart rate stream"
+                    ? t("settings.troubleshooting.status.mqtt.CONNECTED")
+                    : t("settings.troubleshooting.status.pulsoid.loggedIn")
                 }
                 icon="heart"
                 iconTone="primary"
@@ -432,8 +432,8 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
 
             <If when={!pulsoidLoggedIn()}>
               <SettingRow
-                title="Pulsoid OAuth"
-                description="Sign in through Pulsoid in your browser or copy the authorization link."
+                title={t("settings.integrations.pulsoid.title")}
+                description={t("toasts.clipboard.pulsoidLink")}
                 icon="external-link"
               >
                 <View class="flex-row items-center gap-2">
@@ -463,16 +463,15 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
               <Divider />
 
               <Field
-                label="Manual Access Token"
-                description="Paste a Pulsoid OAuth access token to connect directly."
+                label={t("settings.integrations.connect")}
                 error={pulsoidError() ?? undefined}
               >
                 <View class="flex-row items-center gap-2">
                   <Input
                     testID="pulsoid-token-input"
-                    accessibilityLabel="Pulsoid access token"
+                    accessibilityLabel={t("settings.integrations.pulsoid.title")}
                     masked
-                    placeholder="Pulsoid access token"
+                    placeholder={t("settings.integrations.pulsoid.title")}
                     value={pulsoidTokenDraft()}
                     invalid={pulsoidError() !== null}
                     onChange={(event) => {
@@ -513,7 +512,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
                 />
                 <Badge
                   testID="mqtt-entities-badge"
-                  label={`${mqttProperties().length} HA entities`}
+                  label={`${t("settings.troubleshooting.status.mqtt.label")}: ${mqttProperties().length}`}
                   tone="info"
                   icon="home"
                 />
@@ -617,7 +616,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
                   testID="mqtt-password-input"
                   accessibilityLabel={t("comp.mqtt-config-modal.password.title")}
                   masked
-                  placeholder="Password"
+                  placeholder={t("comp.mqtt-config-modal.password.title")}
                   value={appSettings().mqttPassword ?? ""}
                   onChange={(event) =>
                     updateAppSettings({ mqttPassword: event.value.length > 0 ? event.value : null })
@@ -647,7 +646,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
                 variant="primary"
                 icon="refresh"
                 loading={mqttReconnecting()}
-                label="Reconnect"
+                label={t("settings.integrations.connect")}
                 onPress={() => {
                   void handleMqttReconnect();
                 }}

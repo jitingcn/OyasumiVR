@@ -13,7 +13,9 @@ import {
   injectHeartRateSampleForTest,
   lighthouseDevices,
   lighthouseStatus,
+  logEvent,
   openModal,
+  openvrStatus,
   oscServerRunning,
   pulsoidConnected,
   resetAppSettings,
@@ -30,6 +32,7 @@ import {
   sleepPreparationCount,
   updateAutomationConfig,
   updateSleepingPose,
+  vrchatFriends,
 } from "../../services";
 import { DesktopShell } from "../../shell";
 import { Button, Pane, SectionHeader } from "../../ui";
@@ -160,6 +163,21 @@ function seedFixtureState(): void {
     powerMethod: "Lighthouse",
     isTurningOff: false,
   });
+  applyOpenvrDeviceUpdate({
+    index: 2,
+    class: "GenericTracker",
+    role: "Invalid",
+    battery: 1.0,
+    providesBatteryStatus: true,
+    canPowerOff: true,
+    isCharging: false,
+    serialNumber: "TRK-001",
+    manufacturerName: "DangoFBT",
+    modelNumber: "DangoFBT Tracker",
+    isConnected: true,
+    powerMethod: "Lighthouse",
+    isTurningOff: false,
+  });
 
   lighthouseStatus.set("ready");
   lighthouseDevices.set([
@@ -194,6 +212,11 @@ function seedFixtureState(): void {
     startTime: now - 30_000,
     lastLog: now,
   });
+
+  vrchatFriends.set([
+    { id: "usr_alice", displayName: "AliceVR", status: UserStatus.Active },
+    { id: "usr_bob", displayName: "BobSleepy", status: UserStatus.JoinMe },
+  ]);
 
   addMessage({
     id: "fixture-warning",
@@ -237,7 +260,7 @@ function CorePagesFixture() {
           <OverviewPage onNavigate={navigate} />
         </If>
         <If when={route().id === "sleepDetection"}>
-          <SleepDetectionPage onNavigate={navigate} />
+          <SleepDetectionPage onNavigate={navigate} calibrationTickMs={45} />
         </If>
         <If when={route().id !== "overview" && route().id !== "sleepDetection"}>
           <Pane testID={`placeholder-route-${route().id}`}>
@@ -248,7 +271,10 @@ function CorePagesFixture() {
             <Text testID="fixture-onboarding-state" class="text-(length:--type-sm) text-muted-foreground">
               {`LangPicked: ${appSettings().userLanguagePicked ? "yes" : "no"} | Flag: ${hasOneTimeFlag("OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO") ? "yes" : "no"} | Lang: ${appSettings().userLanguage}`}
             </Text>
-            <View class="flex-row gap-2">
+            <Text testID="fixture-steamvr-status" class="text-(length:--type-sm) text-muted-foreground">
+              {`SteamVRStatus: ${openvrStatus()}`}
+            </Text>
+            <View class="flex-row flex-wrap gap-2">
               <Button
                 testID="fixture-open-shutdown-btn"
                 variant="outline"
@@ -260,6 +286,45 @@ function CorePagesFixture() {
                 variant="outline"
                 label="Preview Onboarding Modal"
                 onPress={() => openModal("firstRunOnboarding")}
+              />
+              <Button
+                testID="fixture-open-vrchat-login-btn"
+                variant="outline"
+                label="Open VRChat Login Modal"
+                onPress={() => openModal("vrchatLogin")}
+              />
+              <Button
+                testID="fixture-toggle-steamvr-btn"
+                variant="outline"
+                label="Toggle SteamVR Status"
+                onPress={() =>
+                  applyOpenvrStatusUpdate(
+                    openvrStatus() === "INITIALIZED" ? "INACTIVE" : "INITIALIZED"
+                  )
+                }
+              />
+              <Button
+                testID="fixture-seed-event-logs-btn"
+                variant="outline"
+                label="Seed Event Logs"
+                onPress={() => {
+                  logEvent({
+                    type: "frameLimitChanged",
+                    appName: "SteamVR",
+                    limit: "30%",
+                    reason: "SLEEP_MODE_ENABLED",
+                  });
+                  logEvent({
+                    type: "renderResolutionChanged",
+                    resolution: null,
+                    reason: "SLEEP_MODE_DISABLED",
+                  });
+                  logEvent({
+                    type: "renderResolutionChanged",
+                    resolution: 150,
+                    reason: "SLEEP_MODE_ENABLED",
+                  });
+                }}
               />
             </View>
           </Pane>

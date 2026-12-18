@@ -59,7 +59,9 @@ struct SystemTable {
     controller_role: unsafe extern "system" fn(u32) -> i32,
     _before_poll: [Slot; 10],
     poll_next_event: unsafe extern "system" fn(*mut Event, u32) -> bool,
-    _before_available: [Slot; 9],
+    _before_haptic: [Slot; 6],
+    trigger_haptic_pulse: unsafe extern "system" fn(u32, u32, u16),
+    _before_available: [Slot; 2],
     input_available: unsafe extern "system" fn() -> bool,
     _before_ack: [Slot; 4],
     acknowledge_quit_exiting: unsafe extern "system" fn(),
@@ -149,6 +151,7 @@ const _: () = {
     assert!(offset_of!(SystemTable, device_for_controller_role) == 17 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, controller_role) == 18 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, primary_device) == 73 * size_of::<Slot>());
+    assert!(offset_of!(SystemTable, trigger_haptic_pulse) == 36 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, input_available) == 39 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, poll_next_event) == 29 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, acknowledge_quit_exiting) == 44 * size_of::<Slot>());
@@ -409,6 +412,7 @@ impl MultiOverlayHost {
         let thumb_handle = OverlaySurfaceHandle::new(Rc::clone(&self.inner), thumbnail);
         main_handle.set_flag(OVERLAY_FLAG_SEND_DISCRETE_SCROLL, true)?;
         main_handle.set_input_method(OVERLAY_INPUT_METHOD_MOUSE)?;
+        main_handle.set_mouse_scale([1280.0, 720.0])?;
         if let Some(icon_path) = icon {
             let _ = thumb_handle.set_from_file(icon_path);
         }
@@ -466,6 +470,16 @@ impl MultiOverlayHost {
             1 => Some(ControllerRole::Left),
             2 => Some(ControllerRole::Right),
             _ => None,
+        }
+    }
+
+    /// Trigger a legacy controller haptic pulse for the specified controller hand role.
+    pub fn trigger_haptic_pulse(&self, role: ControllerRole, duration_micros: u16) {
+        // SAFETY: IVRSystem_023 is live while HostInner is alive.
+        let index = unsafe { ((*self.inner.system).device_for_controller_role)(role as i32) };
+        if (1..MAX_TRACKED_DEVICES as u32).contains(&index) {
+            // SAFETY: IVRSystem_023 is live and `index` is a valid non-HMD tracked device index.
+            unsafe { ((*self.inner.system).trigger_haptic_pulse)(index, 0, duration_micros) };
         }
     }
 

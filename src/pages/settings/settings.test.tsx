@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { resolveCapturedKey } from "./HotkeySelectorModal";
 
 const openSettingsHarness = () =>
   open("./settings.fixture.tsx", {
@@ -52,24 +53,38 @@ test("SettingsNotificationsPage selects provider, toggles types, and sends test 
   );
 });
 
-test("SettingsHotkeysPage saves and clears a hotkey binding", async () => {
+test("SettingsHotkeysPage records a live hotkey via modal and clears it", async () => {
   const app = await openSettingsHarness();
   await app.press("id:nav-hotkeys");
   await app.waitFor("id:settings-hotkeys-page");
-  await app.waitFor("id:hotkey-badge-HOTKEY_TOGGLE_SLEEP_MODE");
+  await app.waitFor("id:hotkey-select-HOTKEY_TOGGLE_SLEEP_MODE");
 
-  await app.type("id:hotkey-input-HOTKEY_TOGGLE_SLEEP_MODE", "Ctrl+Shift+S");
-  expect(app.value("id:hotkey-input-HOTKEY_TOGGLE_SLEEP_MODE")).toBe("Ctrl+Shift+S");
-  await app.press("id:hotkey-save-HOTKEY_TOGGLE_SLEEP_MODE");
+  // Open live key-capture modal, press Escape to verify cancel
+  await app.press("id:hotkey-select-HOTKEY_TOGGLE_SLEEP_MODE");
+  await app.waitFor("id:hotkey-selector-modal");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:hotkey-selector-modal", { state: "gone" });
 
+  // Open again and record Ctrl+Shift+S immediately via auto-focused live keyDown
+  await app.press("id:hotkey-select-HOTKEY_TOGGLE_SLEEP_MODE");
+  await app.waitFor("id:hotkey-selector-modal");
+  await app.keyboard.press("ctrl+shift+s");
+  await app.waitFor("id:hotkey-selector-modal", { state: "gone" });
+
+  await app.waitFor("id:hotkey-pill-HOTKEY_TOGGLE_SLEEP_MODE");
   await app.waitUntil(() =>
     app.texts().some((line) => line === "Ctrl+Shift+S")
   );
 
+  // Clear binding via joined close button
   await app.press("id:hotkey-clear-HOTKEY_TOGGLE_SLEEP_MODE");
   await app.waitUntil(() =>
     !app.texts().some((line) => line === "Ctrl+Shift+S")
   );
+  await app.waitFor("id:hotkey-pill-HOTKEY_TOGGLE_SLEEP_MODE", { state: "gone" });
+
+  // Shifted printable keys like Shift+1 (key: "!", code: "Digit1") resolve via physical code
+  expect(resolveCapturedKey({ key: "!", code: "Digit1" })).toBe("1");
 });
 
 test("SettingsOscPage toggles OSC server and validates custom target address", async () => {
@@ -108,7 +123,7 @@ test("SettingsIntegrationsPage manages VRChat, Pulsoid, MQTT, and Discord/VRCX s
   await app.press("id:pulsoid-disconnect-btn");
   await app.waitFor("text:-- BPM");
 
-  await app.press("text:MQTT & Home Assistant");
+  await app.press("text:Home Assistant (over MQTT)");
   await app.waitFor("id:integration-mqtt-card");
   await app.press("id:mqtt-enabled-switch");
   await app.type("id:mqtt-host-input", "homeassistant.local");
@@ -116,7 +131,7 @@ test("SettingsIntegrationsPage manages VRChat, Pulsoid, MQTT, and Discord/VRCX s
     app.texts().some((line) => line.includes("Mqtt:true/homeassistant.local"))
   );
   await app.press("id:mqtt-reconnect-btn");
-  await app.waitFor("text:14 HA entities");
+  await app.waitFor("text:MQTT: 14");
 
   await app.press("text:Discord & VRCX");
   await app.waitFor("id:integration-discord-card");
@@ -158,7 +173,7 @@ test("SettingsTranslationAndDataPage creates checkpoints, restores, and guards r
 
   await app.press("id:data-reset-all-btn");
   await app.waitFor("id:data-reset-confirm-dialog");
-  await app.press("id:data-reset-confirm-dialog >> text:Reset All Settings");
+  await app.press("id:data-reset-confirm-dialog >> text:データクリア");
   await app.waitFor("id:data-reset-confirm-dialog", { state: "gone" });
   await app.waitUntil(() => app.texts().some((line) => line.includes("Lang:en")));
 
@@ -191,10 +206,10 @@ test("SettingsTroubleshootingPage runs maintenance tools and completes DebugRepo
     app.texts().some((line) => line.includes("openvr_reregister_manifest"))
   );
 
+  await app.scroll("id:settings-troubleshooting-page", 220);
   await app.press("id:troubleshoot-init-delay-fix-switch");
   await app.waitUntil(() => app.texts().some((line) => line.includes("DelayFix:true")));
 
-  await app.scroll("id:settings-troubleshooting-page", 220);
   await app.press("id:troubleshoot-reset-lighthouse-btn");
   await app.waitUntil(() => app.texts().some((line) => line.includes("lighthouse_reset")));
 

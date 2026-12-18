@@ -93,8 +93,8 @@ export function TranslationLoaderPage() {
     const keys = Object.keys(result.entries);
     addDebugTranslations(result.entries);
     appliedKeys.set(keys);
-    showToast("Live translation preview applied", {
-      description: `${keys.length} translation key(s) active as debug overrides.`,
+    showToast(t("comp.osc-script-code-editor.test"), {
+      description: `${keys.length}`,
       tone: "success",
     });
   };
@@ -102,8 +102,7 @@ export function TranslationLoaderPage() {
   const handleClearOverrides = () => {
     clearDebugTranslations();
     appliedKeys.set([]);
-    showToast("Debug translations cleared", {
-      description: "Restored bundled locale catalogs.",
+    showToast(t("comp.event-log.clearLog"), {
       tone: "info",
     });
   };
@@ -128,8 +127,8 @@ export function TranslationLoaderPage() {
             testID="translation-loader-active-badge"
             label={
               appliedKeys().length > 0
-                ? `${appliedKeys().length} overrides active`
-                : "No debug overrides"
+                ? `${t("comp.main-status-bar.active")}: ${appliedKeys().length}`
+                : t("shared.common.none")
             }
             tone={appliedKeys().length > 0 ? "success" : "secondary"}
             icon={appliedKeys().length > 0 ? "check-circle" : "eye"}
@@ -150,7 +149,7 @@ export function TranslationLoaderPage() {
               variant="outline"
               size="sm"
               icon="arrow-left"
-              label="Back to Dashboard"
+              label={t("shared.modals.back")}
               onPress={() => navigateTo("overview")}
             />
           </View>
@@ -161,15 +160,15 @@ export function TranslationLoaderPage() {
         <CardHeader>
           <View class="flex-row flex-wrap items-center justify-between gap-3">
             <View class="min-w-0 flex-1 gap-1">
-              <CardTitle>JSON Locale Catalog</CardTitle>
+              <CardTitle>{t("settings.translationAndData.translation.loadFile.title")}</CardTitle>
               <CardDescription>
-                Paste flat dot-notation or nested JSON translation entries, or load a .json file from disk.
+                {t("settings.translationAndData.translation.loadFile.description")}
               </CardDescription>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
               <Badge
                 testID="translation-loader-key-count"
-                label={`${validation().keyCount} keys`}
+                label={`${validation().keyCount}`}
                 tone={
                   validation().status === "valid"
                     ? "success"
@@ -197,7 +196,7 @@ export function TranslationLoaderPage() {
               variant="secondary"
               size="sm"
               icon="file-text"
-              label="Load JSON File…"
+              label={t("settings.translationAndData.translation.loadFile.action")}
               onPress={() => void handlePickJsonFile()}
             />
             <Button
@@ -205,7 +204,7 @@ export function TranslationLoaderPage() {
               variant="outline"
               size="sm"
               icon="code"
-              label="Format JSON"
+              label={t("comp.osc-script-code-editor.format")}
               disabled={validation().status !== "valid"}
               onPress={handleFormatJson}
             />
@@ -214,7 +213,7 @@ export function TranslationLoaderPage() {
               variant="ghost"
               size="sm"
               icon="trash"
-              label="Clear Input"
+              label={t("comp.event-log.clearLog")}
               disabled={rawJson().length === 0}
               onPress={handleClearInput}
             />
@@ -294,7 +293,7 @@ export function TranslationLoaderPage() {
                 variant="outline"
                 size="sm"
                 icon="rotate-ccw"
-                label="Clear Debug Overrides"
+                label={t("comp.event-log.clearLog")}
                 onPress={handleClearOverrides}
               />
               <Button
@@ -302,7 +301,7 @@ export function TranslationLoaderPage() {
                 variant="primary"
                 size="sm"
                 icon="sparkles"
-                label="Apply Live Preview"
+                label={t("comp.osc-script-code-editor.test")}
                 disabled={validation().status !== "valid"}
                 onPress={handleApplyLivePreview}
               />

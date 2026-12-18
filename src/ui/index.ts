@@ -95,6 +95,11 @@ export {
   type IconTone,
 } from "./Icon";
 export {
+  OYASUMI_ICONS,
+  OYASUMI_ICON_NAMES,
+  type OyasumiIconName,
+} from "./oyasumi-icons";
+export {
   Accordion,
   AccordionItem,
   SegmentedControl,
@@ -145,8 +150,10 @@ export {
 } from "./Overlays";
 export {
   backdrop,
+  buttonSize,
   controlMotion,
   controlSize,
+  fieldSize,
   fieldSurface,
   focusRing,
   iconSize,

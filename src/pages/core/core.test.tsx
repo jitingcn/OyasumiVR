@@ -1,40 +1,36 @@
 import { expect, open, test } from "nsh/test";
 
-const openCoreHarness = () =>
+const openCoreHarness = (options?: { clock?: { time?: Date | number } }) =>
   open("./core.fixture.tsx", {
     width: 1280,
     height: 900,
     platform: "linux",
     reducedMotion: true,
+    ...(options?.clock ? { clock: options.clock } : {}),
   });
 
-test("DesktopShell toggles sidebar collapse, navigates routes, and toggles Sleep Mode", async () => {
+test("DesktopShell supports 2-level sidebar drill-down, route navigation, and status bar Sleep Mode toggle", async () => {
   const app = await openCoreHarness();
 
   await app.waitFor("id:desktop-shell");
   await app.waitFor("id:overview-page");
 
-  const expandedBox = app.layout("id:shell-sidebar");
-  expect(expandedBox).not.toBeNull();
-  expect(expandedBox!.width).toBeGreaterThanOrEqual(200);
+  const sidebarBox = app.layout("id:shell-sidebar");
+  expect(sidebarBox).not.toBeNull();
+  expect(sidebarBox!.width).toBeGreaterThanOrEqual(220);
 
-  await app.press("id:shell-sidebar-toggle");
-  await app.waitUntil(() => {
-    const collapsed = app.layout("id:shell-sidebar");
-    return collapsed !== null && collapsed.width <= 80;
-  });
+  // Drill into Hardware Automations submenu and return via back button.
+  await app.press("id:nav-group-hardware");
+  await app.waitFor("id:nav-submenu-back");
+  await app.waitFor("id:nav-brightnessAutomations");
+  await app.press("id:nav-submenu-back");
+  await app.waitFor("id:nav-overview");
 
-  await app.press("id:shell-sidebar-toggle");
-  await app.waitUntil(() => {
-    const restored = app.layout("id:shell-sidebar");
-    return restored !== null && restored.width >= 200;
-  });
-
-  // Toggle Sleep Mode from sidebar card and verify Overview hero card + active dot + event log react.
-  await app.waitFor("text:Inactive");
-  await app.press("id:sidebar-sleep-toggle");
+  // Toggle Sleep Mode from bottom status bar and verify Overview hero card + event log react.
+  await app.waitFor("id:overview-sleep-card >> text:Inactive");
+  await app.press("id:status-sleep-toggle");
+  await app.waitFor("id:overview-sleep-card >> text:Active");
   await app.waitFor("text:Sleep mode enabled");
-  await app.waitFor("id:nav-dot-overview");
 
   // Navigate to Sleep Detection via sidebar and to Device Manager.
   await app.press("id:nav-sleepDetection");
@@ -47,8 +43,7 @@ test("DesktopShell toggles sidebar collapse, navigates routes, and toggles Sleep
 test("Message Center drawer opens, hides messages, unhides hidden messages, and closes", async () => {
   const app = await openCoreHarness();
 
-  await app.waitFor("id:shell-unread-badge");
-  await app.waitFor("id:shell-unread-badge >> text:2");
+  await app.waitFor("id:shell-unread-dot");
 
   await app.press("id:shell-message-center-btn");
   await app.waitFor("id:message-center-drawer");
@@ -70,6 +65,8 @@ test("VRChat Login modal handles error, 2FA verification, account view, and logo
   const app = await openCoreHarness();
 
   await app.press("id:status-pill-vrchat");
+  await app.waitFor("id:placeholder-route-settingsIntegrations");
+  await app.press("id:fixture-open-vrchat-login-btn");
   await app.waitFor("id:vrchat-login-modal");
   await app.waitFor("id:vrc-login-form");
 
@@ -90,10 +87,10 @@ test("VRChat Login modal handles error, 2FA verification, account view, and logo
   await app.press("id:vrc-2fa-submit-btn");
 
   await app.waitFor("id:vrchat-login-modal", { state: "gone" });
-  await app.waitFor("id:status-pill-vrchat >> text:VRChat: SleepyCat");
+  await app.waitFor("id:status-pill-vrchat >> text:SleepyCat");
 
   // Re-open modal while logged in and verify account switcher + logout.
-  await app.press("id:status-pill-vrchat");
+  await app.press("id:fixture-open-vrchat-login-btn");
   await app.waitFor("id:vrc-account-panel");
   await app.press("id:vrc-logout-btn");
   await app.waitFor("id:vrc-login-form");
@@ -124,30 +121,26 @@ test("ShutdownSequenceModal and FirstRunOnboardingModal render and complete acti
   await app.waitFor("text:LangPicked: yes | Flag: yes | Lang: en");
 });
 
-test("OverviewPage handles brightness mode/slider, software CCT, Sleep Preparation cooldown, devices, and event log", async () => {
+test("OverviewPage renders 2-column layout with sleeping character illustration, DeviceList, and Event Log", async () => {
   const app = await openCoreHarness();
 
   await app.waitFor("id:overview-page");
-  await app.waitFor("id:overview-simple-brightness-slider");
+  await app.waitFor("id:overview-sleep-card");
+  await app.waitFor("id:overview-sleep-illustration");
+  await app.waitFor("id:overview-event-log-card");
+  await app.waitFor("id:overview-device-list");
 
-  // Switch between Simple and Advanced brightness modes.
-  await app.press("text:Advanced Mode");
-  await app.waitFor("id:overview-software-brightness-slider");
-  await app.waitFor("id:overview-hardware-brightness-slider");
+  // Brightness card no longer lives on Overview (belongs in status bar popovers).
+  expect(app.shows("id:overview-brightness-card")).toBe(false);
 
-  await app.press("text:Simple Mode");
-  await app.waitFor("id:overview-simple-brightness-slider");
-
-  // Drag simple brightness slider left to lower brightness below 100%.
-  await app.drag("id:overview-simple-brightness-slider >> label:Brightness", { x: -120, y: 0 });
-  await app.waitUntil(() =>
-    app.texts().some((line) => /^\d+%$/.test(line) && line !== "100%" && line !== "78%")
-  );
-
-  // Enable software CCT mode and verify CCT slider is interactive.
-  await app.press("id:overview-cct-software-switch");
-  await app.drag("id:overview-cct-slider >> label:Colour Temperature", { x: -80, y: 0 });
-  await app.waitUntil(() => app.texts().some((line) => /^\d+K$/.test(line) && line !== "6600K"));
+  // Verify 2-column geometry: 225px right-hand DeviceList sits beside the left main column.
+  const mainCol = app.layout("id:overview-main-col");
+  const deviceList = app.layout("id:overview-device-list");
+  expect(mainCol).not.toBeNull();
+  expect(deviceList).not.toBeNull();
+  expect(deviceList!.width).toBeGreaterThanOrEqual(220);
+  expect(deviceList!.width).toBeLessThanOrEqual(230);
+  expect(deviceList!.x).toBeGreaterThan(mainCol!.x);
 
   // Trigger Sleep Preparation and verify cooldown disables immediate re-trigger.
   await app.press("id:overview-sleep-prep-btn");
@@ -155,72 +148,190 @@ test("OverviewPage handles brightness mode/slider, software CCT, Sleep Preparati
     code: "ERR_NSH_TEST_DISABLED",
   });
 
-  // Verify connected devices summary renders HMD, controller, and base station.
+  // Verify right-hand DeviceList renders HMD, controller (with battery + bulk power off), tracker (1.0 -> 100%), and base station.
   await app.waitFor("id:overview-ovr-device-0");
   await app.waitFor("id:overview-ovr-device-1");
+  await app.waitFor("id:overview-ovr-device-1 >> text:78%");
+  await app.waitFor("id:overview-ovr-device-2");
+  await app.waitFor("id:overview-ovr-device-2 >> text:100%");
+  await app.waitFor("id:overview-devices-poweroff-all-btn");
   await app.waitFor("id:overview-lh-device-LH-V2-001");
 
-  // Toggle Sleep Mode to generate an event log entry, then clear the event log.
-  await app.press("id:overview-sleep-toggle-btn");
+  // Hover & click the sleeping character illustration to toggle Sleep Mode on.
+  await app.hover("id:overview-sleep-illustration");
+  await app.press("id:overview-sleep-illustration");
+  await app.waitFor("id:overview-sleep-card >> text:Active");
   await app.waitFor("text:Sleep mode enabled");
+
+  // Toggle Sleep Mode back off via the hero action bar button, then clear the event log.
+  await app.press("id:overview-sleep-toggle");
+  await app.waitFor("id:overview-sleep-card >> text:Inactive");
+  await app.waitFor("text:Sleep mode disabled");
   await app.press("id:overview-clear-log-btn");
   await app.waitFor("id:overview-event-log-empty");
 
-  // Manage Devices link navigates to deviceManager.
+  // Sticky footer button navigates to Device Manager.
   await app.press("id:overview-manage-devices-btn");
   await app.waitFor("id:placeholder-route-deviceManager");
+
+  // Seed parameterized and nested-title Event Log entries and verify localized interpolation.
+  await app.press("id:fixture-seed-event-logs-btn");
+  await app.press("id:nav-overview");
+  await app.waitFor("id:overview-page");
+  await app.waitFor("text:Frame limit for 'SteamVR' set to 30%");
+  await app.waitFor("text:SteamVR render resolution set to 'auto'");
+  await app.waitFor("text:SteamVR render resolution set to 150%");
+  expect(app.shows("text:{appName}")).toBe(false);
+  expect(app.shows("text:renderResolutionChanged")).toBe(false);
 });
 
-test("SleepDetectionPage switches tabs, selects sensitivity, calibrates, shows HR chart, and toggles automations", async () => {
+test("SleepDetectionPage Calibration Wizard disables Start without SteamVR and steps through INFO -> PREPARE -> COUNTDOWN -> CALIBRATING -> DONE", async () => {
+  const app = await openCoreHarness({ clock: {} });
+  const clock = app.clock!;
+
+  // Turn SteamVR INACTIVE via fixture toggle and verify Start button is disabled with warning.
+  await app.press("id:nav-deviceManager");
+  await app.waitFor("id:fixture-toggle-steamvr-btn");
+  await app.press("id:fixture-toggle-steamvr-btn");
+  await app.waitFor("text:SteamVRStatus: INACTIVE");
+
+  await app.press("id:nav-sleepDetection");
+  await app.waitFor("id:sleep-detection-page");
+  await app.press("id:open-calibration-modal-btn");
+  await app.waitFor("id:sleep-detector-calibration-modal");
+  await app.waitFor("id:calibration-stage-INFO");
+  await app.waitFor("id:calibration-no-steamvr-alert");
+  expect(app.enabled("id:calibration-start-btn")).toBe(false);
+  await expect(app.press("id:calibration-start-btn")).rejects.toMatchObject({
+    code: "ERR_NSH_TEST_DISABLED",
+  });
+  await app.press("id:calibration-cancel-btn");
+  await app.waitFor("id:sleep-detector-calibration-modal", { state: "gone" });
+
+  // Re-enable SteamVR INITIALIZED.
+  await app.press("id:nav-deviceManager");
+  await app.press("id:fixture-toggle-steamvr-btn");
+  await app.waitFor("text:SteamVRStatus: INITIALIZED");
+  await app.press("id:nav-sleepDetection");
+  await app.waitFor("id:sleep-detection-page");
+
+  // Open wizard, verify cancel during COUNTDOWN stops timer cleanly without calibrating.
+  await app.press("id:open-calibration-modal-btn");
+  await app.waitFor("id:calibration-stage-INFO");
+  await app.waitFor("id:calibration-stage-INFO >> text:0.0100");
+  expect(app.enabled("id:calibration-start-btn")).toBe(true);
+  await app.press("id:calibration-start-btn");
+  await app.waitFor("id:calibration-stage-PREPARE");
+  await app.press("id:calibration-start-btn");
+  expect(app.shows("id:calibration-stage-COUNTDOWN")).toBe(true);
+  await clock.runFor(90);
+  expect(app.shows("id:calibration-stage-COUNTDOWN")).toBe(true);
+  await app.press("id:calibration-cancel-btn");
+  await app.waitFor("id:sleep-detector-calibration-modal", { state: "gone" });
+  await clock.runFor(1000);
+  await app.waitFor("text:Your Current Calibration Value: 0.0100");
+
+  // Re-open wizard and verify full flow: INFO -> PREPARE -> COUNTDOWN (5 ticks) -> CALIBRATING (10 ticks) -> DONE.
+  await app.press("id:open-calibration-modal-btn");
+  await app.waitFor("id:calibration-stage-INFO");
+  await app.waitFor("id:calibration-stage-INFO >> text:0.0100");
+
+  // INFO -> PREPARE
+  await app.press("id:calibration-start-btn");
+  await app.waitFor("id:calibration-stage-PREPARE");
+
+  // PREPARE -> COUNTDOWN (5s prep countdown; calibration must not run yet)
+  await app.press("id:calibration-start-btn");
+  expect(app.shows("id:calibration-stage-COUNTDOWN")).toBe(true);
+  expect(app.shows("id:calibration-stage-CALIBRATING")).toBe(false);
+  expect(app.shows("id:calibration-done-alert")).toBe(false);
+
+  // After 4 ticks (of 5), still in COUNTDOWN.
+  await clock.runFor(4 * 45);
+  expect(app.shows("id:calibration-stage-COUNTDOWN")).toBe(true);
+  expect(app.shows("id:calibration-stage-CALIBRATING")).toBe(false);
+  expect(app.shows("id:calibration-done-alert")).toBe(false);
+
+  // After 5th tick -> CALIBRATING (10s stillness; calibrateSleepDetector() must still not have run).
+  await clock.runFor(45);
+  expect(app.shows("id:calibration-stage-CALIBRATING")).toBe(true);
+  expect(app.shows("id:calibration-done-alert")).toBe(false);
+
+  // After 9 stillness ticks (of 10), still CALIBRATING and calibration value is still unpersisted.
+  await clock.runFor(9 * 45);
+  expect(app.shows("id:calibration-stage-CALIBRATING")).toBe(true);
+  expect(app.shows("id:calibration-done-alert")).toBe(false);
+
+  // After 10th stillness tick -> calibrateSleepDetector() runs and transitions to DONE (0.0245).
+  await clock.runFor(45);
+  await app.waitFor("id:calibration-stage-DONE");
+  await app.waitFor("id:calibration-done-alert");
+  await app.waitFor("id:calibration-stage-DONE >> text:0.0245");
+
+  await app.press("id:calibration-close-btn");
+  await app.waitFor("id:sleep-detector-calibration-modal", { state: "gone" });
+  await app.waitFor("text:Your Current Calibration Value: 0.0245");
+});
+
+test("SleepDetectionPage displays live monitor, always-visible advanced tweaks, friend whitelist/blacklist picker, and clean enable/disable tabs", async () => {
   const app = await openCoreHarness();
 
   await app.press("id:nav-sleepDetection");
   await app.waitFor("id:sleep-detection-page");
   await app.waitFor("id:sleep-detection-tab-detection");
 
-  // Detection tab: enable detector, verify calibration warning, active sidebar dot, pose & HR chart.
+  // Detection tab: enable detector, verify calibration warning, live monitor, localized pose, always-visible advanced slider, and HR chart.
   await app.press("id:sleep-detector-enable-switch");
   await app.waitFor("id:sleep-detector-calibration-warning");
-  await app.waitFor("id:nav-dot-sleepDetection");
-  await app.waitFor("id:sleeping-pose-badge");
+  await app.waitFor("id:sleep-detector-live-monitor");
+  await app.waitFor("id:sleep-detector-live-monitor >> text:0.0245");
+  await app.waitFor("id:sleeping-pose-badge >> text:Left Side");
+  await app.waitFor("id:sleep-detector-advanced-section");
+  await app.waitFor("id:sleep-detector-window-minutes");
   await app.waitFor("id:sleep-detection-hr-chart");
 
-  // Sensitivity Select popup interaction.
+  // Sensitivity Select popup interaction updates active threshold readout.
   await app.press("label:Sensitivity");
   await app.waitFor("text:Highest");
   await app.press("text:Highest");
-  await app.waitFor("text:Highest");
+  await app.waitFor("id:sleep-detector-active-threshold >> text:Highest · 3.00");
 
   // Toggle activation window and verify TimeInputs mount.
   await app.press("id:sleep-detector-window-switch");
   await app.waitFor("id:sleep-detector-window-start");
   await app.waitFor("id:sleep-detector-window-end");
 
-  // Open Sleep Detector Calibration modal, calibrate with seeded state, and verify updated value.
-  await app.press("id:open-calibration-modal-btn");
-  await app.waitFor("id:sleep-detector-calibration-modal");
-  await app.press("id:calibration-start-btn");
-  await app.waitFor("id:calibration-done-alert");
-  await app.waitFor("text:0.0245");
-  await app.press("id:calibration-close-btn");
-  await app.waitFor("id:sleep-detector-calibration-modal", { state: "gone" });
-
-  // Switch to Enabling Sleep Mode tab and toggle automations.
+  // Switch to Enabling Sleep Mode tab and verify clean .settings card (without invented SteamVR Status card).
   await app.press("text:Enabling Sleep Mode");
   await app.waitFor("id:sleep-detection-tab-enable");
+  await app.waitFor("id:sleep-enable-settings-card");
+  expect(app.shows("id:enable-steamvr-status-switch")).toBe(false);
   await app.press("id:enable-at-time-switch");
   await app.press("id:enable-battery-switch");
   await app.press("id:enable-controllers-off-switch");
   await app.press("id:enable-hr-calm-switch");
-  await app.press("id:enable-steamvr-status-switch");
 
-  // Switch to Disabling Sleep Mode tab and toggle automations.
+  // Switch to Disabling Sleep Mode tab, toggle automations, and verify friend whitelist picker.
   await app.press("text:Disabling Sleep Mode");
   await app.waitFor("id:sleep-detection-tab-disable");
+  await app.waitFor("id:sleep-disable-settings-card");
   await app.press("id:disable-at-time-switch");
   await app.press("id:disable-after-time-switch");
   await app.press("id:disable-device-poweron-switch");
+  await app.press("id:disable-steamvr-stop-switch");
   await app.press("id:disable-upright-pose-switch");
   await app.press("id:disable-player-joinleave-switch");
-  await app.press("id:disable-steamvr-stop-switch");
+
+  // Select WHITELIST on join trigger -> friend whitelist picker mounts and lets user pick friends.
+  await app.press("id:disable-player-join-mode");
+  await app.waitFor("text:Players on list");
+  await app.press("text:Players on list");
+  await app.waitFor("id:disable-player-list-section");
+  await app.waitFor("id:disable-player-list-section >> text:Player Whitelist");
+  await app.press("id:disable-player-add-friends-btn");
+  await app.waitFor("id:disable-player-friend-picker-dialog");
+  await app.press("id:disable-player-friend-cb-usr_alice");
+  await app.press("id:disable-player-picker-done-btn");
+  await app.waitFor("id:disable-player-friend-picker-dialog", { state: "gone" });
+  await app.waitFor("id:disable-player-row-usr_alice >> text:AliceVR");
 });

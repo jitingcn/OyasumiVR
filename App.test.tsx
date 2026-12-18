@@ -30,24 +30,35 @@ test("OyasumiVR mounts DesktopShell, navigates across all route groups, and togg
   await app.waitFor("id:desktop-shell");
   await app.waitFor("id:overview-page");
 
-  await app.press("id:sidebar-sleep-toggle");
+  await app.press("id:status-sleep-toggle");
   await app.waitFor("id:overview-page");
+
+  await app.press("id:status-pill-brightness");
+  await app.waitFor("id:status-brightness-popover");
+  await app.press("id:status-pill-brightness");
+  await app.waitFor("id:status-brightness-popover", { state: "gone" });
 
   await app.press("id:nav-sleepDetection");
   await app.waitFor("id:sleep-detection-page");
 
+  await app.press("id:nav-group-hardware");
   await app.press("id:nav-brightnessAutomations");
   await app.waitFor("id:brightness-automations-page");
 
   await app.press("id:nav-powerAutomations");
   await app.waitFor("id:power-automations-page");
 
+  await app.press("id:nav-submenu-back");
+  await app.press("id:nav-group-vrchat");
   await app.press("id:nav-oscAutomations");
   await app.waitFor("id:osc-automations-page");
 
+  await app.press("id:nav-submenu-back");
+  await app.press("id:nav-group-settings");
   await app.press("id:nav-settingsGeneral");
   await app.waitFor("id:settings-general-page");
 
+  await app.press("id:nav-submenu-back");
   await app.press("id:nav-about");
   await app.waitFor("id:about-page");
 });
@@ -56,6 +67,7 @@ test("OyasumiVR switches locales live from General Settings and supports close-t
   const app = await openApp();
   await app.waitFor("id:desktop-shell");
 
+  await app.press("id:nav-group-settings");
   await app.press("id:nav-settingsGeneral");
   await app.waitFor("id:settings-general-page");
 

@@ -14,6 +14,16 @@ import type { StatusDotKind } from "../../../src/ui/Badge";
 
 export type OverlayDashboardTab = "overview" | "automations" | "devices";
 
+export type SleepDetectorSensitivity = "LOWEST" | "LOW" | "MEDIUM" | "HIGH" | "HIGHEST";
+
+export const SLEEP_DETECTOR_SENSITIVITIES: readonly SleepDetectorSensitivity[] = [
+  "LOWEST",
+  "LOW",
+  "MEDIUM",
+  "HIGH",
+  "HIGHEST",
+];
+
 export interface OverlayHostPayload {
   role: OverlaySurfaceRole;
   state: OverlayStateSnapshot;
@@ -34,10 +44,14 @@ export type OverlayUiAction =
   | { type: "toggleStatusBasedOnPlayerCount" }
   | { type: "toggleSleepingAnimations" }
   | { type: "toggleSleepDetector" }
+  | { type: "setSleepDetectorSensitivity"; sensitivity: SleepDetectorSensitivity }
+  | { type: "calibrateSleepDetector" }
   | { type: "triggerShutdownSequence" }
   | { type: "powerOffDevice"; index: number; deviceClass?: "controller" | "tracker" }
   | { type: "powerOffAllDevices"; target: "controllers" | "trackers" | "all" }
   | { type: "closeDashboard" }
+  | { type: "showMainWindow" }
+  | { type: "showTooltip"; text: string | null }
   | { type: "setTab"; tab: OverlayDashboardTab };
 
 export const DEFAULT_OVERLAY_AUTOMATIONS: OverlayAutomationsSummary = {
@@ -66,6 +80,8 @@ export const DEFAULT_OVERLAY_AUTOMATIONS: OverlayAutomationsSummary = {
     activationWindow: true,
     activationWindowStart: [23, 0],
     activationWindowEnd: [7, 0],
+    calibrationValue: 0.01,
+    calibrating: false,
   },
 };
 
@@ -321,6 +337,12 @@ export function normalizeOverlayPayload(raw: unknown): OverlayHostPayload {
         activationWindow: Boolean(rawDetector.activationWindow),
         activationWindowStart: asTimePair(rawDetector.activationWindowStart, [23, 0]),
         activationWindowEnd: asTimePair(rawDetector.activationWindowEnd, [7, 0]),
+        calibrationValue:
+          typeof rawDetector.calibrationValue === "number" &&
+          Number.isFinite(rawDetector.calibrationValue)
+            ? rawDetector.calibrationValue
+            : DEFAULT_OVERLAY_AUTOMATIONS.sleepModeEnableForSleepDetector.calibrationValue,
+        calibrating: Boolean(rawDetector.calibrating),
       },
     },
     deviceInfo: {
@@ -422,7 +444,7 @@ export function formatClockTime(date: Date): string {
   return `${hours}:${minutes}`;
 }
 
-export function normalizeSensitivityKey(sensitivity: string): "LOWEST" | "LOW" | "MEDIUM" | "HIGH" | "HIGHEST" {
+export function normalizeSensitivityKey(sensitivity: string): SleepDetectorSensitivity {
   const upper = sensitivity.trim().toUpperCase();
   if (upper === "LOWEST" || upper === "LOW" || upper === "MEDIUM" || upper === "HIGH" || upper === "HIGHEST") {
     return upper;

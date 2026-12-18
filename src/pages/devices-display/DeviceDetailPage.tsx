@@ -416,7 +416,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
       }
       sfStatusNote.set(
         found.length > 0
-          ? `Found ${found.length} headset(s).`
+          ? t("steamFrame.pages.found.title")
           : t("steamFrame.pages.notfound.title")
       );
     } catch {
@@ -434,7 +434,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
       const user = await getSteamFrameSshUser(addr);
       if (user) {
         sfUser.set(user);
-        sfStatusNote.set(`Detected SSH user: ${user}`);
+        sfStatusNote.set(user);
       } else {
         sfStatusNote.set(t("steamFrame.pages.notready.title"));
       }
@@ -451,7 +451,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     try {
       const keys = await createSteamFramePairingKeys();
       sfKeys.set(keys);
-      sfStatusNote.set("Pairing keys generated.");
+      sfStatusNote.set(t("steamFrame.waiting.request"));
     } catch {
       sfStatusNote.set(t("steamFrame.errors.keys"));
     } finally {
@@ -468,7 +468,11 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     try {
       const outcome = await requestSteamFrameApproval(addr, keys.publicKey);
       sfApprovalStatus.set(outcome);
-      sfStatusNote.set(`Approval outcome: ${outcome}`);
+      sfStatusNote.set(
+        outcome === "registered"
+          ? t("steamFrame.pages.awaiting.title")
+          : t("steamFrame.pages.declined.title")
+      );
     } catch {
       sfApprovalStatus.set("failed");
       sfStatusNote.set(t("steamFrame.errors.offline"));
@@ -502,9 +506,9 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
       sfProbeStatus.set(outcome);
       if (outcome.status === "ok") {
         sfHostKeyPin.set(outcome.hostKeyPin);
-        sfStatusNote.set("SSH access verified.");
+        sfStatusNote.set(t("steamFrame.status.connected"));
       } else {
-        sfStatusNote.set(`SSH check: ${outcome.status}`);
+        sfStatusNote.set(t("steamFrame.errors.offline"));
       }
     } catch {
       sfStatusNote.set(t("steamFrame.errors.offline"));
@@ -555,7 +559,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
         await syncSteamFrameConnections().catch(() => {});
         sfStatusNote.set(t("steamFrame.pages.success.title"));
       } else {
-        sfStatusNote.set(`Helper setup: ${outcome.status}`);
+        sfStatusNote.set(t("steamFrame.pages.setupFailed.title"));
       }
     } catch {
       sfStatusNote.set(t("steamFrame.errors.setupFailed"));
@@ -585,7 +589,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
         mode: "unused",
       }).catch(() => {});
       await removeSteamFramePairing(d.id).catch(() => {});
-      sfStatusNote.set("Steam Frame access removed.");
+      sfStatusNote.set(t("settings.troubleshooting.status.steamFrame.pairingRemoved"));
     } finally {
       sfBusy.set(false);
       sfRemoveDialogOpen.set(false);
@@ -608,7 +612,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
         durationMs,
       });
       sfStatusNote.set(
-        `Started ${control} fade to ${control === "brightness" ? `${target}%` : `${target}K`} (${durationMs} ms).`
+        `${control === "brightness" ? t("comp.brightness-control-modal.brightness") : t("comp.cct-control-modal.colorTemperature")}: ${control === "brightness" ? `${target}%` : `${target}K`} (${Math.round(durationMs / 1000)} ${t("shared.time.seconds")})`
       );
     } catch {
       sfStatusNote.set(t("steamFrame.errors.offline"));
@@ -622,7 +626,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     try {
       await cancelSteamFrameFade(pairing.id, op);
       sfActiveFadeOp.set(null);
-      sfStatusNote.set("Cancelled active Steam Frame fade.");
+      sfStatusNote.set(t("shared.modals.cancel"));
     } catch {
       sfStatusNote.set(t("steamFrame.errors.offline"));
     }
@@ -744,8 +748,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
               <CardContent>
                 <View class="flex-row flex-wrap items-end gap-2">
                   <Field
-                    label="Nickname"
-                    description={dev().defaultName}
+                    label={dev().defaultName}
                     class="min-w-56 flex-1"
                   >
                     <Input
@@ -941,7 +944,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                       >
                         <Input
                           testID="device-detail-v1-id-input"
-                          placeholder="e.g. A1B2C3D4"
+                          placeholder="A1B2C3D4"
                           value={
                             v1IdDraftState()?.lhId === liveLighthouse()!.id
                               ? v1IdDraftState()!.value
@@ -985,13 +988,9 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                 <CardHeader>
                   <CardTitle>{t("device-manager.detail.sections.display")}</CardTitle>
                   <CardDescription>
-                    {hmdModel() === "VALVE_INDEX"
-                      ? "Valve Index hardware brightness bounds"
-                      : hmdModel() === "BIGSCREEN_BEYOND"
-                        ? "Bigscreen Beyond hardware brightness bounds"
-                        : hmdModel() === "STEAM_FRAME"
-                          ? "Steam Frame hardware brightness bounds"
-                          : "Experimental SteamVR display controls for unlisted headsets"}
+                    {hmdModel() === "OTHER_HMD"
+                      ? t("device-manager.config.brightnessOnUnsupportedHmds.description")
+                      : t("device-manager.config.maxBrightness.description")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1109,7 +1108,11 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                       size="sm"
                       tone={bsbConnected() ? "success" : "secondary"}
                       icon="glasses"
-                      label={bsbConnected() ? "Connected" : t("device-manager.detail.notConnected")}
+                      label={
+                        bsbConnected()
+                          ? t("settings.troubleshooting.status.mqtt.CONNECTED")
+                          : t("device-manager.detail.notConnected")
+                      }
                     />
                   </View>
                 </CardHeader>
@@ -1231,13 +1234,13 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
 
                     <View class="gap-2">
                       <View class="flex-row items-center gap-3">
-                        <Text class="w-8 font-mono text-(length:--type-xs) text-muted-foreground">
-                          Red
+                        <Text class="w-4 font-mono text-(length:--type-xs) text-muted-foreground">
+                          R
                         </Text>
                         <View class="min-w-0 flex-1">
                           <Slider
                             testID="device-detail-bsb-led-r"
-                            accessibilityLabel="LED Red channel"
+                            accessibilityLabel="R"
                             value={bsbLedColor()[0]}
                             min={0}
                             max={255}
@@ -1255,13 +1258,13 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-3">
-                        <Text class="w-8 font-mono text-(length:--type-xs) text-muted-foreground">
-                          Green
+                        <Text class="w-4 font-mono text-(length:--type-xs) text-muted-foreground">
+                          G
                         </Text>
                         <View class="min-w-0 flex-1">
                           <Slider
                             testID="device-detail-bsb-led-g"
-                            accessibilityLabel="LED Green channel"
+                            accessibilityLabel="G"
                             value={bsbLedColor()[1]}
                             min={0}
                             max={255}
@@ -1279,13 +1282,13 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-3">
-                        <Text class="w-8 font-mono text-(length:--type-xs) text-muted-foreground">
-                          Blue
+                        <Text class="w-4 font-mono text-(length:--type-xs) text-muted-foreground">
+                          B
                         </Text>
                         <View class="min-w-0 flex-1">
                           <Slider
                             testID="device-detail-bsb-led-b"
-                            accessibilityLabel="LED Blue channel"
+                            accessibilityLabel="B"
                             value={bsbLedColor()[2]}
                             min={0}
                             max={255}
@@ -1435,7 +1438,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                       label={
                         sfPairing()?.complete
                           ? (sfConnection()?.status ?? t("steamFrame.status.connecting"))
-                          : "Unpaired"
+                          : t("settings.troubleshooting.status.steamFrame.notPaired")
                       }
                     />
                   </View>
@@ -1509,7 +1512,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                           onChange={(e) => sfAddress.set(e.value)}
                         />
                       </Field>
-                      <Field label="SSH User" class="w-36">
+                      <Field label={t("comp.mqtt-config-modal.username.title")} class="w-36">
                         <Input
                           testID="device-detail-sf-user-input"
                           value={sfUser()}
@@ -1522,7 +1525,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                         size="md"
                         icon="terminal"
                         disabled={!effectiveSfAddress() || sfBusy()}
-                        label="Detect User"
+                        label={t("comp.lv1-id-wizard-modal.detectAutomatically")}
                         onPress={() => {
                           void handleDetectSshUser();
                         }}
@@ -1536,7 +1539,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                         size="sm"
                         icon="lock"
                         disabled={sfBusy()}
-                        label="Create Pairing Keys"
+                        label={t("steamFrame.actions.pair")}
                         onPress={() => {
                           void handleCreateKeys();
                         }}
@@ -1558,7 +1561,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                         size="sm"
                         icon="terminal"
                         disabled={sfBusy() || buildActiveAccess() === null}
-                        label="Check SSH Access"
+                        label={t("steamFrame.stages.connection")}
                         onPress={() => {
                           void handleCheckSshAccess();
                         }}
@@ -1578,17 +1581,25 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
 
                     <View class="flex-row flex-wrap items-center gap-2">
                       <If when={sfKeys() !== null}>
-                        <Badge size="sm" tone="success" icon="lock" label="Keys Ready" />
+                        <Badge
+                          testID="device-detail-sf-keys-badge"
+                          size="sm"
+                          tone="success"
+                          icon="lock"
+                          label={t("steamFrame.steps.pairhost")}
+                        />
                       </If>
                       <If when={sfApprovalStatus() !== null}>
                         <Badge
+                          testID="device-detail-sf-approval-badge"
                           size="sm"
                           tone={sfApprovalStatus() === "registered" ? "success" : "warning"}
-                          label={`Approval: ${sfApprovalStatus()}`}
+                          label={`${t("steamFrame.steps.approve")}: ${sfApprovalStatus()}`}
                         />
                       </If>
                       <If when={sfProbeStatus() !== null}>
                         <Badge
+                          testID="device-detail-sf-ssh-badge"
                           size="sm"
                           tone={sfProbeStatus()!.status === "ok" ? "success" : "warning"}
                           label={`SSH: ${sfProbeStatus()!.status}`}
@@ -1596,9 +1607,10 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                       </If>
                       <If when={sfSetupStatus() !== null}>
                         <Badge
+                          testID="device-detail-sf-setup-badge"
                           size="sm"
                           tone={sfSetupStatus()!.status === "complete" ? "success" : "warning"}
-                          label={`Setup: ${sfSetupStatus()!.status}`}
+                          label={`${t("steamFrame.steps.install")}: ${sfSetupStatus()!.status}`}
                         />
                       </If>
                     </View>
@@ -1673,7 +1685,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                       <View class="flex-row items-center gap-2">
                         <Icon name="sliders" size={16} tone="primary" />
                         <Text class="text-(length:--type-sm) font-semibold text-foreground">
-                          Steam Frame Display Fade
+                          {t("device-manager.detail.sections.display")}
                         </Text>
                       </View>
                       <SegmentedControl<Control>
@@ -1750,7 +1762,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                           size="sm"
                           icon="play"
                           disabled={!sfPairing()?.complete}
-                          label="Start Fade"
+                          label={t("brightness-automations.transition.title")}
                           onPress={() => {
                             void handleStartSteamFrameFade();
                           }}

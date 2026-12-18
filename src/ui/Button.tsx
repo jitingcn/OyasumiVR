@@ -2,8 +2,8 @@ import { split, Text } from "nsh";
 import { Button as BaseButton, type ButtonProps as BaseButtonProps } from "nsh/base";
 import { Icon, type IconName, type IconTone } from "./Icon";
 import {
+  buttonSize,
   controlMotion,
-  controlSize,
   focusRing,
   iconSize,
   pressScale,
@@ -31,11 +31,11 @@ const variants = {
     tone: "secondary-foreground",
   },
   outline: {
-    class: "border border-border bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground active:opacity-80",
-    tone: "card-foreground",
+    class: "bg-surface-0 border border-surface-3 text-foreground hover:bg-surface-2 active:opacity-80",
+    tone: "foreground",
   },
   ghost: {
-    class: "text-foreground hover:bg-accent hover:text-accent-foreground active:opacity-80",
+    class: "text-foreground hover:bg-surface-3/70 hover:text-foreground active:opacity-80",
     tone: "foreground",
   },
   destructive: {
@@ -56,7 +56,7 @@ const variants = {
   },
 } satisfies Record<ButtonVariant, { class: string; tone: IconTone }>;
 
-const buttonBase = `flex-row items-center justify-center gap-2 rounded-(--radius) font-medium ${focusRing} ${controlMotion} ${pressScale} disabled:opacity-50 aria-busy:opacity-75`;
+const buttonBase = `flex-row items-center justify-center gap-1.5 rounded-(--radius) font-medium ${focusRing} ${controlMotion} ${pressScale} disabled:opacity-50 aria-busy:opacity-75`;
 
 export type ButtonProps = BaseButtonProps & {
   variant?: ButtonVariant;
@@ -94,13 +94,14 @@ export function Button(props: ButtonProps) {
       busy={isBusy()}
       disabled={Boolean(own.disabled || isBusy())}
       accessibilityLabel={own.accessibilityLabel ?? own.label}
-      class={`${buttonBase} ${controlSize[size()]} ${variant().class} ${own.fullWidth ? "w-full" : ""} ${own.class ?? ""}`}
+      class={`${buttonBase} ${buttonSize[size()]} ${variant().class} ${own.fullWidth ? "w-full" : ""} ${own.class ?? ""}`}
     >
       <If when={isBusy() || own.icon !== undefined}>
         <Icon
           name={isBusy() ? "loader" : own.icon!}
           size={iconSize[size()]}
           tone={variant().tone}
+          mono
           class={isBusy() ? "motion-safe:animate-spin" : undefined}
         />
       </If>
@@ -111,7 +112,7 @@ export function Button(props: ButtonProps) {
       </If>
       {own.children}
       <If when={own.trailingIcon !== undefined && !isBusy()}>
-        <Icon name={own.trailingIcon!} size={iconSize[size()]} tone={variant().tone} />
+        <Icon name={own.trailingIcon!} size={iconSize[size()]} tone={variant().tone} mono />
       </If>
     </BaseButton>
   );
@@ -143,6 +144,7 @@ export function IconButton(props: IconButtonProps) {
         name={isBusy() ? "loader" : own.icon}
         size={iconSize[size()]}
         tone={variant().tone}
+        mono
         class={isBusy() ? "motion-safe:animate-spin" : undefined}
       />
     </BaseButton>

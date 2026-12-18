@@ -71,7 +71,7 @@ export function VrchatAvatarAutomationsPage() {
     return (
       <SettingRow
         title={title}
-        description={selected() ? selected()!.name : t("shared.common.noneSelected")}
+        description={selected() ? selected()!.name : t("shared.common.none")}
         icon="user"
       >
         <View class="flex-row items-center gap-2">
@@ -82,7 +82,7 @@ export function VrchatAvatarAutomationsPage() {
               variant="ghost"
               size="sm"
               icon="x"
-              label={t("shared.common.clear")}
+              label={t("comp.event-log.clearLog")}
               onPress={() => clearSlot(slot)}
             />
           </If>
@@ -91,7 +91,7 @@ export function VrchatAvatarAutomationsPage() {
             variant="secondary"
             size="sm"
             icon="search"
-            label={t("vrchat-avatar-automations.selectAvatar")}
+            label={t("comp.vrc-avatar-select-modal.title")}
             onPress={() => openPicker(slot)}
           />
         </View>
@@ -103,28 +103,28 @@ export function VrchatAvatarAutomationsPage() {
     <Pane scrollable testID="vrchat-avatar-page">
       <SectionHeader
         icon="user"
-        title={t("vrchat-avatar-automations.title")}
-        description={t("vrchat-avatar-automations.description")}
+        title={t("vrchatAvatarAutomations.title")}
+        description={t("vrchatAvatarAutomations.description")}
       />
 
       <VrchatLoginGuard testID="vrchat-avatar-login-guard" />
 
       <Card>
         <CardHeader>
-          <CardTitle>{t("vrchat-avatar-automations.title")}</CardTitle>
-          <CardDescription>{t("vrchat-avatar-automations.description")}</CardDescription>
+          <CardTitle>{t("vrchatAvatarAutomations.title")}</CardTitle>
+          <CardDescription>{t("vrchatAvatarAutomations.description")}</CardDescription>
         </CardHeader>
         <CardContent>
-          {renderSlotRow("onSleepEnable", t("shared.events.sleepModeEnabled"))}
-          {renderSlotRow("onSleepDisable", t("shared.events.sleepModeDisabled"))}
-          {renderSlotRow("onSleepPreparation", t("shared.events.sleepPreparation"))}
+          {renderSlotRow("onSleepEnable", t("vrchatAvatarAutomations.onSleepEnable.title"))}
+          {renderSlotRow("onSleepDisable", t("vrchatAvatarAutomations.onSleepDisable.title"))}
+          {renderSlotRow("onSleepPreparation", t("vrchatAvatarAutomations.onSleepPreparation.title"))}
         </CardContent>
       </Card>
 
       <Dialog
         testID="vrchat-avatar-picker-dialog"
         open={pickerSlot() !== null}
-        title={t("vrchat-avatar-automations.selectAvatar")}
+        title={t("comp.vrc-avatar-select-modal.title")}
         showCloseButton
         size="lg"
         onOpenChange={(e) => {
@@ -142,18 +142,18 @@ export function VrchatAvatarAutomationsPage() {
           <Input
             testID="avatar-picker-search"
             value={search()}
-            placeholder={t("shared.common.search")}
+            placeholder={t("device-manager.search.placeholder")}
             onChange={(e) => search.set(e.value)}
           />
 
           <If when={loading()}>
-            <Spinner label={t("shared.common.loading")} />
+            <Spinner label={t("comp.vrc-avatar-select-modal.refreshAvatars")} />
           </If>
 
           <If when={!loading() && filteredAvatars().length === 0}>
             <EmptyState
               icon="user"
-              title={t("vrchat-avatar-automations.noAvatars")}
+              title={t("comp.vrc-avatar-select-modal.noAvatars")}
               description={t("shared.common.vrcLoginRequired")}
             />
           </If>
@@ -176,7 +176,7 @@ export function VrchatAvatarAutomationsPage() {
                         testID={`avatar-select-${avatar().id}`}
                         variant="primary"
                         size="sm"
-                        label={t("shared.modals.select")}
+                        label={t("comp.vrc-avatar-select-button.select")}
                         onPress={() =>
                           selectAvatar({
                             id: avatar().id,

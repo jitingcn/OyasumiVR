@@ -155,6 +155,52 @@ test("automations switches, shutdown action, and device power-off buttons emit a
   ]);
 });
 
+test("automations sleep detector sensitivity and calibration controls emit actions and update state", async () => {
+  const app = await open("./App.tsx", BASE_OPTIONS);
+  await app.press("id:overlay-tab-automations");
+  await app.waitFor("id:overlay-automations-panel");
+
+  expect(app.shows("id:overlay-sleep-detector-sensitivity")).toBe(true);
+  expect(app.shows("id:overlay-sleep-detector-calibration-value")).toBe(true);
+  expect(app.shows("text:0.0100")).toBe(true);
+  expect(app.shows("id:overlay-calibrate-sleep-detector")).toBe(true);
+
+  const calibrateLayout = app.layout("id:overlay-calibrate-sleep-detector");
+  expect(calibrateLayout).not.toBeNull();
+  expect(calibrateLayout!.clipped).toBe(false);
+  expect(calibrateLayout!.y + calibrateLayout!.height).toBeLessThanOrEqual(512);
+
+  await app.press("id:overlay-sleep-sensitivity-high");
+  await app.waitFor("text:High sensitivity, 23:00 - 07:00");
+
+  await app.press("id:overlay-calibrate-sleep-detector");
+  await app.waitFor("text:Calibrating");
+
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "setTab", tab: "automations" } },
+    { name: "action", data: { type: "setSleepDetectorSensitivity", sensitivity: "HIGH" } },
+    { name: "action", data: { type: "calibrateSleepDetector" } },
+  ]);
+
+  await app.host.send("overlay", {
+    role: "dashboard",
+    state: {
+      ...DEFAULT_OVERLAY_STATE,
+      automations: {
+        ...DEFAULT_OVERLAY_STATE.automations,
+        sleepModeEnableForSleepDetector: {
+          ...DEFAULT_OVERLAY_STATE.automations.sleepModeEnableForSleepDetector,
+          sensitivity: "HIGH",
+          calibrationValue: 0.0234,
+          calibrating: false,
+        },
+      },
+    },
+  } satisfies OverlayHostPayload);
+  await app.waitFor("text:0.0234");
+  expect(app.shows("text:Calibrate")).toBe(true);
+});
+
 test("notifications, tooltip, splash, dashboardNotice, and locale switching render cleanly", async () => {
   const app = await open("./App.tsx", BASE_OPTIONS);
 
@@ -194,7 +240,9 @@ test("notifications, tooltip, splash, dashboardNotice, and locale switching rend
   await app.waitFor("id:overlay-dashboard-notice");
   expect(app.shows("text:Window capture is disabled.")).toBe(true);
   await app.press("id:overlay-dashboard-notice-action");
-  expect(app.host.posts()).toEqual([{ name: "action", data: { type: "closeDashboard" } }]);
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "showMainWindow" } },
+  ]);
 
   await app.host.send("overlay", {
     role: "dashboard",

@@ -117,6 +117,34 @@ function applyOptimisticAction(
           },
         },
       };
+    case "setSleepDetectorSensitivity":
+      return {
+        ...prev,
+        state: {
+          ...s,
+          automations: {
+            ...s.automations,
+            sleepModeEnableForSleepDetector: {
+              ...s.automations.sleepModeEnableForSleepDetector,
+              sensitivity: action.sensitivity,
+            },
+          },
+        },
+      };
+    case "calibrateSleepDetector":
+      return {
+        ...prev,
+        state: {
+          ...s,
+          automations: {
+            ...s.automations,
+            sleepModeEnableForSleepDetector: {
+              ...s.automations.sleepModeEnableForSleepDetector,
+              calibrating: true,
+            },
+          },
+        },
+      };
     default:
       return prev;
   }
