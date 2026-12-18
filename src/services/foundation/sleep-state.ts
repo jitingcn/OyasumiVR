@@ -1,0 +1,165 @@
+import { signal } from "nsh";
+import type { SleepModeStatusChangeReason } from "../../models";
+import { appSettings } from "./app-settings";
+import { logEvent } from "./event-log";
+import { getStoreKey, setStoreKey } from "./store";
+
+export interface SleepModeTransition {
+  enabled: boolean;
+  reason: SleepModeStatusChangeReason;
+  time: number;
+}
+
+/** Reactive Sleep Mode state signal shared across all domain services and UI views. */
+export const sleepMode = signal<boolean>(false);
+
+/** Most recent Sleep Mode transition (including reason and timestamp). */
+export const lastSleepModeTransition = signal<SleepModeTransition | null>(null);
+
+/** Timestamp when Sleep Mode was last enabled (`null` when disabled). */
+export const sleepModeEnabledAt = signal<number | null>(null);
+
+/** Monotonic counter incremented whenever Sleep Preparation is triggered. */
+export const sleepPreparationCount = signal<number>(0);
+
+/** Whether at least one Sleep Preparation automation is configured/available. */
+export const sleepPreparationAvailable = signal<boolean>(true);
+
+/** True during the brief post-trigger cooldown window matching upstream UI state. */
+export const sleepPreparationTimedOut = signal<boolean>(false);
+
+type SleepListener = (transition: SleepModeTransition) => void;
+type SleepPrepListener = () => void;
+
+const sleepListeners = new Set<SleepListener>();
+const sleepPrepListeners = new Set<SleepPrepListener>();
+let prepCooldownTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Initializes Sleep Mode state from `settings.dat` according to `sleepModeStartupBehaviour`. */
+export function initSleepModeState(): boolean {
+  const persisted = getStoreKey<boolean>("settings", "SLEEP_MODE", false);
+  const behaviour = appSettings().sleepModeStartupBehaviour;
+  let initial = false;
+  if (behaviour === "ACTIVE") {
+    initial = true;
+  } else if (behaviour === "INACTIVE") {
+    initial = false;
+  } else {
+    initial = Boolean(persisted);
+  }
+  sleepMode.set(initial);
+  sleepModeEnabledAt.set(initial ? Date.now() : null);
+  return initial;
+}
+
+/** Subscribes to Sleep Mode transitions (fires only when the boolean value actually changes). */
+export function onSleepModeChange(listener: SleepListener): () => void {
+  sleepListeners.add(listener);
+  return () => {
+    sleepListeners.delete(listener);
+  };
+}
+
+/** Subscribes to Sleep Preparation trigger invocations. */
+export function onSleepPreparation(listener: SleepPrepListener): () => void {
+  sleepPrepListeners.add(listener);
+  return () => {
+    sleepPrepListeners.delete(listener);
+  };
+}
+
+/** Enables Sleep Mode if currently inactive, records an event log entry, and notifies listeners. */
+export function enableSleepMode(
+  reason: SleepModeStatusChangeReason = { type: "MANUAL" }
+): boolean {
+  if (sleepMode()) return false;
+  const now = Date.now();
+  const normalizedReason: SleepModeStatusChangeReason = { ...reason, enabled: true };
+  const transition: SleepModeTransition = { enabled: true, reason: normalizedReason, time: now };
+  sleepMode.set(true);
+  sleepModeEnabledAt.set(now);
+  lastSleepModeTransition.set(transition);
+  setStoreKey("settings", "SLEEP_MODE", true);
+  logEvent({ type: "sleepModeEnabled", reason: normalizedReason });
+  for (const listener of Array.from(sleepListeners)) {
+    try {
+      listener(transition);
+    } catch (err) {
+      console.error("[SleepState] enable listener failed:", err);
+    }
+  }
+  return true;
+}
+
+/** Disables Sleep Mode if currently active, records an event log entry, and notifies listeners. */
+export function disableSleepMode(
+  reason: SleepModeStatusChangeReason = { type: "MANUAL" }
+): boolean {
+  if (!sleepMode()) return false;
+  const now = Date.now();
+  const normalizedReason: SleepModeStatusChangeReason = { ...reason, enabled: false };
+  const transition: SleepModeTransition = { enabled: false, reason: normalizedReason, time: now };
+  sleepMode.set(false);
+  sleepModeEnabledAt.set(null);
+  lastSleepModeTransition.set(transition);
+  setStoreKey("settings", "SLEEP_MODE", false);
+  logEvent({ type: "sleepModeDisabled", reason: normalizedReason });
+  for (const listener of Array.from(sleepListeners)) {
+    try {
+      listener(transition);
+    } catch (err) {
+      console.error("[SleepState] disable listener failed:", err);
+    }
+  }
+  return true;
+}
+
+/** Toggles Sleep Mode and returns the new active state. */
+export function toggleSleepMode(
+  reason: SleepModeStatusChangeReason = { type: "MANUAL" }
+): boolean {
+  if (sleepMode()) {
+    disableSleepMode(reason);
+    return false;
+  }
+  enableSleepMode(reason);
+  return true;
+}
+
+/** Triggers Sleep Preparation automations and sets a 10-second button cooldown. */
+export function triggerSleepPreparation(cooldownMs = 10_000): boolean {
+  if (sleepPreparationTimedOut()) return false;
+  sleepPreparationCount.update((n) => n + 1);
+  if (cooldownMs > 0) {
+    sleepPreparationTimedOut.set(true);
+    if (prepCooldownTimer !== null) clearTimeout(prepCooldownTimer);
+    prepCooldownTimer = setTimeout(() => {
+      prepCooldownTimer = null;
+      sleepPreparationTimedOut.set(false);
+    }, cooldownMs);
+  }
+  for (const listener of Array.from(sleepPrepListeners)) {
+    try {
+      listener();
+    } catch (err) {
+      console.error("[SleepState] sleep preparation listener failed:", err);
+    }
+  }
+  return true;
+}
+
+/** Resets sleep state signals, cooldown timers, and listeners between tests. */
+export function resetSleepModeForTest(): void {
+  if (prepCooldownTimer !== null) {
+    clearTimeout(prepCooldownTimer);
+    prepCooldownTimer = null;
+  }
+  sleepMode.set(false);
+  sleepModeEnabledAt.set(null);
+  lastSleepModeTransition.set(null);
+  sleepPreparationCount.set(0);
+  sleepPreparationAvailable.set(true);
+  sleepPreparationTimedOut.set(false);
+  sleepListeners.clear();
+  sleepPrepListeners.clear();
+}

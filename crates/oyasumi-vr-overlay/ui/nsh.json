@@ -4,5 +4,8 @@
   "version": "26.12.0-beta.8",
   "build": 1,
   "appearance": "dark",
-  "theme": "theme.json"
+  "theme": "theme.json",
+  "capabilities": {
+    "host": ["action"]
+  }
 }

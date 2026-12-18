@@ -6,10 +6,13 @@
 //! and recoverable OpenVR / capture error handling.
 
 use std::ffi::CStr;
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::OverlayAppState;
@@ -116,13 +119,174 @@ pub fn command_channel(
     mpsc::channel(capacity.max(1))
 }
 
+/// Notification entry serialized inside [`OverlayHostPayload`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayHostNotification {
+    pub id: String,
+    pub message: String,
+    pub duration: u64,
+}
+
+impl From<&NotificationItem> for OverlayHostNotification {
+    fn from(item: &NotificationItem) -> Self {
+        Self {
+            id: item.id.clone(),
+            message: item.message.clone(),
+            duration: item.duration_ms,
+        }
+    }
+}
+
+/// Typed `"overlay"` host event payload delivered to the windowless NSH JS bundle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayHostPayload {
+    pub role: String,
+    pub state: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<Vec<OverlayHostNotification>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tooltip_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboard_notice: Option<String>,
+}
+
+impl OverlayHostPayload {
+    pub fn dashboard(state: &OverlayAppState) -> Self {
+        Self {
+            role: "dashboard".into(),
+            state: overlay_state_to_snapshot_json(state),
+            notifications: None,
+            tooltip_text: None,
+            dashboard_notice: None,
+        }
+    }
+
+    pub fn notifications(state: &OverlayAppState, items: &[NotificationItem]) -> Self {
+        Self {
+            role: "notifications".into(),
+            state: overlay_state_to_snapshot_json(state),
+            notifications: Some(items.iter().map(OverlayHostNotification::from).collect()),
+            tooltip_text: None,
+            dashboard_notice: None,
+        }
+    }
+
+    pub fn tooltip(state: &OverlayAppState, tooltip_text: Option<String>) -> Self {
+        Self {
+            role: "tooltip".into(),
+            state: overlay_state_to_snapshot_json(state),
+            notifications: None,
+            tooltip_text,
+            dashboard_notice: None,
+        }
+    }
+
+    pub fn splash(state: &OverlayAppState) -> Self {
+        Self {
+            role: "splash".into(),
+            state: overlay_state_to_snapshot_json(state),
+            notifications: None,
+            tooltip_text: None,
+            dashboard_notice: None,
+        }
+    }
+
+    pub fn dashboard_notice(state: &OverlayAppState, notice: Option<String>) -> Self {
+        Self {
+            role: "dashboardNotice".into(),
+            state: overlay_state_to_snapshot_json(state),
+            notifications: None,
+            tooltip_text: None,
+            dashboard_notice: notice,
+        }
+    }
+
+    pub fn to_json(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self).map_err(|e| format!("serialize OverlayHostPayload: {e}"))
+    }
+}
+
+fn overlay_state_to_snapshot_json(state: &OverlayAppState) -> serde_json::Value {
+    let vrc_status = if state.vrc_status.is_empty() {
+        "Offline"
+    } else {
+        state.vrc_status.as_str()
+    };
+    let locale = if state.locale.is_empty() {
+        "en"
+    } else {
+        state.locale.as_str()
+    };
+    let automations = if state.automations.is_object() {
+        state.automations.clone()
+    } else {
+        json!({
+            "autoAcceptInviteRequests": {
+                "enabled": false,
+                "mode": "Whitelist",
+                "playerCount": 0
+            },
+            "changeStatusBasedOnPlayerCount": {
+                "enabled": false,
+                "threshold": 1
+            },
+            "sleepingAnimations": {
+                "enabled": false,
+                "presetName": ""
+            },
+            "shutdownAutomations": {
+                "triggersEnabled": false,
+                "running": false,
+                "canStart": false,
+                "triggersConfigured": 0
+            },
+            "sleepModeEnableForSleepDetector": {
+                "enabled": false,
+                "sensitivity": "MEDIUM",
+                "activationWindow": false,
+                "activationWindowStart": [23, 0],
+                "activationWindowEnd": [7, 0]
+            }
+        })
+    };
+    let device_info = if state.device_info.is_object() {
+        state.device_info.clone()
+    } else {
+        json!({
+            "controllers": [],
+            "trackers": []
+        })
+    };
+    json!({
+        "sleepMode": state.sleep_mode,
+        "vrcStatus": vrc_status,
+        "vrcUsername": state.vrc_username,
+        "locale": locale,
+        "sleepPreparationAvailable": state.sleep_preparation_available,
+        "sleepPreparationTimedOut": state.sleep_preparation_timed_out,
+        "systemMicMuted": state.system_mic_muted,
+        "automations": automations,
+        "deviceInfo": device_info,
+        "settings": state.settings,
+        "brightnessState": state.brightness,
+        "cctState": state.cct,
+    })
+}
+
+/// Callback invoked whenever a JS VR overlay surface emits a host `"action"` message.
+pub type OverlayActionSink = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
+
 /// Runtime configuration for [`OverlayRuntime`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OverlayRuntimeConfig {
     pub enabled: bool,
     pub desktop_mirror_enabled: bool,
     pub desktop_mirror_pid: Option<u32>,
     pub dashboard_icon: Option<PathBuf>,
+    pub overlay_bundle_path: Option<PathBuf>,
+    pub action_sink: Option<OverlayActionSink>,
     pub attach_existing_openvr: bool,
     pub allow_standalone_openvr: bool,
     pub show_startup_splash: bool,
@@ -135,6 +299,29 @@ pub struct OverlayRuntimeConfig {
     pub idle_tick_interval: Duration,
 }
 
+impl fmt::Debug for OverlayRuntimeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverlayRuntimeConfig")
+            .field("enabled", &self.enabled)
+            .field("desktop_mirror_enabled", &self.desktop_mirror_enabled)
+            .field("desktop_mirror_pid", &self.desktop_mirror_pid)
+            .field("dashboard_icon", &self.dashboard_icon)
+            .field("overlay_bundle_path", &self.overlay_bundle_path)
+            .field("action_sink", &self.action_sink.as_ref().map(|_| "<callback>"))
+            .field("attach_existing_openvr", &self.attach_existing_openvr)
+            .field("allow_standalone_openvr", &self.allow_standalone_openvr)
+            .field("show_startup_splash", &self.show_startup_splash)
+            .field("splash_delay", &self.splash_delay)
+            .field("splash_duration", &self.splash_duration)
+            .field("dashboard_close_delay", &self.dashboard_close_delay)
+            .field("tooltip_hide_delay", &self.tooltip_hide_delay)
+            .field("retry_interval", &self.retry_interval)
+            .field("active_tick_interval", &self.active_tick_interval)
+            .field("idle_tick_interval", &self.idle_tick_interval)
+            .finish()
+    }
+}
+
 impl Default for OverlayRuntimeConfig {
     fn default() -> Self {
         Self {
@@ -142,6 +329,8 @@ impl Default for OverlayRuntimeConfig {
             desktop_mirror_enabled: true,
             desktop_mirror_pid: None,
             dashboard_icon: None,
+            overlay_bundle_path: None,
+            action_sink: None,
             attach_existing_openvr: true,
             allow_standalone_openvr: false,
             show_startup_splash: true,
@@ -500,6 +689,172 @@ pub struct OverlayRuntimeSnapshot {
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+fn overlay_icon_svg_path(name: &str) -> Option<&'static str> {
+    match name {
+        "arrow-right" => Some("M5 12h14m-7-7 7 7-7 7"),
+        "battery" => Some(
+            "M5 7h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm17 3v4M7 10v4m4-4v4m4-4v4",
+        ),
+        "battery-charging" => Some(
+            "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1.5M16 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2M22 10v4M12.5 7 9.5 12h4l-3 5",
+        ),
+        "bed" => Some("M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"),
+        "clock" => Some("M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-10-5v5l3 2"),
+        "gamepad" => Some(
+            "M6 11h4M8 9v4M15 12h.01M18 10h.01M17.32 5H6.68a4 4 0 0 0-3.98 3.59C2.6 9.42 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.54-.6-6.58-.7-7.41A4 4 0 0 0 17.32 5Z",
+        ),
+        "home" => Some("m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V10Zm6 12V12h6v10"),
+        "loader" => Some("M21 12a9 9 0 1 1-9-9"),
+        "mail" => Some(
+            "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm18 3-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7",
+        ),
+        "mic" => Some(
+            "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3",
+        ),
+        "mic-off" => Some(
+            "M2 2l20 20M18.89 13.23A7.12 7.12 0 0 0 19 12v-2M5 10v2a7 7 0 0 0 12 5M15 9.34V5a3 3 0 0 0-5.68-1.33M9 9v3a3 3 0 0 0 5.12 2.12M12 19v3",
+        ),
+        "moon" => Some("M20.9 13.3A9 9 0 0 1 10.7 3.1a9 9 0 1 0 10.2 10.2Z"),
+        "power" => Some("M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"),
+        "radio" => Some(
+            "M12 12h.01M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8m12.8-12.8a9 9 0 0 1 0 12.8",
+        ),
+        "sliders" => Some("M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"),
+        "sparkles" => Some(
+            "m12 3-1.91 5.81a2 2 0 0 1-1.28 1.28L3 12l5.81 1.91a2 2 0 0 1 1.28 1.28L12 21l1.91-5.81a2 2 0 0 1 1.28-1.28L21 12l-5.81-1.91a2 2 0 0 1-1.28-1.28L12 3ZM5 3v4M19 17v4M3 5h4M17 19h4",
+        ),
+        "sun" => Some(
+            "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
+        ),
+        "thermometer" => Some("M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"),
+        "users" => Some(
+            "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
+        ),
+        "x" => Some("M18 6 6 18M6 6l12 12"),
+        "zap" => Some("M13 2 3 14h9l-1 8 10-12h-9l1-8Z"),
+        _ => None,
+    }
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+fn overlay_icon_stroke_color(tone: &str) -> &'static str {
+    match tone {
+        "muted-foreground" => "#B4B4B4",
+        "primary" => "#FF5370",
+        "primary-foreground"
+        | "destructive-foreground"
+        | "info-foreground"
+        | "warning-foreground"
+        | "success-foreground"
+        | "overlay-active-foreground" => "#FFFFFF",
+        "secondary-foreground" => "#E6E6E6",
+        "destructive" => "#B71C1C",
+        "info" => "#0D47A1",
+        "warning" => "#FF6F00",
+        "success" => "#33691E",
+        "vrc-blue" => "#409EFF",
+        "vrc-green" => "#67C23A",
+        "vrc-orange" => "#FD9200",
+        "vrc-red" => "#F56C6C",
+        "overlay-active" => "#06B6D4",
+        _ => "#F8F8F2",
+    }
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+fn load_overlay_image(uri: &str) -> Result<tiny_skia::Pixmap, String> {
+    if let Some(rest) = uri.strip_prefix("asset:/overlay-icon/") {
+        let (name, tone) = rest.split_once('/').unwrap_or((rest, "foreground"));
+        if let Some(path) = overlay_icon_svg_path(name) {
+            let color = overlay_icon_stroke_color(tone);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
+            );
+            return crate::image_loader::decode_svg(svg.as_bytes());
+        }
+    }
+    crate::image_loader::load_image(uri)
+}
+
+/// Windowless NSH 0.10.1 JS bundle overlay panel hosting `crates/oyasumi-vr-overlay/ui`.
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+pub struct JsOverlayPanel {
+    pub surface: nsh_overlay::Surface,
+    host: nsh_overlay::engine::HostChannel,
+    actions: std::sync::mpsc::Receiver<serde_json::Value>,
+    pixels: [u32; 2],
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+impl JsOverlayPanel {
+    /// Mount a compiled NSH JS bundle string into an offscreen [`nsh_overlay::Surface`].
+    pub fn from_source(source: String, pixels: [u32; 2], locale: &str) -> Result<Self, String> {
+        use nsh_overlay::Surface;
+        use nsh_overlay::engine::{Bundle, ColorScheme, EngineConfig, Locale};
+
+        let bundle =
+            Bundle::source(source).with_capabilities_json(Some(r#"{"host":["action"]}"#))?;
+        let mut config = EngineConfig::new(bundle);
+        config.environment.pixel_ratio = 2.0;
+        config.environment.color_scheme = ColorScheme::Dark;
+        let locale_tag = if locale.trim().is_empty() {
+            "en-US"
+        } else {
+            locale
+        };
+        config.environment.locale = Locale::parse(locale_tag).unwrap_or(Locale::EN_US);
+
+        let (tx, actions) = std::sync::mpsc::channel();
+        let host = config.host.clone();
+        host.handle("action", move |mut call| {
+            let value = call.take_data();
+            let _ = tx.send(value);
+        });
+        config.ui_sets.push(nsh_base::registry());
+
+        let mut surface = Surface::new(config, pixels)?;
+        surface.set_image_loader(load_overlay_image);
+        Ok(Self {
+            surface,
+            host,
+            actions,
+            pixels,
+        })
+    }
+
+    /// Read a compiled `bundle.js` file from disk and mount it into a [`JsOverlayPanel`].
+    pub fn from_file(
+        path: &std::path::Path,
+        pixels: [u32; 2],
+        locale: &str,
+    ) -> Result<Self, String> {
+        let source =
+            std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        Self::from_source(source, pixels, locale)
+    }
+
+    pub fn pixels(&self) -> [u32; 2] {
+        self.pixels
+    }
+
+    /// Push a raw JSON `"overlay"` event payload to the mounted JS root.
+    pub fn push_overlay(&self, payload: &serde_json::Value) -> Result<(), String> {
+        self.host.send("overlay", payload.clone())
+    }
+
+    /// Serialize and push a typed [`OverlayHostPayload`] to the mounted JS root.
+    pub fn push_host_payload(&self, payload: &OverlayHostPayload) -> Result<(), String> {
+        let value = payload.to_json()?;
+        self.push_overlay(&value)
+    }
+
+    /// Drain all queued `"action"` JSON payloads posted by the JS overlay UI.
+    pub fn drain_actions(&self) -> Vec<serde_json::Value> {
+        self.actions.try_iter().collect()
+    }
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 mod surfaces {
     use nsh_core::prelude::*;
     use nsh_overlay::{
@@ -508,6 +863,7 @@ mod surfaces {
     };
     use serde::{Deserialize, Serialize};
 
+    use super::{JsOverlayPanel, OverlayHostPayload};
     use crate::OverlayAppState;
     use crate::image_loader;
     use crate::notifications::NotificationItem;
@@ -651,6 +1007,89 @@ mod surfaces {
             }
         }
     }
+
+    pub(super) enum OverlaySurface {
+        Rust(PanelSurface),
+        Js(JsOverlayPanel),
+    }
+
+    impl OverlaySurface {
+        pub(super) fn surface_mut(&mut self) -> &mut Surface {
+            match self {
+                Self::Rust(panel) => &mut panel.surface,
+                Self::Js(panel) => &mut panel.surface,
+            }
+        }
+
+        pub(super) fn pixels(&self) -> [u32; 2] {
+            match self {
+                Self::Rust(panel) => panel.pixels,
+                Self::Js(panel) => panel.pixels(),
+            }
+        }
+
+        pub(super) fn push_dashboard(&self, state: &OverlayAppState) {
+            match self {
+                Self::Rust(panel) => panel.send_json("state", state),
+                Self::Js(panel) => {
+                    if let Err(err) = panel.push_host_payload(&OverlayHostPayload::dashboard(state))
+                    {
+                        log::warn!("failed to push JS dashboard payload: {err}");
+                    }
+                }
+            }
+        }
+
+        pub(super) fn push_tooltip(&self, state: &OverlayAppState, text: Option<String>) {
+            match self {
+                Self::Rust(panel) => panel.send_json("tooltip", &TooltipPayload { text }),
+                Self::Js(panel) => {
+                    if let Err(err) =
+                        panel.push_host_payload(&OverlayHostPayload::tooltip(state, text))
+                    {
+                        log::warn!("failed to push JS tooltip payload: {err}");
+                    }
+                }
+            }
+        }
+
+        pub(super) fn push_notifications(
+            &self,
+            state: &OverlayAppState,
+            items: &[NotificationItem],
+        ) {
+            match self {
+                Self::Rust(panel) => panel.send_json(
+                    "notifications",
+                    &NotificationsPayload {
+                        items: items.to_vec(),
+                    },
+                ),
+                Self::Js(panel) => {
+                    if let Err(err) =
+                        panel.push_host_payload(&OverlayHostPayload::notifications(state, items))
+                    {
+                        log::warn!("failed to push JS notifications payload: {err}");
+                    }
+                }
+            }
+        }
+
+        pub(super) fn push_splash(&self, state: &OverlayAppState) {
+            if let Self::Js(panel) = self
+                && let Err(err) = panel.push_host_payload(&OverlayHostPayload::splash(state))
+            {
+                log::warn!("failed to push JS splash payload: {err}");
+            }
+        }
+
+        pub(super) fn drain_actions(&self) -> Vec<serde_json::Value> {
+            match self {
+                Self::Rust(_) => Vec::new(),
+                Self::Js(panel) => panel.drain_actions(),
+            }
+        }
+    }
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
@@ -665,10 +1104,10 @@ struct LiveOpenVrSession {
         openvr_overlay::OverlaySurfaceHandle,
         openvr_overlay::OverlaySurfaceHandle,
     )>,
-    dashboard_surface: Option<surfaces::PanelSurface>,
-    tooltip_surface: Option<surfaces::PanelSurface>,
-    notification_surface: Option<surfaces::PanelSurface>,
-    splash_surface: Option<surfaces::PanelSurface>,
+    dashboard_surface: Option<surfaces::OverlaySurface>,
+    tooltip_surface: Option<surfaces::OverlaySurface>,
+    notification_surface: Option<surfaces::OverlaySurface>,
+    splash_surface: Option<surfaces::OverlaySurface>,
     mic_muted_rgba: Option<(Vec<u8>, u32, u32)>,
     mic_unmuted_rgba: Option<(Vec<u8>, u32, u32)>,
     #[cfg(windows)]
@@ -682,7 +1121,7 @@ struct LiveOpenVrSession {
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 impl LiveOpenVrSession {
-    fn connect(config: &OverlayRuntimeConfig) -> Result<Self, String> {
+    fn connect(config: &OverlayRuntimeConfig, locale: &str) -> Result<Self, String> {
         let host = if config.attach_existing_openvr {
             match openvr_overlay::MultiOverlayHost::attach() {
                 Ok(host) => host,
@@ -772,19 +1211,54 @@ impl LiveOpenVrSession {
             None
         };
 
-        let dashboard_surface = surfaces::PanelSurface::new::<surfaces::DashboardRoot>(DASHBOARD_PIXELS)
-            .map_err(|e| log::warn!("init dashboard NSH surface failed: {e}"))
-            .ok();
-        let tooltip_surface = surfaces::PanelSurface::new::<surfaces::TooltipRoot>(TOOLTIP_PIXELS)
-            .map_err(|e| log::warn!("init tooltip NSH surface failed: {e}"))
-            .ok();
-        let notification_surface =
-            surfaces::PanelSurface::new::<surfaces::NotificationRoot>(DASHBOARD_PIXELS)
-                .map_err(|e| log::warn!("init notification NSH surface failed: {e}"))
-                .ok();
-        let splash_surface = surfaces::PanelSurface::new::<surfaces::SplashRoot>(SPLASH_PIXELS)
-            .map_err(|e| log::warn!("init splash NSH surface failed: {e}"))
-            .ok();
+        let js_source = config
+            .overlay_bundle_path
+            .as_deref()
+            .filter(|path| path.is_file())
+            .and_then(|path| {
+                std::fs::read_to_string(path)
+                    .map_err(|e| log::warn!("read JS overlay bundle {}: {e}", path.display()))
+                    .ok()
+            });
+
+        let init_surface = |pixels: [u32; 2],
+                            label: &str,
+                            fallback: fn([u32; 2]) -> Result<surfaces::PanelSurface, String>|
+         -> Option<surfaces::OverlaySurface> {
+            if let Some(source) = &js_source {
+                match JsOverlayPanel::from_source(source.clone(), pixels, locale) {
+                    Ok(panel) => return Some(surfaces::OverlaySurface::Js(panel)),
+                    Err(err) => {
+                        log::warn!("init JS {label} NSH surface failed (falling back): {err}");
+                    }
+                }
+            }
+            fallback(pixels)
+                .map(surfaces::OverlaySurface::Rust)
+                .map_err(|e| log::warn!("init {label} NSH surface failed: {e}"))
+                .ok()
+        };
+
+        let dashboard_surface = init_surface(
+            DASHBOARD_PIXELS,
+            "dashboard",
+            surfaces::PanelSurface::new::<surfaces::DashboardRoot>,
+        );
+        let tooltip_surface = init_surface(
+            TOOLTIP_PIXELS,
+            "tooltip",
+            surfaces::PanelSurface::new::<surfaces::TooltipRoot>,
+        );
+        let notification_surface = init_surface(
+            DASHBOARD_PIXELS,
+            "notification",
+            surfaces::PanelSurface::new::<surfaces::NotificationRoot>,
+        );
+        let splash_surface = init_surface(
+            SPLASH_PIXELS,
+            "splash",
+            surfaces::PanelSurface::new::<surfaces::SplashRoot>,
+        );
 
         let mic_muted_rgba = MicIcon::Muted
             .decode_pixmap()
@@ -1109,7 +1583,10 @@ impl OverlayRuntime {
             #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
             if let Some(session) = &mut self.openvr {
                 if let Some(surface) = &session.dashboard_surface {
-                    surface.send_json("state", &self.latest_state);
+                    surface.push_dashboard(&self.latest_state);
+                }
+                if let Some(surface) = &session.splash_surface {
+                    surface.push_splash(&self.latest_state);
                 }
                 if let Some(show) = vis
                     && let Some(handle) = &mut session.mic_mute
@@ -1133,12 +1610,24 @@ impl OverlayRuntime {
         if self.next_openvr_attempt.is_some_and(|at| now < at) {
             return;
         }
-        match LiveOpenVrSession::connect(&self.config) {
+        match LiveOpenVrSession::connect(&self.config, &self.latest_state.locale) {
             Ok(mut session) => {
                 log::info!("OpenVR overlay session active");
                 self.mic_mute.reset_uploaded_state();
                 if let Some(surface) = &session.dashboard_surface {
-                    surface.send_json("state", &self.latest_state);
+                    surface.push_dashboard(&self.latest_state);
+                }
+                if let Some(surface) = &session.tooltip_surface {
+                    surface.push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
+                }
+                if let Some(surface) = &session.notification_surface {
+                    surface.push_notifications(
+                        &self.latest_state,
+                        &self.notifications.queue().active(),
+                    );
+                }
+                if let Some(surface) = &session.splash_surface {
+                    surface.push_splash(&self.latest_state);
                 }
                 if self.mic_mute.is_enabled()
                     && let Some(handle) = &mut session.mic_mute
@@ -1270,7 +1759,8 @@ impl OverlayRuntime {
                 && let (Some(surface), Some(handle)) =
                     (&mut session.dashboard_surface, &mut session.dashboard)
             {
-                match surface.surface.render() {
+                let pixels = surface.pixels();
+                match surface.surface_mut().render() {
                     Ok(Some(rgba)) => {
                         if let Err(err) = LiveOpenVrSession::upload_rgba(
                             #[cfg(windows)]
@@ -1279,13 +1769,35 @@ impl OverlayRuntime {
                             &mut session.uploader_1024,
                             handle,
                             rgba,
-                            surface.pixels,
+                            pixels,
                         ) {
                             log::warn!("dashboard texture upload failed: {err}");
                         }
                     }
                     Ok(None) => {}
                     Err(err) => log::warn!("dashboard surface render failed: {err}"),
+                }
+            }
+            let mut drained_actions = Vec::new();
+            for surface in [
+                session.dashboard_surface.as_ref(),
+                session.tooltip_surface.as_ref(),
+                session.notification_surface.as_ref(),
+                session.splash_surface.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                drained_actions.extend(surface.drain_actions());
+            }
+            for action in drained_actions {
+                if action.get("type").and_then(|v| v.as_str()) == Some("closeDashboard") {
+                    if self.dashboard.close(now) {
+                        self.tooltip.set_text(None, now);
+                    }
+                }
+                if let Some(sink) = &self.config.action_sink {
+                    sink(action);
                 }
             }
         }
@@ -1300,12 +1812,7 @@ impl OverlayRuntime {
             if tip_update.text_changed
                 && let Some(surface) = &session.tooltip_surface
             {
-                surface.send_json(
-                    "tooltip",
-                    &surfaces::TooltipPayload {
-                        text: self.tooltip.text().map(str::to_owned),
-                    },
-                );
+                surface.push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
             }
             if let Some(handle) = &mut session.tooltip {
                 if let Some(show) = tip_update.visibility_changed {
@@ -1323,7 +1830,8 @@ impl OverlayRuntime {
                 if self.tooltip.is_shown()
                     && let Some(surface) = &mut session.tooltip_surface
                 {
-                    match surface.surface.render() {
+                    let pixels = surface.pixels();
+                    match surface.surface_mut().render() {
                         Ok(Some(rgba)) => {
                             let _ = LiveOpenVrSession::upload_rgba(
                                 #[cfg(windows)]
@@ -1332,7 +1840,7 @@ impl OverlayRuntime {
                                 &mut session.uploader_512,
                                 handle,
                                 rgba,
-                                surface.pixels,
+                                pixels,
                             );
                         }
                         Ok(None) => {}
@@ -1360,11 +1868,9 @@ impl OverlayRuntime {
             if notif_update.changed
                 && let Some(surface) = &session.notification_surface
             {
-                surface.send_json(
-                    "notifications",
-                    &surfaces::NotificationsPayload {
-                        items: self.notifications.queue().active(),
-                    },
+                surface.push_notifications(
+                    &self.latest_state,
+                    &self.notifications.queue().active(),
                 );
             }
             if let Some(handle) = &mut session.notifications {
@@ -1375,7 +1881,8 @@ impl OverlayRuntime {
                     );
                 }
                 if let Some(surface) = &mut session.notification_surface {
-                    match surface.surface.render() {
+                    let pixels = surface.pixels();
+                    match surface.surface_mut().render() {
                         Ok(Some(rgba)) => {
                             let _ = LiveOpenVrSession::upload_rgba(
                                 #[cfg(windows)]
@@ -1384,7 +1891,7 @@ impl OverlayRuntime {
                                 &mut session.uploader_1024,
                                 handle,
                                 rgba,
-                                surface.pixels,
+                                pixels,
                             );
                         }
                         Ok(None) => {}
@@ -1460,7 +1967,8 @@ impl OverlayRuntime {
             if self.splash.is_active()
                 && let Some(surface) = &mut session.splash_surface
             {
-                match surface.surface.render() {
+                let pixels = surface.pixels();
+                match surface.surface_mut().render() {
                     Ok(Some(rgba)) => {
                         let _ = LiveOpenVrSession::upload_rgba(
                             #[cfg(windows)]
@@ -1469,7 +1977,7 @@ impl OverlayRuntime {
                             &mut session.uploader_1024,
                             handle,
                             rgba,
-                            surface.pixels,
+                            pixels,
                         );
                     }
                     Ok(None) => {}

@@ -24,10 +24,13 @@ pub use notifications::{
     DEFAULT_NOTIFICATION_DURATION, NotificationFrameUpdate, NotificationItem,
     NotificationOverlayController, NotificationQueue, generate_uuid_v4,
 };
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+pub use runtime::JsOverlayPanel;
 pub use runtime::{
-    ControllerRole, DashboardOverlayState, DashboardPhase, OverlayCommand, OverlayRuntime,
-    OverlayRuntimeConfig, OverlayRuntimeHandle, OverlayRuntimeSnapshot, SplashFrameUpdate,
-    SplashOverlayState, TooltipFrameUpdate, TooltipOverlayState, command_channel,
+    ControllerRole, DashboardOverlayState, DashboardPhase, OverlayCommand,
+    OverlayHostNotification, OverlayHostPayload, OverlayRuntime, OverlayRuntimeConfig,
+    OverlayRuntimeHandle, OverlayRuntimeSnapshot, SplashFrameUpdate, SplashOverlayState,
+    TooltipFrameUpdate, TooltipOverlayState, command_channel,
 };
 
 /// Snapshot pushed in-process from desktop/core state to all VR overlays via `watch`.
