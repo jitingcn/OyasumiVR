@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 #[cfg(windows)]
 use events::SteamworksReadyEvent;
 #[cfg(windows)]
-use log::error;
+use log::{error, warn};
 #[cfg(windows)]
 use steamworks::{AppId, CallbackHandle, Client, UserStatsReceived};
 #[cfg(windows)]
@@ -29,6 +29,11 @@ pub async fn init() {
     {
         return;
     }
+    crate::win_dlls::ensure_bundled_dlls_loaded();
+    if !crate::win_dlls::is_steam_dll_available() {
+        warn!("[Core] steam_api64.dll is unavailable; Steamworks integration disabled.");
+        return;
+    }
     let client = match Client::init_app(STEAM_APP_ID) {
         Ok(client) => client,
         Err(e) => {
@@ -39,6 +44,7 @@ pub async fn init() {
         }
     };
     *STEAMWORKS_CLIENT.lock().await = Some(client);
+    crate::cn_compliance::set_steamworks_active(true);
     SteamworksReadyEvent(true).emit();
     tokio::spawn(async {
         let _cb: CallbackHandle = {

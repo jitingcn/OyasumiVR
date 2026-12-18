@@ -1,0 +1,7 @@
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+  "-C", "link-arg=/DELAYLOAD:steam_api64.dll",
+  "-C", "link-arg=/DELAYLOAD:openvr_api.dll",
+  "-C", "link-arg=delayimp.lib",
+  "-C", "link-arg=/IGNORE:4199",
+]

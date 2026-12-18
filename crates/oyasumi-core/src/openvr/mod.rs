@@ -89,6 +89,7 @@ pub async fn init() {
 pub async fn task() {
     let mut ovr_active = false;
     let mut ovr_next_init = DateTime::from_timestamp_millis(0).unwrap();
+    let mut logged_missing_dll = false;
 
     'ovr_loop: loop {
         tokio::time::sleep(Duration::from_millis(32)).await;
@@ -99,6 +100,15 @@ pub async fn task() {
                     continue;
                 }
                 ovr_next_init = Utc::now() + chrono::Duration::seconds(3);
+                crate::win_dlls::ensure_bundled_dlls_loaded();
+                if !crate::win_dlls::is_openvr_dll_available() {
+                    if !logged_missing_dll {
+                        warn!("[Core] openvr_api.dll is unavailable; OpenVR integration disabled.");
+                        logged_missing_dll = true;
+                    }
+                    update_status(OpenVRStatus::Inactive).await;
+                    continue;
+                }
                 if !super::os::process::is_process_active("vrmonitor.exe", false).await {
                     update_status(OpenVRStatus::Inactive).await;
                     continue;
@@ -135,14 +145,15 @@ pub async fn task() {
                     let ctx = OVR_CONTEXT.lock().await;
                     let applications = ctx.as_ref().unwrap().applications();
 
-                    let manifest_path_buf =
-                        match std::fs::canonicalize("resources/manifest.vrmanifest") {
-                            Ok(path) => path,
-                            Err(e) => {
-                                error!("[Core] Could not find the VR manifest: {e}");
-                                break 'manifest;
-                            }
-                        };
+                    let manifest_path_buf = match std::fs::canonicalize(
+                        crate::resolve_resource_path("manifest.vrmanifest"),
+                    ) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            error!("[Core] Could not find the VR manifest: {e}");
+                            break 'manifest;
+                        }
+                    };
                     let manifest_path: &std::path::Path = manifest_path_buf.as_ref();
 
                     let is_installed = match applications.is_application_installed(STEAM_APP_KEY) {
@@ -212,14 +223,15 @@ pub async fn task() {
                     let ctx = OVR_CONTEXT.lock().await;
                     let input = ctx.as_ref().unwrap().input();
                     info!("[Core] Registering Action Manifest");
-                    let manifest_path_buf =
-                        match std::fs::canonicalize("resources/input/action_manifest.json") {
-                            Ok(path) => path,
-                            Err(e) => {
-                                error!("[Core] Could not find the action manifest: {e}");
-                                break 'input;
-                            }
-                        };
+                    let manifest_path_buf = match std::fs::canonicalize(
+                        crate::resolve_resource_path("input/action_manifest.json"),
+                    ) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            error!("[Core] Could not find the action manifest: {e}");
+                            break 'input;
+                        }
+                    };
                     let manifest_path: &std::path::Path = manifest_path_buf.as_ref();
                     if let Err(e) = input.set_action_manifest(manifest_path) {
                         error!(

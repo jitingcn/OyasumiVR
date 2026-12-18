@@ -223,8 +223,9 @@ pub async fn openvr_reregister_manifest() -> Result<(), String> {
     let ctx = OVR_CONTEXT.lock().await;
     let ctx = ctx.as_ref().ok_or("OPENVR_NOT_INITIALIZED")?;
     let applications = ctx.applications();
-    let manifest_path_buf = std::fs::canonicalize("resources/manifest.vrmanifest")
-        .map_err(|e| format!("MANIFEST_NOT_FOUND: {e}"))?;
+    let manifest_path_buf =
+        std::fs::canonicalize(crate::resolve_resource_path("manifest.vrmanifest"))
+            .map_err(|e| format!("MANIFEST_NOT_FOUND: {e}"))?;
     let manifest_path: &std::path::Path = manifest_path_buf.as_ref();
     match applications.is_application_installed(STEAM_APP_KEY) {
         Ok(value) => {

@@ -22,7 +22,8 @@ pub async fn is_cn_release() -> bool {
     }
     #[cfg(windows)]
     {
-        if !STEAMWORKS_ACTIVE.load(Ordering::Acquire) {
+        if !STEAMWORKS_ACTIVE.load(Ordering::Acquire) || !crate::win_dlls::is_steam_dll_available()
+        {
             return false;
         }
         // SAFETY: `STEAMWORKS_ACTIVE` is only set while the Steamworks client is initialized,

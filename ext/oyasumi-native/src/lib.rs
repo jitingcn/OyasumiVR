@@ -197,6 +197,7 @@ impl OyasumiNative {
 /// Registers the `oyasumi-native` exports imported by TSX screens.
 #[native_module("oyasumi-native")]
 fn native(registry: &mut nsh_core::element::Registry) {
+    oyasumi_core::win_dlls::ensure_bundled_dlls_loaded();
     oyasumi_core::install_tls_provider();
     registry.module::<OyasumiNative>();
 }

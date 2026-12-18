@@ -6,6 +6,7 @@
 pub mod events;
 pub mod services_mod;
 pub mod vr_devices_mod;
+pub mod win_dlls;
 
 pub use events::{CoreEvent, emit_event, subscribe_events};
 pub use services_mod::{
@@ -15,6 +16,7 @@ pub use services_mod::{
 };
 pub use vr_devices_mod::{hardware, lighthouse, openvr, os, osc, steam, steam_frame};
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -38,10 +40,26 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// Resolves a bundled file under `resources/`, preferring the directory beside
+/// the current executable before falling back to the current working directory.
+pub fn resolve_resource_path(rel: impl AsRef<Path>) -> PathBuf {
+    let rel = rel.as_ref();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside_exe = dir.join("resources").join(rel);
+        if beside_exe.exists() {
+            return beside_exe;
+        }
+    }
+    PathBuf::from("resources").join(rel)
+}
+
 static RUNTIME_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Starts background core services once per process (idempotent).
 pub async fn init_core_runtime() {
+    win_dlls::ensure_bundled_dlls_loaded();
     if RUNTIME_INITIALIZED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -97,5 +115,14 @@ mod tests {
         let ev = matched.expect("event received");
         assert_eq!(ev.name, "test:ping");
         assert_eq!(ev.payload["ok"], true);
+    }
+
+    #[test]
+    fn resolve_resource_path_falls_back_to_relative_resources_dir() {
+        let missing = resolve_resource_path("nonexistent_test_asset_9d2f.bin");
+        assert_eq!(
+            missing,
+            PathBuf::from("resources").join("nonexistent_test_asset_9d2f.bin")
+        );
     }
 }

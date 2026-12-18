@@ -76,9 +76,10 @@ async fn create_overlay(context: &ovr::Context) -> Result<ovr::overlay::OverlayH
         )
         .map_err(|_| ())?;
     // SteamVR cannot load a file through a verbatim \\?\ path, which canonicalize returns
-    let image_path = std::path::absolute("resources/brightness_overlay.png").map_err(|e| {
-        error!("[Core] Could not resolve the brightness overlay image: {e}");
-    })?;
+    let image_path = std::path::absolute(crate::resolve_resource_path("brightness_overlay.png"))
+        .map_err(|e| {
+            error!("[Core] Could not resolve the brightness overlay image: {e}");
+        })?;
     if let Err(e) = manager.set_from_file(overlay, &image_path) {
         error!("[Core] Failed to set overlay image: {e}");
         return Err(());

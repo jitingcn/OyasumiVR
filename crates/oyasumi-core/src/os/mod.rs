@@ -105,7 +105,7 @@ async fn watch_processes() {
 }
 
 #[cfg(windows)]
-fn decode_sound_file(path: &str) -> Result<SamplesBuffer, String> {
+fn decode_sound_file(path: &std::path::Path) -> Result<SamplesBuffer, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let decoder = Decoder::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     let channels = decoder.channels();
@@ -133,12 +133,12 @@ pub async fn init_sound_playback() {}
 fn load_bundled_sounds() -> HashMap<String, SamplesBuffer> {
     let mut sounds = HashMap::new();
     for sound in sounds_gen::SOUND_FILES {
-        let path = format!("resources/sounds/{sound}.ogg");
+        let path = crate::resolve_resource_path(format!("sounds/{sound}.ogg"));
         match decode_sound_file(&path) {
             Ok(buffer) => {
                 sounds.insert(String::from(*sound), buffer);
             }
-            Err(e) => error!("[Core] Failed to load sound file ({path}): {e}"),
+            Err(e) => error!("[Core] Failed to load sound file ({}): {e}", path.display()),
         }
     }
     sounds

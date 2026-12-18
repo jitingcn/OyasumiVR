@@ -120,15 +120,15 @@ async fn handle_font_request(path: &str) -> Result<Response<ResBody>, Infallible
             .body("Requested invalid font".into())
             .expect("valid static response"));
     }
-    let font_path = format!("resources/fonts/{font_name}");
-    if !std::path::Path::new(&font_path).exists() {
+    let font_path = crate::resolve_resource_path(format!("fonts/{font_name}"));
+    if !font_path.exists() {
         return Ok(Response::builder()
             .status(404)
             .header("Access-Control-Allow-Origin", "*")
             .body("Requested font does not exist".into())
             .expect("valid static response"));
     }
-    let font_data = match std::fs::read(font_path) {
+    let font_data = match std::fs::read(&font_path) {
         Ok(data) => data,
         Err(_) => {
             return Ok(Response::builder()
