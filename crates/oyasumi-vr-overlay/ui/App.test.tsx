@@ -2,80 +2,185 @@ import { expect, open, test } from "nsh/test";
 import { DEFAULT_OVERLAY_STATE, type OverlayHostPayload } from "./types";
 
 const BASE_OPTIONS = {
-  width: 512,
-  height: 512,
+  width: 1024,
+  height: 1024,
   platform: "linux" as const,
   host: { handlers: { action: null } },
 };
 
-test("dashboard switches tabs across Overview, Automations, and Devices", async () => {
+test("3x2 overview layout is transparent, centered at 500px, and navigates across subviews", async () => {
   const app = await open("./App.tsx", BASE_OPTIONS);
   await app.waitFor("id:overlay-overview-panel");
-  expect(app.shows("id:overlay-sleep-mode-toggle")).toBe(true);
+
+  expect(app.viewStyle("id:overlay-root")?.backgroundColor ?? null).toBeNull();
+  expect(app.viewStyle("id:overlay-dashboard")?.backgroundColor ?? null).toBeNull();
+
+  const overviewLayout = app.layout("id:overlay-overview-panel");
+  expect(overviewLayout).not.toBeNull();
+  expect(overviewLayout!.width).toBe(500);
+  expect(overviewLayout!.clipped).toBe(false);
+
+  const sleepTile = app.layout("id:overlay-sleep-mode-toggle");
+  const prepTile = app.layout("id:overlay-sleep-prep-button");
+  const autoTile = app.layout("id:overlay-tab-automations");
+  const devicesTile = app.layout("id:overlay-tab-devices");
+  const shutdownTile = app.layout("id:overlay-open-shutdown-dialog");
+  expect(sleepTile?.width).toBe(326);
+  expect(sleepTile?.height).toBe(150);
+  expect(prepTile?.width).toBe(150);
+  expect(prepTile?.height).toBe(150);
+  expect(autoTile?.width).toBe(150);
+  expect(devicesTile?.width).toBe(150);
+  expect(shutdownTile?.width).toBe(150);
+
+  await app.hover("id:overlay-tab-automations");
+  await app.hover("id:overlay-sleep-mode-toggle");
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "showTooltip", text: "Automations" } },
+    { name: "action", data: { type: "showTooltip", text: null } },
+  ]);
 
   await app.press("id:overlay-tab-automations");
   await app.waitFor("id:overlay-automations-panel");
+  expect(app.shows("text:Automation Settings")).toBe(true);
   expect(app.shows("text:Auto Accept Invite Requests")).toBe(true);
+  expect(app.shows("text:Automatic Shutdown")).toBe(true);
   expect(app.shows("text:Sleep Detection")).toBe(true);
-
-  await app.press("id:overlay-tab-devices");
-  await app.waitFor("id:overlay-devices-panel");
-  expect(app.shows("text:Controllers")).toBe(true);
-  expect(app.shows("text:Trackers")).toBe(true);
-  expect(app.shows("text:Index Controller Left")).toBe(true);
-  expect(app.shows("text:VIVE Tracker 3.0")).toBe(true);
 
   await app.press("id:overlay-tab-overview");
   await app.waitFor("id:overlay-overview-panel");
 
+  await app.press("id:overlay-tab-devices");
+  await app.waitFor("id:overlay-devices-panel");
+  expect(app.shows("text:Device Control")).toBe(true);
+  expect(app.shows("id:overlay-power-off-all-controllers")).toBe(true);
+  expect(app.shows("id:overlay-power-off-all-trackers")).toBe(true);
+  expect(app.shows("id:overlay-power-off-all-both")).toBe(true);
+
+  await app.press("id:overlay-devices-back");
+  await app.waitFor("id:overlay-overview-panel");
+
   expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "showTooltip", text: "Automations" } },
+    { name: "action", data: { type: "showTooltip", text: null } },
     { name: "action", data: { type: "setTab", tab: "automations" } },
+    { name: "action", data: { type: "setTab", tab: "overview" } },
     { name: "action", data: { type: "setTab", tab: "devices" } },
     { name: "action", data: { type: "setTab", tab: "overview" } },
   ]);
 });
 
-test("sleep mode toggle, sleep preparation, and mic mute emit host actions", async () => {
-  const app = await open("./App.tsx", BASE_OPTIONS);
+test("shutdown dialog enforces 2s safety lock, confirms and closes dashboard, and running view cancels", async () => {
+  const app = await open("./App.tsx", { ...BASE_OPTIONS, clock: {} });
+  await app.waitFor("id:overlay-open-shutdown-dialog");
+
+  await app.press("id:overlay-open-shutdown-dialog");
+  await app.waitFor("id:overlay-shutdown-dialog");
+  expect(app.shows("text:Shutdown Sequence")).toBe(true);
+  expect(app.enabled("id:overlay-shutdown-confirm")).toBe(false);
+
+  await app.clock!.runFor(1500);
+  expect(app.enabled("id:overlay-shutdown-confirm")).toBe(false);
+
+  await app.clock!.runFor(600);
+  expect(app.enabled("id:overlay-shutdown-confirm")).toBe(true);
+
+  await app.press("id:overlay-shutdown-dialog-cancel");
+  await app.waitFor("id:overlay-overview-panel");
+  expect(app.host.posts()).toEqual([]);
+
+  await app.press("id:overlay-open-shutdown-dialog");
+  await app.waitFor("id:overlay-shutdown-dialog");
+  expect(app.enabled("id:overlay-shutdown-confirm")).toBe(false);
+  await app.clock!.runFor(2100);
+  expect(app.enabled("id:overlay-shutdown-confirm")).toBe(true);
+
+  await app.press("id:overlay-shutdown-confirm");
+  await app.waitFor("id:overlay-overview-panel");
+
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "triggerShutdownSequence" } },
+    { name: "action", data: { type: "closeDashboard" } },
+  ]);
+
+  await app.host.send("overlay", {
+    role: "dashboard",
+    state: {
+      ...DEFAULT_OVERLAY_STATE,
+      automations: {
+        ...DEFAULT_OVERLAY_STATE.automations,
+        shutdownAutomations: {
+          ...DEFAULT_OVERLAY_STATE.automations.shutdownAutomations,
+          running: true,
+        },
+      },
+    },
+  } satisfies OverlayHostPayload);
+  await app.waitFor("id:overlay-shutdown-running");
+  expect(app.shows("text:Shutting Down")).toBe(true);
+
+  await app.press("id:overlay-shutdown-cancel");
+  expect(app.host.posts().at(-1)).toEqual({
+    name: "action",
+    data: { type: "cancelShutdownSequence" },
+  });
+});
+
+test("sleep mode enables with 500ms auto-close, prepare for sleep works, and status bar hides offline VRC user", async () => {
+  const app = await open("./App.tsx", { ...BASE_OPTIONS, clock: {} });
   await app.waitFor("id:overlay-sleep-mode-toggle");
   expect(app.shows("text:Inactive")).toBe(true);
+  expect(app.shows("id:overlay-vrc-status")).toBe(true);
   expect(app.shows("text:OyasumiUser")).toBe(true);
 
   await app.press("id:overlay-sleep-prep-button");
-  await app.press("id:overlay-mic-mute-toggle");
-  await app.waitFor("text:Muted");
-
   await app.press("id:overlay-sleep-mode-toggle");
   await app.waitFor("text:Active");
 
-  await app.press("id:overlay-sleep-mode-toggle");
-  await app.waitFor("text:Inactive");
-
+  await app.clock!.runFor(400);
   expect(app.host.posts()).toEqual([
     { name: "action", data: { type: "prepareForSleep" } },
-    { name: "action", data: { type: "toggleSystemMicMute" } },
     { name: "action", data: { type: "toggleSleepMode", enabled: true } },
-    { name: "action", data: { type: "toggleSleepMode", enabled: false } },
   ]);
+
+  await app.clock!.runFor(200);
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "prepareForSleep" } },
+    { name: "action", data: { type: "toggleSleepMode", enabled: true } },
+    { name: "action", data: { type: "closeDashboard" } },
+  ]);
+
+  await app.press("id:overlay-sleep-mode-toggle");
+  await app.waitFor("text:Inactive");
+  await app.clock!.runFor(600);
+  expect(app.host.posts().at(-1)).toEqual({
+    name: "action",
+    data: { type: "toggleSleepMode", enabled: false },
+  });
+
+  await app.host.send("overlay", {
+    role: "dashboard",
+    state: { ...DEFAULT_OVERLAY_STATE, vrcStatus: "Offline" },
+  } satisfies OverlayHostPayload);
+  await app.waitFor("id:overlay-clock");
+  expect(app.shows("id:overlay-vrc-status")).toBe(false);
 });
 
-test("brightness and colour temperature sliders render and respond to interaction", async () => {
+test("slider mode switches between Brightness (simple & advanced Software-on-top) and CCT with 6600K snap", async () => {
   const app = await open("./App.tsx", BASE_OPTIONS);
   await app.waitFor("id:overlay-brightness-simple");
   expect(app.shows("text:Brightness")).toBe(true);
   expect(app.shows("text:80%")).toBe(true);
-  expect(app.shows("id:overlay-cct-slider")).toBe(true);
-  expect(app.shows("text:6600K")).toBe(true);
+  expect(app.shows("id:overlay-cct-slider")).toBe(false);
 
   const sliderLayout = app.layout("label:Brightness");
   expect(sliderLayout).not.toBeNull();
   expect(sliderLayout!.clipped).toBe(false);
-  expect(sliderLayout!.y + sliderLayout!.height).toBeLessThanOrEqual(512);
+  expect(sliderLayout!.y + sliderLayout!.height).toBeLessThanOrEqual(1024);
 
-  await app.drag("label:Brightness", { x: -60, y: 0 });
-  const postsAfterDrag = app.host.posts();
+  await app.drag("label:Brightness", { x: -80, y: 0 });
   expect(
-    postsAfterDrag.some(
+    app.host.posts().some(
       (p) =>
         p.name === "action" &&
         typeof p.data === "object" &&
@@ -84,91 +189,94 @@ test("brightness and colour temperature sliders render and respond to interactio
     ),
   ).toBe(true);
 
-  await app.drag("label:Colour Temperature", { x: -60, y: 0 });
-  expect(
-    app.host.posts().some(
+  await app.press("id:overlay-slider-mode-toggle");
+  await app.waitFor("id:overlay-cct-slider");
+  expect(app.shows("text:Colour Temperature")).toBe(true);
+  expect(app.shows("text:6600K")).toBe(true);
+
+  // Small drag within ±400K around 6600K snaps back to 6600K
+  await app.drag("label:Colour Temperature", { x: 8, y: 0 });
+  const cctValuesAfterSmallDrag = app.host
+    .posts()
+    .filter(
       (p) =>
         p.name === "action" &&
         typeof p.data === "object" &&
         p.data !== null &&
         (p.data as { type?: string }).type === "setCct",
-    ),
-  ).toBe(true);
+    )
+    .map((p) => (p.data as { value: number }).value);
+  expect(cctValuesAfterSmallDrag.length).toBeGreaterThan(0);
+  expect(cctValuesAfterSmallDrag.at(-1)).toBe(6600);
 
-  const advancedPayload: OverlayHostPayload = {
+  // Larger drag away from 6600K moves past the ±400K snap zone
+  await app.drag("label:Colour Temperature", { x: -120, y: 0 });
+  const cctValuesAfterBigDrag = app.host
+    .posts()
+    .filter(
+      (p) =>
+        p.name === "action" &&
+        typeof p.data === "object" &&
+        p.data !== null &&
+        (p.data as { type?: string }).type === "setCct",
+    )
+    .map((p) => (p.data as { value: number }).value);
+  expect(cctValuesAfterBigDrag.at(-1)).toBeLessThan(6200);
+
+  // Toggle back to Brightness and verify advanced mode renders Software on top of Hardware
+  await app.press("id:overlay-slider-mode-toggle");
+  await app.waitFor("id:overlay-brightness-simple");
+
+  await app.host.send("overlay", {
     role: "dashboard",
     state: {
       ...DEFAULT_OVERLAY_STATE,
       brightnessState: {
         ...DEFAULT_OVERLAY_STATE.brightnessState,
         advancedMode: true,
-        hardwareBrightness: 110,
-        hardwareBrightnessTransitioning: true,
-        hardwareBrightnessTransitionTarget: 60,
+        hardwareBrightnessAvailable: true,
         softwareBrightness: 70,
-      },
-      cctState: {
-        ...DEFAULT_OVERLAY_STATE.cctState,
-        enabled: true,
-        value: 3200,
+        hardwareBrightness: 110,
       },
     },
-  };
-  await app.host.send("overlay", advancedPayload);
-  await app.waitFor("id:overlay-brightness-hardware");
-  expect(app.shows("id:overlay-brightness-software")).toBe(true);
-  expect(app.shows("id:overlay-hardware-brightness-transition-badge")).toBe(true);
+  } satisfies OverlayHostPayload);
+  await app.waitFor("id:overlay-brightness-software");
+  expect(app.shows("id:overlay-brightness-hardware")).toBe(true);
+  expect(app.shows("text:70%")).toBe(true);
   expect(app.shows("text:110%")).toBe(true);
-  expect(app.shows("text:60%")).toBe(true);
-  expect(app.shows("text:3200K")).toBe(true);
+
+  const softwareLayout = app.layout("id:overlay-brightness-software");
+  const hardwareLayout = app.layout("id:overlay-brightness-hardware");
+  expect(softwareLayout).not.toBeNull();
+  expect(hardwareLayout).not.toBeNull();
+  expect(softwareLayout!.y).toBeLessThan(hardwareLayout!.y);
 });
 
-test("automations switches, shutdown action, and device power-off buttons emit actions", async () => {
+test("automations 5 switches (including toggleShutdownTriggers) and sleep detector sensitivity & calibration work", async () => {
   const app = await open("./App.tsx", BASE_OPTIONS);
   await app.press("id:overlay-tab-automations");
   await app.waitFor("id:overlay-automations-panel");
 
-  await app.press("id:overlay-switch-auto-invite");
-  await app.press("id:overlay-switch-auto-status");
-  await app.press("id:overlay-switch-auto-animations");
-  await app.press("id:overlay-switch-auto-sleep-detector");
-  await app.press("id:overlay-trigger-shutdown");
-
-  await app.press("id:overlay-tab-devices");
-  await app.waitFor("id:overlay-devices-panel");
-  expect(app.shows("id:overlay-device-charging-2")).toBe(true);
-  await app.press("id:overlay-device-power-off-1");
-  await app.press("id:overlay-power-off-all-controllers");
-  await app.press("id:overlay-power-off-all-trackers");
-
-  expect(app.host.posts()).toEqual([
-    { name: "action", data: { type: "setTab", tab: "automations" } },
-    { name: "action", data: { type: "toggleAutoAcceptInviteRequests" } },
-    { name: "action", data: { type: "toggleStatusBasedOnPlayerCount" } },
-    { name: "action", data: { type: "toggleSleepingAnimations" } },
-    { name: "action", data: { type: "toggleSleepDetector" } },
-    { name: "action", data: { type: "triggerShutdownSequence" } },
-    { name: "action", data: { type: "setTab", tab: "devices" } },
-    { name: "action", data: { type: "powerOffDevice", index: 1, deviceClass: "controller" } },
-    { name: "action", data: { type: "powerOffAllDevices", target: "controllers" } },
-    { name: "action", data: { type: "powerOffAllDevices", target: "trackers" } },
-  ]);
-});
-
-test("automations sleep detector sensitivity and calibration controls emit actions and update state", async () => {
-  const app = await open("./App.tsx", BASE_OPTIONS);
-  await app.press("id:overlay-tab-automations");
-  await app.waitFor("id:overlay-automations-panel");
-
-  expect(app.shows("id:overlay-sleep-detector-sensitivity")).toBe(true);
-  expect(app.shows("id:overlay-sleep-detector-calibration-value")).toBe(true);
-  expect(app.shows("text:0.0100")).toBe(true);
-  expect(app.shows("id:overlay-calibrate-sleep-detector")).toBe(true);
+  const panelLayout = app.layout("id:overlay-automations-panel");
+  expect(panelLayout).not.toBeNull();
+  expect(panelLayout!.height).toBeLessThan(960);
 
   const calibrateLayout = app.layout("id:overlay-calibrate-sleep-detector");
   expect(calibrateLayout).not.toBeNull();
   expect(calibrateLayout!.clipped).toBe(false);
-  expect(calibrateLayout!.y + calibrateLayout!.height).toBeLessThanOrEqual(512);
+  expect(calibrateLayout!.y + calibrateLayout!.height).toBeLessThanOrEqual(1024);
+
+  await app.press("id:overlay-switch-auto-invite");
+  await app.press("id:overlay-switch-auto-status");
+  await app.press("id:overlay-switch-auto-animations");
+  expect(app.accessibility("id:overlay-switch-auto-shutdown")?.checked).toBe("false");
+  await app.press("id:overlay-switch-auto-shutdown");
+  expect(app.accessibility("id:overlay-switch-auto-shutdown")?.checked).toBe("true");
+  await app.press("id:overlay-switch-auto-sleep-detector");
+
+  expect(app.shows("id:overlay-sleep-detector-sensitivity")).toBe(true);
+  expect(app.shows("id:overlay-sleep-detector-calibration-value")).toBe(true);
+  expect(app.shows("text:0.0100")).toBe(true);
 
   await app.press("id:overlay-sleep-sensitivity-high");
   await app.waitFor("text:High sensitivity, 23:00 - 07:00");
@@ -178,6 +286,11 @@ test("automations sleep detector sensitivity and calibration controls emit actio
 
   expect(app.host.posts()).toEqual([
     { name: "action", data: { type: "setTab", tab: "automations" } },
+    { name: "action", data: { type: "toggleAutoAcceptInviteRequests" } },
+    { name: "action", data: { type: "toggleStatusBasedOnPlayerCount" } },
+    { name: "action", data: { type: "toggleSleepingAnimations" } },
+    { name: "action", data: { type: "toggleShutdownTriggers" } },
+    { name: "action", data: { type: "toggleSleepDetector" } },
     { name: "action", data: { type: "setSleepDetectorSensitivity", sensitivity: "HIGH" } },
     { name: "action", data: { type: "calibrateSleepDetector" } },
   ]);
@@ -201,7 +314,59 @@ test("automations sleep detector sensitivity and calibration controls emit actio
   expect(app.shows("text:Calibrate")).toBe(true);
 });
 
-test("notifications, tooltip, splash, dashboardNotice, and locale switching render cleanly", async () => {
+test("device control 3 bulk tiles emit addNotification, powerOffAllDevices, cooldown, and auto-close", async () => {
+  const app = await open("./App.tsx", { ...BASE_OPTIONS, clock: {} });
+  await app.press("id:overlay-tab-devices");
+  await app.waitFor("id:overlay-devices-panel");
+
+  await app.press("id:overlay-power-off-all-trackers");
+  expect(app.enabled("id:overlay-power-off-all-trackers")).toBe(false);
+  await app.clock!.runFor(600);
+  expect(app.enabled("id:overlay-power-off-all-trackers")).toBe(true);
+
+  await app.press("id:overlay-power-off-all-controllers");
+  expect(app.enabled("id:overlay-power-off-all-controllers")).toBe(false);
+  await app.clock!.runFor(600);
+  expect(app.enabled("id:overlay-power-off-all-controllers")).toBe(true);
+
+  await app.press("id:overlay-power-off-all-both");
+  await app.clock!.runFor(600);
+
+  expect(app.host.posts()).toEqual([
+    { name: "action", data: { type: "setTab", tab: "devices" } },
+    {
+      name: "action",
+      data: {
+        type: "addNotification",
+        message: "Turning off your trackers",
+        duration: 3000,
+      },
+    },
+    { name: "action", data: { type: "powerOffAllDevices", target: "trackers" } },
+    {
+      name: "action",
+      data: {
+        type: "addNotification",
+        message: "Turning off your controllers",
+        duration: 3000,
+      },
+    },
+    { name: "action", data: { type: "powerOffAllDevices", target: "controllers" } },
+    { name: "action", data: { type: "closeDashboard" } },
+    {
+      name: "action",
+      data: {
+        type: "addNotification",
+        message: "Turning off both your controllers and your trackers",
+        duration: 3000,
+      },
+    },
+    { name: "action", data: { type: "powerOffAllDevices", target: "all" } },
+    { name: "action", data: { type: "closeDashboard" } },
+  ]);
+});
+
+test("notifications 800px toast, top-half tooltip, frameless splash, dashboardNotice, and CJK locale render cleanly", async () => {
   const app = await open("./App.tsx", BASE_OPTIONS);
 
   await app.host.send("overlay", {
@@ -212,26 +377,38 @@ test("notifications, tooltip, splash, dashboardNotice, and locale switching rend
       { id: "n-2", message: "Brightness 40%", duration: 3000 },
     ],
   } satisfies OverlayHostPayload);
-  await app.waitFor("id:overlay-notifications");
+  await app.waitFor("id:overlay-notification-n-1");
+  expect(app.viewStyle("id:overlay-notifications")?.backgroundColor ?? null).toBeNull();
+  const notifLayout = app.layout("id:overlay-notification-n-1");
+  expect(notifLayout).not.toBeNull();
+  expect(notifLayout!.width).toBe(800);
   expect(app.shows("text:Sleep Mode Enabled")).toBe(true);
-  expect(app.shows("text:Brightness 40%")).toBe(true);
 
+  await app.setViewport(512, 512);
   await app.host.send("overlay", {
     role: "tooltip",
     state: DEFAULT_OVERLAY_STATE,
     tooltipText: "Prepare for sleep",
   } satisfies OverlayHostPayload);
   await app.waitFor("id:overlay-tooltip-card");
+  expect(app.viewStyle("id:overlay-tooltip")?.backgroundColor ?? null).toBeNull();
+  const tooltipLayout = app.layout("id:overlay-tooltip-card");
+  expect(tooltipLayout).not.toBeNull();
+  expect(tooltipLayout!.y + tooltipLayout!.height).toBeLessThanOrEqual(256);
   expect(app.shows("text:Prepare for sleep")).toBe(true);
 
+  await app.setViewport(1024, 1024);
   await app.host.send("overlay", {
     role: "splash",
     state: DEFAULT_OVERLAY_STATE,
   } satisfies OverlayHostPayload);
   await app.waitFor("id:overlay-splash");
-  expect(app.shows("text:OyasumiVR")).toBe(true);
+  expect(app.viewStyle("id:overlay-splash")?.backgroundColor ?? null).toBeNull();
+  expect(app.shows("text:Oyasumi")).toBe(true);
+  expect(app.shows("text:VR")).toBe(true);
   expect(app.shows("text:VR Sleeping Utilities")).toBe(true);
 
+  await app.setViewport(1280, 720);
   await app.host.send("overlay", {
     role: "dashboardNotice",
     state: DEFAULT_OVERLAY_STATE,
@@ -244,6 +421,7 @@ test("notifications, tooltip, splash, dashboardNotice, and locale switching rend
     { name: "action", data: { type: "showMainWindow" } },
   ]);
 
+  await app.setViewport(1024, 1024);
   await app.host.send("overlay", {
     role: "dashboard",
     state: { ...DEFAULT_OVERLAY_STATE, locale: "ja" },

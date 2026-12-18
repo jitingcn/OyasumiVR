@@ -46,7 +46,10 @@ export type OverlayUiAction =
   | { type: "toggleSleepDetector" }
   | { type: "setSleepDetectorSensitivity"; sensitivity: SleepDetectorSensitivity }
   | { type: "calibrateSleepDetector" }
+  | { type: "toggleShutdownTriggers" }
   | { type: "triggerShutdownSequence" }
+  | { type: "cancelShutdownSequence" }
+  | { type: "addNotification"; message: string; duration?: number }
   | { type: "powerOffDevice"; index: number; deviceClass?: "controller" | "tracker" }
   | { type: "powerOffAllDevices"; target: "controllers" | "trackers" | "all" }
   | { type: "closeDashboard" }

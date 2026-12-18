@@ -131,6 +131,20 @@ function applyOptimisticAction(
           },
         },
       };
+    case "toggleShutdownTriggers":
+      return {
+        ...prev,
+        state: {
+          ...s,
+          automations: {
+            ...s.automations,
+            shutdownAutomations: {
+              ...s.automations.shutdownAutomations,
+              triggersEnabled: !s.automations.shutdownAutomations.triggersEnabled,
+            },
+          },
+        },
+      };
     case "calibrateSleepDetector":
       return {
         ...prev,

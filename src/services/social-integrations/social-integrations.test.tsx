@@ -1,7 +1,10 @@
+import { signal } from "nsh";
 import { expect, test } from "nsh/test";
+import { hasTranslation, setAppLocale } from "../../i18n";
 import { UserStatus, type VRChatNotification } from "../../models/vrchat";
 import {
   automationConfigs,
+  disableSleepMode,
   emitTestCoreEvent,
   enableSleepMode,
   eventLog,
@@ -18,19 +21,24 @@ import {
   seedStoreForTest,
   setTestCommandHandler,
   sleepMode,
+  storeRecoveryFallbacks,
   updateAppSettings,
   updateAutomationConfig,
 } from "../foundation";
 import { applyOpenvrStatusUpdate } from "../hardware-system/openvr";
 import { hideMainWindow, mainWindowOpen, resetSystemTrayForTest } from "../hardware-system/system-tray";
 import {
+  dismissSleepCheck,
+  handleSleepDetectorStateReport,
   resetSleepModeForSleepDetectorAutomationForTest,
+  setSleepDetectorTimingsForTest,
   sleepDetectorState,
 } from "../sleep-display";
 import {
   addMessage,
   buildHomeAssistantDiscovery,
   buildMqttPropertyList,
+  clearOverlayNotification,
   decodeMqttPackets,
   dispatchOverlayAction,
   encodeConnectPacket,
@@ -40,6 +48,7 @@ import {
   hideMessage,
   initMessageCenterMonitors,
   initNightmareDetectionAutomation,
+  initNotificationsService,
   initOscControlService,
   initOscService,
   initOverlaySyncService,
@@ -47,21 +56,30 @@ import {
   initStatusChangeForPlayerCountAutomation,
   initVrchatAuth,
   initVrchatLogService,
+  initVrchatService,
   injectHeartRateSampleForTest,
   login,
   messages,
   MqttClient,
+  oscVrchatOscQueryAddress,
   pulsoidHeartRate,
   pulsoidHeartRateHistory,
   registerOverlayActionHandlers,
   registerOverlayStateProviders,
+  removeMessage,
   resetSocialIntegrationsForTest,
+  resolveTranslatableString,
+  sendNotification,
   setOverlayCalibrationTimingsForTest,
+  setOvrToolkitWebSocketFactory,
+  SETTINGS_KEY_VRCHAT_API,
+  syncDiscordActivity,
   unhideAllMessages,
   unreadMessageCount,
   visibleMessages,
   vrCalibrating,
   vrchatProcessActive,
+  vrchatSocketStatus,
   vrchatStatus,
   vrchatUser,
   vrchatWorld,
@@ -69,6 +87,7 @@ import {
 } from "./index";
 
 function resetAll(): void {
+  setAppLocale("en");
   resetSocialIntegrationsForTest();
   resetSleepModeForSleepDetectorAutomationForTest();
   applyOpenvrStatusUpdate("INACTIVE");
@@ -376,27 +395,123 @@ test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices
   stop();
 });
 
-test("Message Center evaluates health monitors and supports hide/unhide", () => {
+test("Message Center evaluates authentic health monitors, enforces grace/stability timers, dismisses recovery notices, and resolves all keys in en and cn", async () => {
   resetAll();
+  const deferredRestart: { resolve: (() => void) | null } = { resolve: null };
+  setTestCommandHandler((cmd) => {
+    if (cmd === "lighthouse_restart_bluetooth_radio") {
+      return new Promise<void>((resolve) => {
+        deferredRestart.resolve = resolve;
+      });
+    }
+    return null;
+  });
+
+  await initOscService();
+  updateAutomationConfig("SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR", { enabled: true });
   updateAutomationConfig("GPU_POWER_LIMITS", {
+    enabled: true,
     onSleepEnable: { enabled: true, resetToDefault: false },
   });
-  updateAppSettings({ elevatedFeaturesEnabled: false });
+  updateAutomationConfig("MSI_AFTERBURNER", { enabled: true });
+  updateAutomationConfig("AUTO_ACCEPT_INVITE_REQUESTS", { enabled: true });
+  storeRecoveryFallbacks.set(["settings"]);
 
+  const sidecarOp = signal<"idle" | "enabling" | "disabling">("idle");
   const stop = initMessageCenterMonitors({
-    getOpenvrStatus: () => "INACTIVE",
+    isGpuAutomationsEnabled: () => true,
     isElevatedSidecarActive: () => false,
-    hasOscPortConflict: () => true,
+    getElevatedSidecarOperation: () => sidecarOp(),
+    getEnabledLighthouseCount: () => 5,
+    hasLighthouseConsoleError: () => true,
+    isPsvr2ToolkitMissing: () => true,
+    getPairableSteamFrameDeviceIds: () => ["frame-1"],
+    isVrchatProcessSustained: () => true,
+    gpuSidecarGraceDelayMs: 15,
+    sustainedWarningDelayMs: 25,
+    wsStableConnectionDurationMs: 20,
+    onEnableElevatedFeatures: () => {},
+    onDisableGpuAutomations: () => {},
+    onCalibrateSleepDetector: () => {},
+    onPairSteamFrame: () => {},
+    onOpenDebugReport: () => {},
+    onOpenSettingsRoute: () => {},
   });
 
-  const ids = messages().map((m) => m.id);
-  expect(ids).toContain("monitor:openvrInactive");
-  expect(ids).toContain("monitor:elevatedSidecarRequired");
-  expect(ids).toContain("monitor:oscPortConflict");
+  // GPU sidecar warning respects startup grace period before appearing.
+  expect(messages().some((m) => m.id === "gpuAutomationsSidecarNotRunning")).toBe(false);
+  await new Promise((r) => setTimeout(r, 30));
+  expect(messages().some((m) => m.id === "gpuAutomationsSidecarNotRunning")).toBe(true);
+
+  // Once shown, GPU sidecar warning stays visible while an enable operation is in flight.
+  sidecarOp.set("enabling");
+  expect(messages().some((m) => m.id === "gpuAutomationsSidecarNotRunning")).toBe(true);
+
+  emitTestCoreEvent("lighthouse-connects-failing-event", {});
+
+  const active = messages();
+  const ids = active.map((m) => m.id);
+  expect(ids).toContain("sleepCalibrationRequired");
+  expect(ids).toContain("gpuAutomationsSidecarNotRunning");
+  expect(ids).toContain("manyLighthousesDetected");
+  expect(ids).toContain("lighthouseConsoleError");
+  expect(ids).toContain("lighthouseConnectsFailing");
+  expect(ids).toContain("psvr2ToolkitMissing");
+  expect(ids).toContain("vrcLogMissing");
+  expect(ids).toContain("vrcOscMissing");
+  expect(ids).toContain("framePairable-frame-1");
+  expect(ids).toContain("migrationRecovery:settings");
+
+  // Core OSCQuery event name updates oscVrchatOscQueryAddress and clears vrcOscMissing.
+  emitTestCoreEvent("vrc-osc-address-changed-event", "127.0.0.1:9000");
+  emitTestCoreEvent("vrc-osc-query-address-changed-event", "127.0.0.1:9001");
+  expect(oscVrchatOscQueryAddress()).toBe("127.0.0.1:9001");
+  expect(messages().some((m) => m.id === "vrcOscMissing")).toBe(false);
+
+  // Logging out of VRChat must never emit any synthetic login-expired or websocket warning.
+  expect(vrchatStatus()).toBe("LOGGED_OUT");
+  expect(ids).not.toContain("vrcWebsocketDisconnected");
+  expect(ids.some((id) => id.includes("vrcLoginExpired"))).toBe(false);
+
+  // Logged-in websocket warning waits for sustained disconnect and requires uninterrupted OPEN stability to clear.
+  vrchatStatus.set("LOGGED_IN");
+  vrchatSocketStatus.set("CLOSED");
+  expect(messages().some((m) => m.id === "vrcWebsocketDisconnected")).toBe(false);
+  await new Promise((r) => setTimeout(r, 40));
+  expect(messages().some((m) => m.id === "vrcWebsocketDisconnected")).toBe(true);
+  // Brief OPEN shorter than stability duration must not clear the warning.
+  vrchatSocketStatus.set("OPEN");
+  expect(messages().some((m) => m.id === "vrcWebsocketDisconnected")).toBe(true);
+  await new Promise((r) => setTimeout(r, 35));
+  expect(messages().some((m) => m.id === "vrcWebsocketDisconnected")).toBe(false);
+  vrchatStatus.set("LOGGED_OUT");
+
+  // Closeable migration recovery alert can be dismissed via removeMessage().
+  removeMessage("migrationRecovery:settings");
+  expect(messages().some((m) => m.id === "migrationRecovery:settings")).toBe(false);
+
+  // Verify every emitted title, message, and action label resolves cleanly in both English and Chinese.
+  for (const locale of ["en", "cn"] as const) {
+    setAppLocale(locale);
+    for (const item of active) {
+      const titleKey = typeof item.title === "string" ? item.title : item.title.string;
+      const msgKey = typeof item.message === "string" ? item.message : item.message.string;
+      expect(hasTranslation(titleKey, locale)).toBe(true);
+      expect(hasTranslation(msgKey, locale)).toBe(true);
+      expect(resolveTranslatableString(item.title)).not.toBe(titleKey);
+      expect(resolveTranslatableString(item.message)).not.toBe(msgKey);
+      for (const act of item.actions ?? []) {
+        const actKey = typeof act.label === "string" ? act.label : act.label.string;
+        expect(hasTranslation(actKey, locale)).toBe(true);
+        expect(resolveTranslatableString(act.label)).not.toBe(actKey);
+      }
+    }
+  }
+  setAppLocale("en");
 
   const initialCount = unreadMessageCount();
-  hideMessage("monitor:openvrInactive");
-  expect(visibleMessages().some((m) => m.id === "monitor:openvrInactive")).toBe(false);
+  hideMessage("sleepCalibrationRequired");
+  expect(visibleMessages().some((m) => m.id === "sleepCalibrationRequired")).toBe(false);
   expect(unreadMessageCount()).toBe(initialCount - 1);
 
   unhideAllMessages();
@@ -404,13 +519,101 @@ test("Message Center evaluates health monitors and supports hide/unhide", () => 
 
   addMessage({
     id: "custom:test",
-    title: "Custom Alert",
-    message: "Body",
+    title: "message-center.title",
+    message: "shared.common.none",
     type: "info",
     closeable: true,
   });
   expect(messages().some((m) => m.id === "custom:test")).toBe(true);
+
+  // Trigger Bluetooth restart, tear down monitors before it resolves, and verify fresh init still receives failures.
+  const lhItem = messages().find((m) => m.id === "lighthouseConnectsFailing");
+  const restartPromise = lhItem?.actions?.[0]?.action();
   stop();
+  deferredRestart.resolve?.();
+  await restartPromise;
+
+  const stop2 = initMessageCenterMonitors({});
+  expect(messages().some((m) => m.id === "lighthouseConnectsFailing")).toBe(false);
+  emitTestCoreEvent("lighthouse-connects-failing-event", {});
+  expect(messages().some((m) => m.id === "lighthouseConnectsFailing")).toBe(true);
+  stop2();
+});
+
+test("Discord Rich Presence uses authentic localized keys and assets", async () => {
+  resetAll();
+  const updates: Array<Record<string, unknown>> = [];
+  setTestCommandHandler((cmd, args) => {
+    if (cmd === "discord_update_activity" && args) {
+      updates.push(args);
+      return true;
+    }
+    return null;
+  });
+
+  updateAppSettings({
+    discordActivityMode: "ENABLED",
+    discordActivityOnlyWhileVRChatIsRunning: false,
+  });
+
+  setAppLocale("en");
+  await syncDiscordActivity();
+  expect(updates.at(-1)).toEqual({
+    details: "VR Sleeping Software",
+    state: "Awake",
+    asset: "awake2",
+    assetLabel: "no more sleepy",
+  });
+
+  setAppLocale("cn");
+  enableSleepMode({ type: "MANUAL" });
+  await syncDiscordActivity();
+  expect(updates.at(-1)).toEqual({
+    details: "VR 睡眠软件",
+    state: "睡眠中",
+    asset: "asleep2",
+    assetLabel: "睡觉时间",
+  });
+  setAppLocale("en");
+});
+
+test("OVRToolkit connecting-state notification packets can be cancelled before socket open", async () => {
+  resetAll();
+  const sent: string[] = [];
+  let isOpen = false;
+  const openRef: { handler: (() => void) | null } = { handler: null };
+  setOvrToolkitWebSocketFactory(() => ({
+    get isOpen() {
+      return isOpen;
+    },
+    get isConnecting() {
+      return !isOpen;
+    },
+    onOpen(listener) {
+      openRef.handler = listener;
+    },
+    send(data) {
+      sent.push(data);
+    },
+    close() {
+      isOpen = false;
+    },
+  }));
+  updateAppSettings({ notificationProvider: "OVRTOOLKIT" });
+
+  const firstId = await sendNotification("OyasumiVR", "Stage 1");
+  const secondId = await sendNotification("OyasumiVR", "Stage 2");
+  expect(firstId).toBeTruthy();
+  expect(secondId).toBeTruthy();
+  expect(sent.length).toBe(0);
+
+  await clearOverlayNotification(firstId!);
+  isOpen = true;
+  openRef.handler?.();
+
+  expect(sent.length).toBe(1);
+  expect(sent[0]).toContain("Stage 2");
+  expect(sent[0]).not.toContain("Stage 1");
 });
 
 test("Pulsoid heart rate history feeds Nightmare Detection automation", async () => {
@@ -552,4 +755,230 @@ test("OSC control, VRChat log status automation, and sleeping animations react t
   });
   await new Promise((r) => setTimeout(r, 15));
   expect(oscCommands.length).toBeGreaterThanOrEqual(0);
+});
+
+test("Notifications service sends sleep mode transition notifications, respects category toggles, and plays sound for non-XSOverlay providers", async () => {
+  resetAll();
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  setTestCommandHandler((cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "overlay_add_notification") {
+      return { notificationId: "overlay-notif-1" };
+    }
+    return null;
+  });
+
+  initNotificationsService();
+
+  enableSleepMode({ type: "MANUAL" });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(
+    calls.some(
+      (c) =>
+        c.cmd === "overlay_add_notification" &&
+        c.args?.message === "Sleep mode has been enabled"
+    )
+  ).toBe(true);
+
+  calls.length = 0;
+  disableSleepMode({ type: "MANUAL" });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(
+    calls.some(
+      (c) =>
+        c.cmd === "overlay_add_notification" &&
+        c.args?.message === "Sleep mode has been disabled"
+    )
+  ).toBe(true);
+
+  // Disabled notification categories suppress sleep mode notifications.
+  updateAppSettings({ notificationsEnabled: { types: [] } });
+  calls.length = 0;
+  enableSleepMode({ type: "MANUAL" });
+  disableSleepMode({ type: "MANUAL" });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(calls.some((c) => c.cmd === "overlay_add_notification")).toBe(false);
+
+  // Audible sendNotification plays built-in pebbles sound on OYASUMIVR but delegates audio to XSOverlay.
+  calls.length = 0;
+  await sendNotification("OyasumiVR", "Sound test", { sound: true });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(calls.some((c) => c.cmd === "overlay_add_notification")).toBe(true);
+  expect(calls.some((c) => c.cmd === "play_sound" && c.args?.name === "pebbles")).toBe(true);
+
+  calls.length = 0;
+  updateAppSettings({ notificationProvider: "XSOVERLAY" });
+  await sendNotification("OyasumiVR", "XSOverlay sound test", { sound: true });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(calls.some((c) => c.cmd === "xsoverlay_send_message")).toBe(true);
+  expect(calls.some((c) => c.cmd === "play_sound")).toBe(false);
+});
+
+test("Overlay actions handle toggleShutdownTriggers, cancelShutdownSequence, and addNotification", async () => {
+  resetAll();
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  setTestCommandHandler((cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "overlay_add_notification") {
+      return { notificationId: "overlay-notif-2" };
+    }
+    return null;
+  });
+
+  let cancelCount = 0;
+  registerOverlayActionHandlers({
+    cancelShutdownSequence: () => {
+      cancelCount += 1;
+    },
+  });
+
+  const stop = initOverlaySyncService();
+
+  const initialTriggers = automationConfigs().SHUTDOWN_AUTOMATIONS.triggersEnabled;
+  expect(await dispatchOverlayAction({ type: "toggleShutdownTriggers" })).toBe(true);
+  expect(automationConfigs().SHUTDOWN_AUTOMATIONS.triggersEnabled).toBe(!initialTriggers);
+  expect(getLastSyncedOverlayState()?.automations.shutdownAutomations.triggersEnabled).toBe(
+    !initialTriggers
+  );
+
+  expect(await dispatchOverlayAction({ type: "cancelShutdownSequence" })).toBe(true);
+  expect(cancelCount).toBe(1);
+
+  expect(
+    await dispatchOverlayAction({
+      type: "addNotification",
+      message: "Custom VR Alert",
+      duration: 4500,
+    })
+  ).toBe(true);
+  expect(
+    calls.some(
+      (c) =>
+        c.cmd === "overlay_add_notification" &&
+        c.args?.message === "Custom VR Alert" &&
+        c.args?.duration === 4500
+    )
+  ).toBe(true);
+
+  expect(await dispatchOverlayAction({ type: "addNotification", message: "Default duration" })).toBe(
+    true
+  );
+  expect(
+    calls.some(
+      (c) =>
+        c.cmd === "overlay_add_notification" &&
+        c.args?.message === "Default duration" &&
+        c.args?.duration === 3000
+    )
+  ).toBe(true);
+
+  expect(await dispatchOverlayAction({ type: "addNotification", message: "" })).toBe(false);
+  stop();
+});
+
+test("Sleep detector SLEEP_CHECK and dismissal route through the registered notification adapter", async () => {
+  resetAll();
+  const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+  setTestCommandHandler((cmd, args) => {
+    calls.push({ cmd, args });
+    return null;
+  });
+
+  updateAppSettings({ notificationProvider: "XSOVERLAY" });
+  initNotificationsService();
+  setSleepDetectorTimingsForTest({ sleepCheckCountdownMs: 5000 });
+  updateAutomationConfig("SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR", {
+    enabled: true,
+    calibrationValue: 0.01,
+    sensitivity: "MEDIUM",
+    sleepCheck: true,
+    detectionWindowMinutes: 15,
+    activationWindow: false,
+    considerControllerPresence: false,
+    considerSleepingPose: false,
+  });
+
+  const nowMs = Date.now();
+  const result = await handleSleepDetectorStateReport(
+    {
+      distanceInLast15Minutes: 0.1,
+      distanceInLast10Minutes: 0.08,
+      distanceInLast5Minutes: 0.05,
+      distanceInLast1Minute: 0.02,
+      distanceInLast10Seconds: 0.01,
+      rotationInLast15Minutes: 0,
+      rotationInLast10Minutes: 0,
+      rotationInLast5Minutes: 0,
+      rotationInLast1Minute: 0,
+      rotationInLast10Seconds: 0,
+      startTime: nowMs - 20 * 60 * 1000,
+      lastLog: nowMs,
+    },
+    { nowMs }
+  );
+  expect(result).toBe("SLEEP_CHECK");
+  expect(calls.some((c) => c.cmd === "overlay_add_notification")).toBe(false);
+
+  const xsCalls = calls.filter((c) => c.cmd === "xsoverlay_send_message");
+  expect(xsCalls.length).toBe(1);
+  const checkPayload = JSON.parse(
+    new TextDecoder().decode(Uint8Array.from((xsCalls[0].args?.message as number[]) ?? []))
+  ) as { content?: string; timeout?: number };
+  expect(checkPayload.content).toContain("Sleep mode will be enabled in 20 seconds.");
+  expect(checkPayload.timeout).toBe(8);
+
+  calls.length = 0;
+  expect(await dismissSleepCheck()).toBe(true);
+  expect(calls.some((c) => c.cmd === "play_sound" && c.args?.name === "pebbles")).toBe(true);
+  const cancelCalls = calls.filter((c) => c.cmd === "xsoverlay_send_message");
+  expect(cancelCalls.length).toBe(1);
+  const cancelPayload = JSON.parse(
+    new TextDecoder().decode(Uint8Array.from((cancelCalls[0].args?.message as number[]) ?? []))
+  ) as { content?: string; timeout?: number };
+  expect(cancelPayload.content).toBe("Automatic enabling of sleep mode has been cancelled");
+  expect(cancelPayload.timeout).toBe(3);
+});
+
+test("initVrchatService queries is_vrchat_active before VRChat auth HTTP calls complete", async () => {
+  resetAll();
+  seedStoreForTest("settings", {
+    [SETTINGS_KEY_VRCHAT_API]: {
+      version: 7,
+      activeProfileId: "prof_1",
+      profiles: [
+        {
+          id: "prof_1",
+          authCookie: "authcookie_slow",
+          twoFactorCookie: null,
+          userId: "usr_me",
+          username: "sleeper",
+          displayName: "Sleeper",
+          protectedSecret: null,
+        },
+      ],
+    },
+  });
+
+  const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+  setTestCommandHandler((cmd) => {
+    if (cmd === "is_vrchat_active") return true;
+    if (cmd === "http_request") {
+      return new Promise((resolve) => {
+        deferred.resolve = resolve;
+      });
+    }
+    return null;
+  });
+
+  const initPromise = initVrchatService();
+  await new Promise((r) => setTimeout(r, 10));
+  expect(vrchatProcessActive()).toBe(true);
+  expect(deferred.resolve).not.toBeNull();
+
+  deferred.resolve?.({
+    status: 401,
+    headers: [],
+    body: "{}",
+  });
+  await initPromise;
 });

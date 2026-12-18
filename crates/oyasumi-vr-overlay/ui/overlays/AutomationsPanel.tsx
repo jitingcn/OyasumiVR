@@ -2,7 +2,6 @@ import { Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { OverlayStateSnapshot } from "../../../../src/contracts/overlay-state";
 import { t } from "../../../../src/i18n";
-import { Switch } from "../../../../src/ui/Controls";
 import { controlMotion, focusRing, pressScale } from "../../../../src/ui/styles";
 import {
   formatWindowTime,
@@ -10,10 +9,11 @@ import {
   SLEEP_DETECTOR_SENSITIVITIES,
   type OverlayUiAction,
 } from "../types";
-import { OverlayBadge, OverlayButton, OverlayIcon } from "./OverlayControls";
+import { OverlayIcon, VrCard, VrToggle } from "./OverlayControls";
 
 export interface AutomationsPanelProps {
   state: OverlayStateSnapshot;
+  onBack: () => void;
   onAction: (action: OverlayUiAction) => void;
 }
 
@@ -31,6 +31,16 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       playerCount: invite.playerCount,
     });
   };
+
+  const sleepingPreset = () => {
+    const preset = props.state.automations.sleepingAnimations.presetName.trim();
+    return preset.length > 0 ? preset : t("oscAutomations.sleepingAnimations.customPreset");
+  };
+
+  const shutdownSubtitle = () =>
+    t("overlay.dashboard.automations.shutdownAutomations.subtitle", {
+      triggerCount: props.state.automations.shutdownAutomations.triggersConfigured,
+    });
 
   const detectorSubtitle = () => {
     const detector = props.state.automations.sleepModeEnableForSleepDetector;
@@ -53,21 +63,6 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
     );
   };
 
-  const sleepingPreset = () => {
-    const preset = props.state.automations.sleepingAnimations.presetName.trim();
-    return preset.length > 0 ? preset : t("oscAutomations.sleepingAnimations.customPreset");
-  };
-
-  const shutdownSubtitle = () => {
-    const shutdown = props.state.automations.shutdownAutomations;
-    if (shutdown.running) {
-      return t("shutdown-automations.overlay.title");
-    }
-    return t("overlay.dashboard.automations.shutdownAutomations.subtitle", {
-      triggerCount: shutdown.triggersConfigured,
-    });
-  };
-
   const currentSensitivity = () =>
     normalizeSensitivityKey(props.state.automations.sleepModeEnableForSleepDetector.sensitivity);
 
@@ -82,211 +77,226 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   };
 
   return (
-    <View testID="overlay-automations-panel" class="flex-1 gap-1.5">
-      <View
-        testID="overlay-auto-invite"
-        class="flex-row items-center justify-between gap-2.5 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-      >
-        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-          <OverlayIcon name="mail" size={16} tone="primary" />
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-sm) font-medium text-foreground">
+    <View testID="overlay-automations-panel" class="w-[500px] items-center">
+      <View class="h-[56px] w-full flex-row items-center justify-between">
+        <VrCard
+          testID="overlay-tab-overview"
+          clickable
+          accessibilityLabel={t("shared.modals.back")}
+          onPress={props.onBack}
+          class="size-[56px] shrink-0 items-center justify-center"
+        >
+          <OverlayIcon name="arrow-left" size={28} tone="foreground" />
+        </VrCard>
+        <Text class="flex-1 text-center text-[24px] leading-[32px] font-medium text-foreground">
+          {t("overlay.dashboard.automations.title")}
+        </Text>
+        <View class="size-[56px] shrink-0" />
+      </View>
+
+      <View class="my-[18px] h-[2px] w-[100px] rounded-full bg-foreground/80" />
+
+      <View class="w-full gap-[14px]">
+        <VrCard
+          testID="overlay-switch-auto-invite"
+          clickable
+          role="switch"
+          accessibilityLabel={t("overlay.dashboard.automations.autoAcceptInviteRequests.title")}
+          accessibilityState={{ checked: props.state.automations.autoAcceptInviteRequests.enabled }}
+          onPress={() => props.onAction({ type: "toggleAutoAcceptInviteRequests" })}
+          class="w-full flex-row items-center gap-[16px] p-[16px]"
+        >
+          <OverlayIcon name="mail" size={30} tone="foreground" />
+          <View class="min-w-0 flex-1 gap-[2px]">
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[19px] leading-[24px] font-medium text-foreground">
               {t("overlay.dashboard.automations.autoAcceptInviteRequests.title")}
             </Text>
-            <OverlayBadge size="sm" tone="secondary" label={inviteSubtitle()} />
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[14px] leading-[19px] text-foreground/60">
+              {inviteSubtitle()}
+            </Text>
           </View>
-        </View>
-        <Switch
-          testID="overlay-switch-auto-invite"
-          size="sm"
-          accessibilityLabel={t("overlay.dashboard.automations.autoAcceptInviteRequests.title")}
-          checked={props.state.automations.autoAcceptInviteRequests.enabled}
-          onChange={() => props.onAction({ type: "toggleAutoAcceptInviteRequests" })}
-        />
-      </View>
+          <VrToggle checked={props.state.automations.autoAcceptInviteRequests.enabled} />
+        </VrCard>
 
-      <View
-        testID="overlay-auto-status"
-        class="flex-row items-center justify-between gap-2.5 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-      >
-        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-          <OverlayIcon name="users" size={16} tone="vrc-green" />
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-sm) font-medium text-foreground">
+        <VrCard
+          testID="overlay-switch-auto-status"
+          clickable
+          role="switch"
+          accessibilityLabel={t("overlay.dashboard.automations.changeStatusBasedOnPlayerCount.title")}
+          accessibilityState={{
+            checked: props.state.automations.changeStatusBasedOnPlayerCount.enabled,
+          }}
+          onPress={() => props.onAction({ type: "toggleStatusBasedOnPlayerCount" })}
+          class="w-full flex-row items-center gap-[16px] p-[16px]"
+        >
+          <OverlayIcon name="users" size={30} tone="foreground" />
+          <View class="min-w-0 flex-1 gap-[2px]">
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[19px] leading-[24px] font-medium text-foreground">
               {t("overlay.dashboard.automations.changeStatusBasedOnPlayerCount.title")}
             </Text>
-            <OverlayBadge
-              size="sm"
-              tone="secondary"
-              label={t("overlay.dashboard.automations.changeStatusBasedOnPlayerCount.subtitle", {
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[14px] leading-[19px] text-foreground/60">
+              {t("overlay.dashboard.automations.changeStatusBasedOnPlayerCount.subtitle", {
                 threshold: props.state.automations.changeStatusBasedOnPlayerCount.threshold,
               })}
-            />
+            </Text>
           </View>
-        </View>
-        <Switch
-          testID="overlay-switch-auto-status"
-          size="sm"
-          accessibilityLabel={t("overlay.dashboard.automations.changeStatusBasedOnPlayerCount.title")}
-          checked={props.state.automations.changeStatusBasedOnPlayerCount.enabled}
-          onChange={() => props.onAction({ type: "toggleStatusBasedOnPlayerCount" })}
-        />
-      </View>
+          <VrToggle checked={props.state.automations.changeStatusBasedOnPlayerCount.enabled} />
+        </VrCard>
 
-      <View
-        testID="overlay-auto-animations"
-        class="flex-row items-center justify-between gap-2.5 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-      >
-        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-          <OverlayIcon name="sparkles" size={16} tone="overlay-active" />
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-sm) font-medium text-foreground">
+        <VrCard
+          testID="overlay-switch-auto-animations"
+          clickable
+          role="switch"
+          accessibilityLabel={t("overlay.dashboard.automations.sleepingAnimations.title")}
+          accessibilityState={{ checked: props.state.automations.sleepingAnimations.enabled }}
+          onPress={() => props.onAction({ type: "toggleSleepingAnimations" })}
+          class="w-full flex-row items-center gap-[16px] p-[16px]"
+        >
+          <OverlayIcon name="sparkles" size={30} tone="foreground" />
+          <View class="min-w-0 flex-1 gap-[2px]">
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[19px] leading-[24px] font-medium text-foreground">
               {t("overlay.dashboard.automations.sleepingAnimations.title")}
             </Text>
-            <OverlayBadge size="sm" tone="secondary" label={sleepingPreset()} />
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[14px] leading-[19px] text-foreground/60">
+              {sleepingPreset()}
+            </Text>
           </View>
-        </View>
-        <Switch
-          testID="overlay-switch-auto-animations"
-          size="sm"
-          accessibilityLabel={t("overlay.dashboard.automations.sleepingAnimations.title")}
-          checked={props.state.automations.sleepingAnimations.enabled}
-          onChange={() => props.onAction({ type: "toggleSleepingAnimations" })}
-        />
-      </View>
+          <VrToggle checked={props.state.automations.sleepingAnimations.enabled} />
+        </VrCard>
 
-      <View
-        testID="overlay-auto-sleep-detector"
-        class="gap-1.5 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-      >
-        <View class="flex-row items-center justify-between gap-2.5">
-          <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-            <OverlayIcon name="moon" size={16} tone="info" />
-            <View class="min-w-0 flex-1 gap-0.5">
-              <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-sm) font-medium text-foreground">
-                {t("overlay.dashboard.automations.sleepModeEnableForSleepDetector.title")}
-              </Text>
-              <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-xs) text-muted-foreground">
-                {detectorSubtitle()}
-              </Text>
-            </View>
-          </View>
-          <Switch
-            testID="overlay-switch-auto-sleep-detector"
-            size="sm"
-            accessibilityLabel={t("overlay.dashboard.automations.sleepModeEnableForSleepDetector.title")}
-            checked={props.state.automations.sleepModeEnableForSleepDetector.enabled}
-            onChange={() => props.onAction({ type: "toggleSleepDetector" })}
-          />
-        </View>
-
-        <View class="gap-1.5 border-t border-border pt-1.5">
-          <View
-            testID="overlay-sleep-detector-sensitivity"
-            class="flex-row gap-1 rounded-(--radius) border border-border bg-surface-1 p-0.5"
-          >
-            <Each of={SLEEP_DETECTOR_SENSITIVITIES} key={(level) => level}>
-              {(level) => {
-                const isSelected = () => currentSensitivity() === level();
-                const label = () =>
-                  t(`sleep-detection.modals.enableForSleepDetector.sensitivity.presets.${level()}`);
-                return (
-                  <BaseButton
-                    testID={`overlay-sleep-sensitivity-${level().toLowerCase()}`}
-                    accessibilityLabel={`${t("sleep-detection.modals.enableForSleepDetector.sensitivity.title")}: ${label()}`}
-                    onPress={() =>
-                      props.onAction({
-                        type: "setSleepDetectorSensitivity",
-                        sensitivity: level(),
-                      })
-                    }
-                    class={`min-h-6 flex-1 items-center justify-center rounded-(--radius) px-1.5 py-0.5 ${focusRing} ${controlMotion} ${pressScale} ${
-                      isSelected()
-                        ? "bg-primary"
-                        : "bg-transparent hover:bg-surface-2"
-                    }`}
-                  >
-                    <Text
-                      style={{ numberOfLines: 1, textAlignVertical: "center" }}
-                      class={`truncate text-(length:--type-xs) font-medium leading-tight ${
-                        isSelected() ? "text-primary-foreground" : "text-muted-foreground"
-                      }`}
-                    >
-                      {label()}
-                    </Text>
-                  </BaseButton>
-                );
-              }}
-            </Each>
-          </View>
-
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-              <Text
-                style={{ numberOfLines: 1 }}
-                class="truncate text-(length:--type-xs) text-muted-foreground"
-              >
-                {t("sleep-detection.modals.enableForSleepDetector.calibration.title")}
-              </Text>
-              <If when={calibrationValueText() !== null}>
-                <OverlayBadge
-                  testID="overlay-sleep-detector-calibration-value"
-                  size="sm"
-                  tone="secondary"
-                  label={calibrationValueText()!}
-                />
-              </If>
-            </View>
-            <OverlayButton
-              testID="overlay-calibrate-sleep-detector"
-              variant="secondary"
-              size="sm"
-              icon="sliders"
-              loading={isCalibrating()}
-              disabled={isCalibrating()}
-              label={
-                isCalibrating()
-                  ? t("sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction")
-                  : t("sleep-detection.modals.enableForSleepDetector.calibration.action")
-              }
-              onPress={() => props.onAction({ type: "calibrateSleepDetector" })}
-            />
-          </View>
-        </View>
-      </View>
-
-      <View
-        testID="overlay-auto-shutdown"
-        class="flex-row items-center justify-between gap-2.5 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-      >
-        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-          <OverlayIcon name="power" size={16} tone="destructive" />
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-sm) font-medium text-foreground">
+        <VrCard
+          testID="overlay-switch-auto-shutdown"
+          clickable
+          role="switch"
+          accessibilityLabel={t("overlay.dashboard.automations.shutdownAutomations.title")}
+          accessibilityState={{
+            checked: props.state.automations.shutdownAutomations.triggersEnabled,
+          }}
+          onPress={() => props.onAction({ type: "toggleShutdownTriggers" })}
+          class="w-full flex-row items-center gap-[16px] p-[16px]"
+        >
+          <OverlayIcon name="power" size={30} tone="foreground" />
+          <View class="min-w-0 flex-1 gap-[2px]">
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[19px] leading-[24px] font-medium text-foreground">
               {t("overlay.dashboard.automations.shutdownAutomations.title")}
             </Text>
-            <Text style={{ numberOfLines: 1 }} class="truncate text-(length:--type-xs) text-muted-foreground">
+            <Text style={{ numberOfLines: 1 }} class="truncate text-[14px] leading-[19px] text-foreground/60">
               {shutdownSubtitle()}
             </Text>
           </View>
-        </View>
-        <OverlayButton
-          testID="overlay-trigger-shutdown"
-          variant="destructive"
-          size="sm"
-          icon="power"
-          loading={props.state.automations.shutdownAutomations.running}
-          disabled={
-            !props.state.automations.shutdownAutomations.canStart ||
-            props.state.automations.shutdownAutomations.running
-          }
-          label={
-            props.state.automations.shutdownAutomations.running
-              ? t("shutdown-automations.overlay.title")
-              : t("overlay.dashboard.shutdownSequence.dialog.start")
-          }
-          onPress={() => props.onAction({ type: "triggerShutdownSequence" })}
-        />
+          <VrToggle checked={props.state.automations.shutdownAutomations.triggersEnabled} />
+        </VrCard>
+
+        <VrCard testID="overlay-auto-sleep-detector" class="w-full overflow-hidden">
+          <BaseButton
+            testID="overlay-switch-auto-sleep-detector"
+            role="switch"
+            accessibilityLabel={t("overlay.dashboard.automations.sleepModeEnableForSleepDetector.title")}
+            accessibilityState={{
+              checked: props.state.automations.sleepModeEnableForSleepDetector.enabled,
+            }}
+            onPress={() => props.onAction({ type: "toggleSleepDetector" })}
+            class={`w-full flex-row items-center gap-[16px] p-[16px] hover:bg-foreground/5 ${focusRing} ${controlMotion}`}
+          >
+            <OverlayIcon name="bedtime" size={30} tone="foreground" />
+            <View class="min-w-0 flex-1 gap-[2px]">
+              <Text style={{ numberOfLines: 1 }} class="truncate text-[19px] leading-[24px] font-medium text-foreground">
+                {t("overlay.dashboard.automations.sleepModeEnableForSleepDetector.title")}
+              </Text>
+              <Text style={{ numberOfLines: 1 }} class="truncate text-[14px] leading-[19px] text-foreground/60">
+                {detectorSubtitle()}
+              </Text>
+            </View>
+            <VrToggle checked={props.state.automations.sleepModeEnableForSleepDetector.enabled} />
+          </BaseButton>
+
+          <View class="gap-[10px] border-t border-overlay-card-border px-[14px] pt-[10px] pb-[14px]">
+            <View
+              testID="overlay-sleep-detector-sensitivity"
+              class="flex-row gap-[6px]"
+            >
+              <Each of={SLEEP_DETECTOR_SENSITIVITIES} key={(level) => level}>
+                {(level) => {
+                  const isSelected = () => currentSensitivity() === level();
+                  const label = () =>
+                    t(`sleep-detection.modals.enableForSleepDetector.sensitivity.presets.${level()}`);
+                  return (
+                    <BaseButton
+                      testID={`overlay-sleep-sensitivity-${level().toLowerCase()}`}
+                      selected={isSelected()}
+                      accessibilityLabel={`${t("sleep-detection.modals.enableForSleepDetector.sensitivity.title")}: ${label()}`}
+                      onPress={() =>
+                        props.onAction({
+                          type: "setSleepDetectorSensitivity",
+                          sensitivity: level(),
+                        })
+                      }
+                      class={`h-[30px] flex-1 items-center justify-center rounded-[6px] border px-[6px] ${focusRing} ${controlMotion} ${pressScale} ${
+                        isSelected()
+                          ? "border-overlay-active-blue-border bg-overlay-active-blue/90"
+                          : "border-overlay-card-border bg-overlay-card/60 hover:border-overlay-card-hover"
+                      }`}
+                    >
+                      <Text
+                        style={{ numberOfLines: 1, textAlignVertical: "center" }}
+                        class={`truncate text-[13px] font-medium leading-tight ${
+                          isSelected() ? "text-foreground" : "text-foreground/70"
+                        }`}
+                      >
+                        {label()}
+                      </Text>
+                    </BaseButton>
+                  );
+                }}
+              </Each>
+            </View>
+
+            <View class="flex-row items-center justify-between gap-[10px]">
+              <View class="min-w-0 flex-1 flex-row items-center gap-[8px]">
+                <Text
+                  style={{ numberOfLines: 1 }}
+                  class="truncate text-[13px] text-foreground/70"
+                >
+                  {t("sleep-detection.modals.enableForSleepDetector.calibration.title")}
+                </Text>
+                <If when={calibrationValueText() !== null}>
+                  <View
+                    testID="overlay-sleep-detector-calibration-value"
+                    class="rounded-[6px] border border-overlay-card-border bg-overlay-card/60 px-[8px] py-[2px]"
+                  >
+                    <Text class="font-mono text-[13px] tabular-nums text-foreground">
+                      {calibrationValueText()!}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+
+              <BaseButton
+                testID="overlay-calibrate-sleep-detector"
+                busy={isCalibrating()}
+                disabled={isCalibrating()}
+                accessibilityLabel={
+                  isCalibrating()
+                    ? t("sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction")
+                    : t("sleep-detection.modals.enableForSleepDetector.calibration.action")
+                }
+                onPress={() => props.onAction({ type: "calibrateSleepDetector" })}
+                class={`h-[32px] shrink-0 flex-row items-center justify-center gap-[6px] rounded-[6px] border border-overlay-card-border bg-overlay-card/80 px-[12px] hover:border-overlay-card-hover disabled:opacity-45 ${focusRing} ${controlMotion} ${pressScale}`}
+              >
+                <OverlayIcon
+                  name={isCalibrating() ? "loader" : "sliders"}
+                  size={14}
+                  tone="foreground"
+                />
+                <Text class="text-[13px] font-medium text-foreground">
+                  {isCalibrating()
+                    ? t("sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction")
+                    : t("sleep-detection.modals.enableForSleepDetector.calibration.action")}
+                </Text>
+              </BaseButton>
+            </View>
+          </View>
+        </VrCard>
       </View>
     </View>
   );

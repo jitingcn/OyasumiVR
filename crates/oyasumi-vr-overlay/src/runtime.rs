@@ -10,6 +10,7 @@ use std::ffi::CStr;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,9 @@ pub const POINTER_RIGHT_KEY: &CStr = c"co.raphii.oyasumivr:PointerRight";
 pub const POINTER_RIGHT_NAME: &CStr = c"OyasumiVR Right Pointer";
 pub const POINTER_WIDTH_METERS: f32 = 0.02;
 pub const POINTER_SORT_ORDER: u32 = 150;
+const PENDING_OPEN_DASHBOARD_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+const PENDING_OPENVR_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 const POINTER_PNG: &[u8] = include_bytes!("../../../assets/overlay/pointer.png");
@@ -147,8 +151,10 @@ pub enum OverlayCommand {
         text: Option<String>,
     },
     AddNotification {
+        id: Option<String>,
         message: String,
         duration: Option<Duration>,
+        immediate: bool,
         reply: Option<oneshot::Sender<String>>,
     },
     ClearNotification {
@@ -405,8 +411,8 @@ impl Default for OverlayRuntimeConfig {
             require_host_openvr_signal: false,
             show_startup_splash: true,
             splash_delay: Duration::from_secs(1),
-            splash_duration: Duration::from_secs(10),
-            dashboard_close_delay: Duration::from_secs(1),
+            splash_duration: Duration::from_millis(7600),
+            dashboard_close_delay: Duration::from_millis(220),
             tooltip_hide_delay: Duration::from_secs(1),
             retry_interval: Duration::from_secs(5),
             active_tick_interval: Duration::from_millis(11),
@@ -437,7 +443,7 @@ pub struct DashboardOverlayState {
 
 impl Default for DashboardOverlayState {
     fn default() -> Self {
-        Self::new(Duration::from_secs(1))
+        Self::new(Duration::from_millis(220))
     }
 }
 
@@ -486,7 +492,7 @@ impl DashboardOverlayState {
         Some(transform)
     }
 
-    /// Begin the 1-second close animation. Returns `true` if a transition into `Closing` occurred.
+    /// Begin the close animation. Returns `true` if a transition into `Closing` occurred.
     pub fn close(&mut self, now: Instant) -> bool {
         match self.phase {
             DashboardPhase::Open { transform } => {
@@ -645,12 +651,29 @@ impl TooltipOverlayState {
 pub struct SplashFrameUpdate {
     pub visibility_changed: Option<bool>,
     pub transform: Option<HmdMatrix34>,
+    pub alpha: f32,
+}
+
+fn splash_alpha(elapsed: Duration) -> f32 {
+    let ms = elapsed.as_secs_f32() * 1000.0;
+    if ms < 200.0 {
+        0.0
+    } else if ms < 700.0 {
+        ((ms - 200.0) / 500.0).clamp(0.0, 1.0)
+    } else if ms < 5600.0 {
+        1.0
+    } else if ms < 7100.0 {
+        ((7100.0 - ms) / 1500.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Pure state controller matching `SplashOverlay.cs`.
 #[derive(Clone, Debug)]
 pub struct SplashOverlayState {
     scheduled_at: Option<Instant>,
+    started_at: Option<Instant>,
     expires_at: Option<Instant>,
     duration: Duration,
     current_transform: Option<Mat4>,
@@ -659,7 +682,7 @@ pub struct SplashOverlayState {
 
 impl Default for SplashOverlayState {
     fn default() -> Self {
-        Self::new(Duration::from_secs(10))
+        Self::new(Duration::from_millis(7600))
     }
 }
 
@@ -667,6 +690,7 @@ impl SplashOverlayState {
     pub fn new(duration: Duration) -> Self {
         Self {
             scheduled_at: None,
+            started_at: None,
             expires_at: None,
             duration,
             current_transform: None,
@@ -684,6 +708,7 @@ impl SplashOverlayState {
 
     pub fn show_now(&mut self, now: Instant) {
         self.scheduled_at = None;
+        self.started_at = Some(now);
         self.expires_at = Some(now + self.duration);
         self.current_transform = None;
         self.updated_once = false;
@@ -691,6 +716,7 @@ impl SplashOverlayState {
 
     pub fn reset(&mut self) {
         self.scheduled_at = None;
+        self.started_at = None;
         self.expires_at = None;
         self.current_transform = None;
         self.updated_once = false;
@@ -715,8 +741,13 @@ impl SplashOverlayState {
                 return SplashFrameUpdate {
                     visibility_changed: Some(false),
                     transform: None,
+                    alpha: 0.0,
                 };
             }
+            let elapsed = self
+                .started_at
+                .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
+            let alpha = splash_alpha(elapsed);
             let transform = head.map(|head_pose| {
                 let target = Mat4::from_hmd_matrix34(&splash_target_transform(head_pose));
                 let next = if self.updated_once {
@@ -735,6 +766,7 @@ impl SplashOverlayState {
             return SplashFrameUpdate {
                 visibility_changed,
                 transform,
+                alpha,
             };
         }
         SplashFrameUpdate::default()
@@ -761,6 +793,7 @@ pub struct OverlayRuntimeSnapshot {
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 fn overlay_icon_svg_path(name: &str) -> Option<&'static str> {
     match name {
+        "arrow-left" => Some("M19 12H5m7 7-7-7 7-7"),
         "arrow-right" => Some("M5 12h14m-7-7 7 7-7 7"),
         "battery" => Some(
             "M5 7h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm17 3v4M7 10v4m4-4v4m4-4v4",
@@ -769,6 +802,7 @@ fn overlay_icon_svg_path(name: &str) -> Option<&'static str> {
             "M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1.5M16 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2M22 10v4M12.5 7 9.5 12h4l-3 5",
         ),
         "bed" => Some("M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"),
+        "bedtime" => Some("M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Zm7 0v4m-2-2h4"),
         "clock" => Some("M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-10-5v5l3 2"),
         "gamepad" => Some(
             "M6 11h4M8 9v4M15 12h.01M18 10h.01M17.32 5H6.68a4 4 0 0 0-3.98 3.59C2.6 9.42 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.54-.6-6.58-.7-7.41A4 4 0 0 0 17.32 5Z",
@@ -811,7 +845,9 @@ fn overlay_icon_stroke_color(tone: &str) -> &'static str {
     match tone {
         "muted-foreground" => "#B4B4B4",
         "primary" => "#FF5370",
-        "primary-foreground"
+        "white"
+        | "foreground"
+        | "primary-foreground"
         | "destructive-foreground"
         | "info-foreground"
         | "warning-foreground"
@@ -838,7 +874,7 @@ fn load_overlay_image(uri: &str) -> Result<tiny_skia::Pixmap, String> {
         if let Some(path) = overlay_icon_svg_path(name) {
             let color = overlay_icon_stroke_color(tone);
             let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
             );
             return crate::image_loader::decode_svg(svg.as_bytes());
         }
@@ -865,7 +901,7 @@ impl JsOverlayPanel {
         let bundle =
             Bundle::source(source).with_capabilities_json(Some(r#"{"host":["action"]}"#))?;
         let mut config = EngineConfig::new(bundle);
-        config.environment.pixel_ratio = 2.0;
+        config.environment.pixel_ratio = 1.0;
         config.environment.color_scheme = ColorScheme::Dark;
         let locale_tag = normalize_bcp47_locale(locale);
         config.environment.locale = Locale::parse(locale_tag).unwrap_or(Locale::EN_US);
@@ -956,27 +992,33 @@ mod surfaces {
         });
         view()
             .flex_1()
-            .bg(rgb(0x11131a))
+            .items_center()
+            .justify_center()
             .p(px(24.0))
-            .gap(px(12.0))
-            .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
             .child(
-                text(move || {
-                    let s = state.get();
-                    if s.sleep_mode {
-                        "Sleep Mode: Active".to_owned()
-                    } else {
-                        "Sleep Mode: Inactive".to_owned()
-                    }
-                })
-                .text_color(rgb(0x94a3b8)),
-            )
-            .child(
-                text(move || {
-                    let s = state.get();
-                    format!("Brightness: {:.0}%", s.brightness.brightness)
-                })
-                .text_color(rgb(0xe2e8f0)),
+                view()
+                    .bg(rgba(0x11131ae6))
+                    .p(px(24.0))
+                    .gap(px(12.0))
+                    .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
+                    .child(
+                        text(move || {
+                            let s = state.get();
+                            if s.sleep_mode {
+                                "Sleep Mode: Active".to_owned()
+                            } else {
+                                "Sleep Mode: Inactive".to_owned()
+                            }
+                        })
+                        .text_color(rgb(0x94a3b8)),
+                    )
+                    .child(
+                        text(move || {
+                            let s = state.get();
+                            format!("Brightness: {:.0}%", s.brightness.brightness)
+                        })
+                        .text_color(rgb(0xe2e8f0)),
+                    ),
             )
     }
 
@@ -1006,20 +1048,24 @@ mod surfaces {
         });
         view()
             .flex_1()
-            .justify_end()
+            .items_center()
+            .justify_center()
             .p(px(24.0))
-            .gap(px(8.0))
-            .child(
-                text(move || {
-                    items
-                        .get()
-                        .into_iter()
-                        .map(|n| n.message)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .text_color(rgb(0xf8fafc)),
-            )
+            .child(when(
+                move || !items.get().is_empty(),
+                move || {
+                    view().bg(rgba(0x0f172ae6)).p(px(16.0)).gap(px(8.0)).child(
+                        text(move || {
+                            items
+                                .get()
+                                .first()
+                                .map(|n| n.message.clone())
+                                .unwrap_or_default()
+                        })
+                        .text_color(rgb(0xf8fafc)),
+                    )
+                },
+            ))
     }
 
     #[component]
@@ -1028,9 +1074,13 @@ mod surfaces {
             .flex_1()
             .items_center()
             .justify_center()
-            .bg(rgba(0x0f172ad9))
             .p(px(24.0))
-            .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
+            .child(
+                view()
+                    .bg(rgba(0x0f172ad9))
+                    .p(px(24.0))
+                    .child(text("OyasumiVR").text_color(rgb(0xf8fafc))),
+            )
     }
 
     #[component]
@@ -1075,7 +1125,7 @@ mod surfaces {
         {
             let host = HostChannel::new();
             let mut config = EngineConfig::new(Root::of::<C>());
-            config.environment.pixel_ratio = 2.0;
+            config.environment.pixel_ratio = 1.0;
             config.environment.color_scheme = ColorScheme::Dark;
             config.host = host.clone();
             let mut surface = Surface::new(config, pixels)?;
@@ -1225,14 +1275,25 @@ struct LiveOpenVrSession {
     splash_surface: Option<surfaces::OverlaySurface>,
     notice_surface: Option<surfaces::OverlaySurface>,
     notice_showing: bool,
-    js_source: Option<String>,
+    notifications_needs_clear: bool,
+    last_dashboard_rgba: Option<Vec<u8>>,
+    dashboard_needs_upload: bool,
+    js_source: Option<Arc<str>>,
     surface_locale: String,
     mic_muted_rgba: Option<(Vec<u8>, u32, u32)>,
     mic_unmuted_rgba: Option<(Vec<u8>, u32, u32)>,
     #[cfg(windows)]
-    uploader_1024: Option<openvr_overlay::D3d11Uploader>,
+    d3d_seed: Option<openvr_overlay::D3d11Uploader>,
     #[cfg(windows)]
-    uploader_512: Option<openvr_overlay::D3d11Uploader>,
+    uploader_dashboard: Option<openvr_overlay::D3d11Uploader>,
+    #[cfg(windows)]
+    uploader_tooltip: Option<openvr_overlay::D3d11Uploader>,
+    #[cfg(windows)]
+    uploader_notifications: Option<openvr_overlay::D3d11Uploader>,
+    #[cfg(windows)]
+    uploader_mic: Option<openvr_overlay::D3d11Uploader>,
+    #[cfg(windows)]
+    uploader_splash: Option<openvr_overlay::D3d11Uploader>,
     #[cfg(windows)]
     uploader_desktop: Option<openvr_overlay::D3d11Uploader>,
     desktop_scale: [f32; 2],
@@ -1326,6 +1387,7 @@ impl LiveOpenVrSession {
         let splash = host
             .find_or_create_overlay(SPLASH_OVERLAY_KEY, SPLASH_OVERLAY_NAME)
             .and_then(|h| {
+                h.set_alpha(0.0)?;
                 h.set_width(SPLASH_WIDTH_METERS)?;
                 h.set_sort_order(SPLASH_SORT_ORDER)?;
                 h.set_premultiplied(true)?;
@@ -1378,52 +1440,18 @@ impl LiveOpenVrSession {
             None
         };
 
-        let js_source = config
+        let js_source: Option<Arc<str>> = config
             .overlay_bundle_path
             .as_deref()
             .filter(|path| path.is_file())
             .and_then(|path| {
                 std::fs::read_to_string(path)
+                    .map(Arc::from)
                     .map_err(|e| log::warn!("read JS overlay bundle {}: {e}", path.display()))
                     .ok()
             });
 
         let surface_locale = normalize_bcp47_locale(locale).to_owned();
-        let dashboard_surface = Self::init_surface(
-            js_source.as_deref(),
-            &surface_locale,
-            DASHBOARD_PIXELS,
-            "dashboard",
-            surfaces::PanelSurface::new::<surfaces::DashboardRoot>,
-        );
-        let tooltip_surface = Self::init_surface(
-            js_source.as_deref(),
-            &surface_locale,
-            TOOLTIP_PIXELS,
-            "tooltip",
-            surfaces::PanelSurface::new::<surfaces::TooltipRoot>,
-        );
-        let notification_surface = Self::init_surface(
-            js_source.as_deref(),
-            &surface_locale,
-            DASHBOARD_PIXELS,
-            "notification",
-            surfaces::PanelSurface::new::<surfaces::NotificationRoot>,
-        );
-        let splash_surface = Self::init_surface(
-            js_source.as_deref(),
-            &surface_locale,
-            SPLASH_PIXELS,
-            "splash",
-            surfaces::PanelSurface::new::<surfaces::SplashRoot>,
-        );
-        let notice_surface = Self::init_surface(
-            js_source.as_deref(),
-            &surface_locale,
-            DESKTOP_NOTICE_PIXELS,
-            "dashboard notice",
-            surfaces::PanelSurface::new::<surfaces::DashboardNoticeRoot>,
-        );
 
         let mic_muted_rgba = MicIcon::Muted
             .decode_pixmap()
@@ -1453,20 +1481,31 @@ impl LiveOpenVrSession {
             pointer_right,
             pointer_visible: [false, false],
             desktop_tab,
-            dashboard_surface,
-            tooltip_surface,
-            notification_surface,
-            splash_surface,
-            notice_surface,
+            dashboard_surface: None,
+            tooltip_surface: None,
+            notification_surface: None,
+            splash_surface: None,
+            notice_surface: None,
             notice_showing: false,
+            notifications_needs_clear: false,
+            last_dashboard_rgba: None,
+            dashboard_needs_upload: false,
             js_source,
             surface_locale,
             mic_muted_rgba,
             mic_unmuted_rgba,
             #[cfg(windows)]
-            uploader_1024: None,
+            d3d_seed: None,
             #[cfg(windows)]
-            uploader_512: None,
+            uploader_dashboard: None,
+            #[cfg(windows)]
+            uploader_tooltip: None,
+            #[cfg(windows)]
+            uploader_notifications: None,
+            #[cfg(windows)]
+            uploader_mic: None,
+            #[cfg(windows)]
+            uploader_splash: None,
             #[cfg(windows)]
             uploader_desktop: None,
             desktop_scale: [
@@ -1476,12 +1515,142 @@ impl LiveOpenVrSession {
         })
     }
 
+    fn ensure_dashboard_handle(&mut self) -> bool {
+        if self.dashboard.is_some() {
+            return true;
+        }
+        match self
+            .host
+            .find_or_create_overlay(DASHBOARD_OVERLAY_KEY, DASHBOARD_OVERLAY_NAME)
+            .and_then(|h| {
+                h.set_width(DASHBOARD_WIDTH_METERS)?;
+                h.set_premultiplied(true)?;
+                Ok(h)
+            }) {
+            Ok(h) => {
+                self.dashboard = Some(h);
+                self.dashboard_needs_upload = true;
+                if self.last_dashboard_rgba.is_none()
+                    && let Some(surface) = &mut self.dashboard_surface
+                {
+                    surface.surface_mut().suspend();
+                }
+                true
+            }
+            Err(err) => {
+                log::warn!("create dashboard overlay handle failed: {err}");
+                false
+            }
+        }
+    }
+
+    fn ensure_dashboard_surface(
+        &mut self,
+        state: &OverlayAppState,
+    ) -> Option<&mut surfaces::OverlaySurface> {
+        if self.dashboard_surface.is_none() {
+            self.dashboard_surface = Self::init_surface(
+                self.js_source.as_deref(),
+                &self.surface_locale,
+                DASHBOARD_PIXELS,
+                "dashboard",
+                surfaces::PanelSurface::new::<surfaces::DashboardRoot>,
+            );
+            if let Some(surface) = &self.dashboard_surface {
+                surface.push_dashboard(state);
+            }
+            self.last_dashboard_rgba = None;
+            self.dashboard_needs_upload = true;
+        }
+        self.dashboard_surface.as_mut()
+    }
+
+    fn ensure_tooltip_surface(
+        &mut self,
+        state: &OverlayAppState,
+        text: Option<String>,
+    ) -> Option<&mut surfaces::OverlaySurface> {
+        if self.tooltip_surface.is_none() {
+            self.tooltip_surface = Self::init_surface(
+                self.js_source.as_deref(),
+                &self.surface_locale,
+                TOOLTIP_PIXELS,
+                "tooltip",
+                surfaces::PanelSurface::new::<surfaces::TooltipRoot>,
+            );
+            if let Some(surface) = &self.tooltip_surface {
+                surface.push_tooltip(state, text);
+            }
+        }
+        self.tooltip_surface.as_mut()
+    }
+
+    fn ensure_notification_surface(
+        &mut self,
+        state: &OverlayAppState,
+        items: &[NotificationItem],
+    ) -> Option<&mut surfaces::OverlaySurface> {
+        if self.notification_surface.is_none() {
+            self.notification_surface = Self::init_surface(
+                self.js_source.as_deref(),
+                &self.surface_locale,
+                DASHBOARD_PIXELS,
+                "notification",
+                surfaces::PanelSurface::new::<surfaces::NotificationRoot>,
+            );
+            if let Some(surface) = &self.notification_surface {
+                surface.push_notifications(state, items);
+            }
+        }
+        self.notification_surface.as_mut()
+    }
+
+    fn ensure_splash_surface(
+        &mut self,
+        state: &OverlayAppState,
+    ) -> Option<&mut surfaces::OverlaySurface> {
+        if self.splash_surface.is_none() {
+            self.splash_surface = Self::init_surface(
+                self.js_source.as_deref(),
+                &self.surface_locale,
+                SPLASH_PIXELS,
+                "splash",
+                surfaces::PanelSurface::new::<surfaces::SplashRoot>,
+            );
+            if let Some(surface) = &self.splash_surface {
+                surface.push_splash(state);
+            }
+        }
+        self.splash_surface.as_mut()
+    }
+
+    fn ensure_notice_surface(
+        &mut self,
+        state: &OverlayAppState,
+    ) -> Option<&mut surfaces::OverlaySurface> {
+        if self.notice_surface.is_none() {
+            self.notice_surface = Self::init_surface(
+                self.js_source.as_deref(),
+                &self.surface_locale,
+                DESKTOP_NOTICE_PIXELS,
+                "dashboard notice",
+                surfaces::PanelSurface::new::<surfaces::DashboardNoticeRoot>,
+            );
+            if let Some(surface) = &self.notice_surface {
+                surface.push_dashboard_notice(state, None);
+            }
+        }
+        self.notice_surface.as_mut()
+    }
+
     fn rebuild_js_surfaces(&mut self, locale: &str) {
         let normalized = normalize_bcp47_locale(locale);
         self.surface_locale = normalized.to_owned();
         let Some(source) = self.js_source.as_deref() else {
             return;
         };
+        self.last_dashboard_rgba = None;
+        self.dashboard_needs_upload = true;
         let specs: [(&mut Option<surfaces::OverlaySurface>, [u32; 2], &str); 5] = [
             (&mut self.dashboard_surface, DASHBOARD_PIXELS, "dashboard"),
             (&mut self.tooltip_surface, TOOLTIP_PIXELS, "tooltip"),
@@ -1498,6 +1667,9 @@ impl LiveOpenVrSession {
             ),
         ];
         for (slot, pixels, label) in specs {
+            if slot.is_none() {
+                continue;
+            }
             match JsOverlayPanel::from_source(source.to_owned(), pixels, normalized) {
                 Ok(panel) => *slot = Some(surfaces::OverlaySurface::Js(panel)),
                 Err(err) => {
@@ -1531,8 +1703,36 @@ impl LiveOpenVrSession {
         self.hide_pointer_dots();
     }
 
+    #[cfg(windows)]
+    fn ensure_uploader<'a>(
+        host: &openvr_overlay::MultiOverlayHost,
+        d3d_seed: &mut Option<openvr_overlay::D3d11Uploader>,
+        uploader: &'a mut Option<openvr_overlay::D3d11Uploader>,
+        pixels: [u32; 2],
+    ) -> Result<&'a mut openvr_overlay::D3d11Uploader, String> {
+        match uploader {
+            Some(existing) => {
+                existing.resize(pixels)?;
+                Ok(existing)
+            }
+            None => {
+                let seed = match d3d_seed {
+                    Some(seed) => seed,
+                    None => {
+                        let adapter = host.adapter_index()?;
+                        let created = openvr_overlay::D3d11Uploader::for_adapter(adapter, [1, 1])?;
+                        d3d_seed.insert(created)
+                    }
+                };
+                let created = seed.clone_for_pixels(pixels)?;
+                Ok(uploader.insert(created))
+            }
+        }
+    }
+
     fn upload_rgba(
         #[cfg(windows)] host: &openvr_overlay::MultiOverlayHost,
+        #[cfg(windows)] d3d_seed: &mut Option<openvr_overlay::D3d11Uploader>,
         #[cfg(windows)] uploader: &mut Option<openvr_overlay::D3d11Uploader>,
         handle: &mut openvr_overlay::OverlaySurfaceHandle,
         rgba: &[u8],
@@ -1540,17 +1740,7 @@ impl LiveOpenVrSession {
     ) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let up = match uploader {
-                Some(existing) => {
-                    existing.resize(pixels)?;
-                    existing
-                }
-                None => {
-                    let adapter = host.adapter_index()?;
-                    let created = openvr_overlay::D3d11Uploader::for_adapter(adapter, pixels)?;
-                    uploader.insert(created)
-                }
-            };
+            let up = Self::ensure_uploader(host, d3d_seed, uploader, pixels)?;
             let tex = up.upload_rgba_single(rgba, handle.submitted_texture())?;
             handle.set_texture(tex)
         }
@@ -1558,6 +1748,63 @@ impl LiveOpenVrSession {
         {
             handle.set_raw(rgba, pixels[0], pixels[1], 4)
         }
+    }
+
+    fn render_and_upload_dashboard(&mut self, state: &OverlayAppState) -> bool {
+        if !self.ensure_dashboard_handle() {
+            return false;
+        }
+        if self.ensure_dashboard_surface(state).is_none() {
+            return false;
+        }
+        let (Some(surface), Some(handle)) = (&mut self.dashboard_surface, &mut self.dashboard)
+        else {
+            return false;
+        };
+        let pixels = surface.pixels();
+        match surface.surface_mut().render() {
+            Ok(Some(rgba)) => {
+                self.last_dashboard_rgba = Some(rgba.to_vec());
+                if let Err(err) = Self::upload_rgba(
+                    #[cfg(windows)]
+                    &self.host,
+                    #[cfg(windows)]
+                    &mut self.d3d_seed,
+                    #[cfg(windows)]
+                    &mut self.uploader_dashboard,
+                    handle,
+                    rgba,
+                    pixels,
+                ) {
+                    log::warn!("dashboard texture upload failed: {err}");
+                } else {
+                    self.dashboard_needs_upload = false;
+                }
+            }
+            Ok(None) => {
+                if self.dashboard_needs_upload
+                    && let Some(cached) = self.last_dashboard_rgba.as_deref()
+                {
+                    if let Err(err) = Self::upload_rgba(
+                        #[cfg(windows)]
+                        &self.host,
+                        #[cfg(windows)]
+                        &mut self.d3d_seed,
+                        #[cfg(windows)]
+                        &mut self.uploader_dashboard,
+                        handle,
+                        cached,
+                        pixels,
+                    ) {
+                        log::warn!("dashboard cached texture upload failed: {err}");
+                    } else {
+                        self.dashboard_needs_upload = false;
+                    }
+                }
+            }
+            Err(err) => log::warn!("dashboard surface render failed: {err}"),
+        }
+        self.dashboard.is_some() && !self.dashboard_needs_upload
     }
 }
 
@@ -1572,8 +1819,9 @@ pub struct OverlayRuntime {
     openvr_ready: bool,
     interact_down: [bool; 2],
     interact_queue: VecDeque<[bool; 2]>,
-    pending_open_dashboard: Option<ControllerRole>,
+    pending_open_dashboard: Option<(ControllerRole, Instant)>,
     shutdown: bool,
+    shutdown_flag: Arc<AtomicBool>,
     next_openvr_attempt: Option<Instant>,
     dashboard: DashboardOverlayState,
     tooltip: TooltipOverlayState,
@@ -1613,6 +1861,7 @@ impl OverlayRuntime {
             interact_queue: VecDeque::new(),
             pending_open_dashboard: None,
             shutdown: false,
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
             next_openvr_attempt: None,
             dashboard,
             tooltip,
@@ -1710,22 +1959,65 @@ impl OverlayRuntime {
         let Some(transform) = self.dashboard.open(head.as_ref(), hand.as_ref()) else {
             return false;
         };
-        self.pending_open_dashboard = None;
-        self.tooltip.force_hide();
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr {
-            if let Some(handle) = &mut session.dashboard {
+            if let Some(surface) = &session.dashboard_surface {
+                surface.push_dashboard(&self.latest_state);
+            }
+            session.dashboard_needs_upload = true;
+            if !session.render_and_upload_dashboard(&self.latest_state) {
+                session.clear_dashboard_pointer();
+                if let Some(surface) = &mut session.dashboard_surface {
+                    surface.surface_mut().suspend();
+                }
+                session.last_dashboard_rgba = None;
+                session.dashboard_needs_upload = true;
+                if let Some(handle) = &mut session.dashboard {
+                    let _ = handle.hide();
+                    let _ = handle.set_alpha(1.0);
+                }
+                self.dashboard.force_close();
+                return false;
+            }
+            if let Some(handle) = &session.dashboard {
+                if let Err(err) = handle.set_alpha(1.0) {
+                    log::warn!("reset dashboard alpha failed: {err}");
+                }
                 if let Err(err) = handle
                     .set_transform_absolute(openvr_overlay::TRACKING_UNIVERSE_STANDING, &transform)
                 {
                     log::warn!("set dashboard transform failed: {err}");
                 }
-                if let Err(err) = handle.show() {
-                    log::warn!("show dashboard overlay failed: {err}");
+            }
+            let shown = if let Some(handle) = &mut session.dashboard {
+                match handle.show() {
+                    Ok(()) => true,
+                    Err(err) => {
+                        log::warn!("show dashboard overlay failed: {err}");
+                        false
+                    }
                 }
+            } else {
+                false
+            };
+            if !shown {
+                session.clear_dashboard_pointer();
+                if let Some(surface) = &mut session.dashboard_surface {
+                    surface.surface_mut().suspend();
+                }
+                session.last_dashboard_rgba = None;
+                session.dashboard_needs_upload = true;
+                if let Some(handle) = &mut session.dashboard {
+                    let _ = handle.hide();
+                    let _ = handle.set_alpha(1.0);
+                }
+                self.dashboard.force_close();
+                return false;
             }
             session.host.trigger_haptic_pulse(role.into(), 65535);
         }
+        self.pending_open_dashboard = None;
+        self.tooltip.force_hide();
         let _ = transform;
         true
     }
@@ -1734,8 +2026,10 @@ impl OverlayRuntime {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
                 OverlayCommand::OpenDashboard { role } => {
-                    if !self.try_open_dashboard_now(role) && self.enabled && self.openvr_ready {
-                        self.pending_open_dashboard = Some(role);
+                    if !self.try_open_dashboard_now(role) && self.enabled {
+                        self.pending_open_dashboard =
+                            Some((role, now + PENDING_OPEN_DASHBOARD_TIMEOUT));
+                        self.next_openvr_attempt = None;
                     }
                 }
                 OverlayCommand::CloseDashboard => {
@@ -1759,24 +2053,25 @@ impl OverlayRuntime {
                                 session.host.trigger_haptic_pulse(role.into(), 65535);
                             }
                         }
-                    } else if self.pending_open_dashboard.is_some() {
-                        self.pending_open_dashboard = None;
-                    } else if !self.try_open_dashboard_now(role)
-                        && self.enabled
-                        && self.openvr_ready
-                    {
-                        self.pending_open_dashboard = Some(role);
+                    } else if !self.try_open_dashboard_now(role) && self.enabled {
+                        self.pending_open_dashboard =
+                            Some((role, now + PENDING_OPEN_DASHBOARD_TIMEOUT));
+                        self.next_openvr_attempt = None;
                     }
                 }
                 OverlayCommand::ShowTooltip { text } => {
                     self.tooltip.set_text(text, now);
                 }
                 OverlayCommand::AddNotification {
+                    id,
                     message,
                     duration,
+                    immediate,
                     reply,
                 } => {
-                    let id = self.notifications.add_notification(message, duration, now);
+                    let id = self
+                        .notifications
+                        .add_notification_with_options(id, message, duration, immediate, now);
                     if let Some(tx) = reply {
                         let _ = tx.send(id);
                     }
@@ -1796,6 +2091,7 @@ impl OverlayRuntime {
                     if let Some(session) = &mut self.openvr
                         && let Some(handle) = &mut session.splash
                     {
+                        let _ = handle.set_alpha(0.0);
                         let _ = handle.show();
                     }
                 }
@@ -1922,25 +2218,6 @@ impl OverlayRuntime {
             Ok(mut session) => {
                 log::info!("OpenVR overlay session active");
                 self.mic_mute.reset_uploaded_state();
-                if let Some(surface) = &session.dashboard_surface {
-                    surface.push_dashboard(&self.latest_state);
-                }
-                if let Some(surface) = &session.tooltip_surface {
-                    surface
-                        .push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
-                }
-                if let Some(surface) = &session.notification_surface {
-                    surface.push_notifications(
-                        &self.latest_state,
-                        &self.notifications.queue().active(),
-                    );
-                }
-                if let Some(surface) = &session.splash_surface {
-                    surface.push_splash(&self.latest_state);
-                }
-                if let Some(surface) = &session.notice_surface {
-                    surface.push_dashboard_notice(&self.latest_state, None);
-                }
                 if self.mic_mute.is_enabled()
                     && let Some(handle) = &mut session.mic_mute
                 {
@@ -1954,7 +2231,14 @@ impl OverlayRuntime {
             }
             Err(err) => {
                 log::debug!("OpenVR overlay session unavailable (retrying): {err}");
-                self.next_openvr_attempt = Some(now + self.config.retry_interval);
+                let retry_delay = if self.pending_open_dashboard.is_some() {
+                    self.config
+                        .retry_interval
+                        .min(PENDING_OPENVR_RETRY_INTERVAL)
+                } else {
+                    self.config.retry_interval
+                };
+                self.next_openvr_attempt = Some(now + retry_delay);
             }
         }
     }
@@ -1967,16 +2251,24 @@ impl OverlayRuntime {
         let Some(session) = &mut self.openvr else {
             return;
         };
-        let Some((tab_main, _)) = &mut session.desktop_tab else {
-            return;
+        let (open, ray, scroll) = {
+            let Some((tab_main, _)) = &mut session.desktop_tab else {
+                return;
+            };
+            let open = session.host.is_dashboard_visible() && tab_main.is_active_dashboard();
+            let (ray, scroll) = tab_main.poll_dashboard_input(open, session.desktop_scale);
+            (open, ray, scroll)
         };
-        let open = session.host.is_dashboard_visible() && tab_main.is_active_dashboard();
-        let (ray, scroll) = tab_main.poll_dashboard_input(open, session.desktop_scale);
         if !open {
             if let Some(mirror) = &mut self.desktop_mirror {
                 let _ = mirror.pointer(None, false, 0.0);
             }
-            if let Some(notice) = &mut session.notice_surface {
+            if session.notice_showing {
+                session.notice_showing = false;
+                if let Some(notice) = &mut session.notice_surface {
+                    notice.surface_mut().suspend();
+                }
+            } else if let Some(notice) = &mut session.notice_surface {
                 notice.surface_mut().cancel_input();
             }
             return;
@@ -2001,13 +2293,21 @@ impl OverlayRuntime {
             ];
             if session.desktop_scale != notice_scale {
                 session.desktop_scale = notice_scale;
-                let _ = tab_main.set_mouse_scale(notice_scale);
+                if let Some((tab_main, _)) = &mut session.desktop_tab {
+                    let _ = tab_main.set_mouse_scale(notice_scale);
+                }
             }
-            if let Some(notice) = &mut session.notice_surface {
+            let created = session.notice_surface.is_none();
+            let _ = session.ensure_notice_surface(&self.latest_state);
+            if let (Some((tab_main, _)), Some(notice)) =
+                (&mut session.desktop_tab, &mut session.notice_surface)
+            {
                 if !session.notice_showing {
                     session.notice_showing = true;
-                    notice.surface_mut().suspend();
-                    notice.push_dashboard_notice(&self.latest_state, None);
+                    if !created {
+                        notice.surface_mut().suspend();
+                        notice.push_dashboard_notice(&self.latest_state, None);
+                    }
                 }
                 notice.surface_mut().point([ray, None], true);
                 let pixels = notice.pixels();
@@ -2016,6 +2316,8 @@ impl OverlayRuntime {
                         if let Err(err) = LiveOpenVrSession::upload_rgba(
                             #[cfg(windows)]
                             &session.host,
+                            #[cfg(windows)]
+                            &mut session.d3d_seed,
                             #[cfg(windows)]
                             &mut session.uploader_desktop,
                             tab_main,
@@ -2039,7 +2341,7 @@ impl OverlayRuntime {
         if session.notice_showing {
             session.notice_showing = false;
             if let Some(notice) = &mut session.notice_surface {
-                notice.surface_mut().cancel_input();
+                notice.surface_mut().suspend();
             }
         }
         if let Err(err) = mirror.pointer(
@@ -2054,21 +2356,25 @@ impl OverlayRuntime {
         }
         match mirror.frame() {
             Ok(Some(frame)) => {
-                let next_scale = [frame.size[0] as f32, frame.size[1] as f32];
-                if next_scale != session.desktop_scale {
-                    session.desktop_scale = next_scale;
-                    let _ = tab_main.set_mouse_scale(next_scale);
-                }
-                if let Err(err) = LiveOpenVrSession::upload_rgba(
-                    #[cfg(windows)]
-                    &session.host,
-                    #[cfg(windows)]
-                    &mut session.uploader_desktop,
-                    tab_main,
-                    frame.rgba,
-                    frame.size,
-                ) {
-                    log::warn!("desktop mirror texture upload failed: {err}");
+                if let Some((tab_main, _)) = &mut session.desktop_tab {
+                    let next_scale = [frame.size[0] as f32, frame.size[1] as f32];
+                    if next_scale != session.desktop_scale {
+                        session.desktop_scale = next_scale;
+                        let _ = tab_main.set_mouse_scale(next_scale);
+                    }
+                    if let Err(err) = LiveOpenVrSession::upload_rgba(
+                        #[cfg(windows)]
+                        &session.host,
+                        #[cfg(windows)]
+                        &mut session.d3d_seed,
+                        #[cfg(windows)]
+                        &mut session.uploader_desktop,
+                        tab_main,
+                        frame.rgba,
+                        frame.size,
+                    ) {
+                        log::warn!("desktop mirror texture upload failed: {err}");
+                    }
                 }
             }
             Ok(None) => {}
@@ -2084,8 +2390,13 @@ impl OverlayRuntime {
     ///
     /// Returns `true` while the runtime should continue running and `false` once shut down.
     pub fn step(&mut self, now: Instant) -> bool {
+        if self.shutdown_flag.load(Ordering::Acquire) {
+            self.shutdown = true;
+            return false;
+        }
         self.drain_commands(now);
-        if self.shutdown {
+        if self.shutdown || self.shutdown_flag.load(Ordering::Acquire) {
+            self.shutdown = true;
             return false;
         }
         self.sync_app_state(now);
@@ -2103,8 +2414,12 @@ impl OverlayRuntime {
             }
         }
 
-        if let Some(role) = self.pending_open_dashboard {
-            let _ = self.try_open_dashboard_now(role);
+        if let Some((role, deadline)) = self.pending_open_dashboard {
+            if now > deadline {
+                self.pending_open_dashboard = None;
+            } else {
+                let _ = self.try_open_dashboard_now(role);
+            }
         }
 
         let head = self.current_head_pose();
@@ -2124,10 +2439,26 @@ impl OverlayRuntime {
         if let Some(session) = &mut self.openvr {
             if dashboard_closed {
                 session.clear_dashboard_pointer();
+                if let Some(surface) = &mut session.dashboard_surface {
+                    surface.surface_mut().suspend();
+                }
+                session.last_dashboard_rgba = None;
+                session.dashboard_needs_upload = true;
                 if let Some(handle) = &mut session.dashboard {
                     let _ = handle.hide();
-                    let _ = handle.clear_texture();
+                    let _ = handle.set_alpha(1.0);
                 }
+            }
+            if let DashboardPhase::Closing { close_at, .. } = self.dashboard.phase()
+                && let Some(handle) = &session.dashboard
+            {
+                let total = self.config.dashboard_close_delay.as_secs_f32();
+                let alpha = if total > 0.0 {
+                    (close_at.saturating_duration_since(now).as_secs_f32() / total).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let _ = handle.set_alpha(alpha);
             }
             if self.dashboard.is_open() {
                 let mut hit_uvs: [Option<[f32; 2]>; 2] = [None, None];
@@ -2222,28 +2553,8 @@ impl OverlayRuntime {
             } else if session.pointer_visible.iter().any(|&v| v) {
                 session.hide_pointer_dots();
             }
-            if self.dashboard.is_visible()
-                && let (Some(surface), Some(handle)) =
-                    (&mut session.dashboard_surface, &mut session.dashboard)
-            {
-                let pixels = surface.pixels();
-                match surface.surface_mut().render() {
-                    Ok(Some(rgba)) => {
-                        if let Err(err) = LiveOpenVrSession::upload_rgba(
-                            #[cfg(windows)]
-                            &session.host,
-                            #[cfg(windows)]
-                            &mut session.uploader_1024,
-                            handle,
-                            rgba,
-                            pixels,
-                        ) {
-                            log::warn!("dashboard texture upload failed: {err}");
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => log::warn!("dashboard surface render failed: {err}"),
-                }
+            if self.dashboard.is_visible() {
+                let _ = session.render_and_upload_dashboard(&self.latest_state);
             }
             let mut drained_actions = Vec::new();
             for surface in [
@@ -2292,15 +2603,21 @@ impl OverlayRuntime {
         let _ = tip_update;
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr {
-            if tip_update.text_changed
-                && let Some(surface) = &session.tooltip_surface
-            {
-                surface.push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
+            if self.tooltip.is_shown() {
+                let created = session.tooltip_surface.is_none();
+                let _ = session.ensure_tooltip_surface(
+                    &self.latest_state,
+                    self.tooltip.text().map(str::to_owned),
+                );
+                if !created
+                    && tip_update.text_changed
+                    && let Some(surface) = &session.tooltip_surface
+                {
+                    surface
+                        .push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
+                }
             }
             if let Some(handle) = &mut session.tooltip {
-                if let Some(show) = tip_update.visibility_changed {
-                    let _ = if show { handle.show() } else { handle.hide() };
-                }
                 if let Some(width) = tip_update.width_meters {
                     let _ = handle.set_width(width);
                 }
@@ -2320,7 +2637,9 @@ impl OverlayRuntime {
                                 #[cfg(windows)]
                                 &session.host,
                                 #[cfg(windows)]
-                                &mut session.uploader_512,
+                                &mut session.d3d_seed,
+                                #[cfg(windows)]
+                                &mut session.uploader_tooltip,
                                 handle,
                                 rgba,
                                 pixels,
@@ -2330,6 +2649,14 @@ impl OverlayRuntime {
                         Err(err) => log::warn!("tooltip surface render failed: {err}"),
                     }
                 }
+                if let Some(show) = tip_update.visibility_changed {
+                    let _ = if show { handle.show() } else { handle.hide() };
+                }
+            }
+            if tip_update.visibility_changed == Some(false)
+                && let Some(surface) = &mut session.tooltip_surface
+            {
+                surface.surface_mut().suspend();
             }
         }
 
@@ -2348,11 +2675,23 @@ impl OverlayRuntime {
                 .tick(head.as_ref(), live_notif_transform.as_ref(), now);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr {
-            if notif_update.changed
+            let queue_empty = self.notifications.queue().is_empty();
+            if !queue_empty {
+                session.notifications_needs_clear = false;
+                let active_items = self.notifications.queue().active();
+                let created = session.notification_surface.is_none();
+                let _ = session.ensure_notification_surface(&self.latest_state, &active_items);
+                if !created
+                    && notif_update.changed
+                    && let Some(surface) = &session.notification_surface
+                {
+                    surface.push_notifications(&self.latest_state, &active_items);
+                }
+            } else if notif_update.changed
                 && let Some(surface) = &session.notification_surface
             {
-                surface
-                    .push_notifications(&self.latest_state, &self.notifications.queue().active());
+                surface.push_notifications(&self.latest_state, &[]);
+                session.notifications_needs_clear = true;
             }
             if let Some(handle) = &mut session.notifications {
                 if let Some(transform) = notif_update.transform {
@@ -2361,23 +2700,75 @@ impl OverlayRuntime {
                         &transform,
                     );
                 }
-                if let Some(surface) = &mut session.notification_surface {
-                    let pixels = surface.pixels();
-                    match surface.surface_mut().render() {
-                        Ok(Some(rgba)) => {
-                            let _ = LiveOpenVrSession::upload_rgba(
-                                #[cfg(windows)]
-                                &session.host,
-                                #[cfg(windows)]
-                                &mut session.uploader_1024,
-                                handle,
-                                rgba,
-                                pixels,
-                            );
+                if !queue_empty {
+                    if let Some(surface) = &mut session.notification_surface {
+                        let pixels = surface.pixels();
+                        match surface.surface_mut().render() {
+                            Ok(Some(rgba)) => {
+                                if let Err(err) = LiveOpenVrSession::upload_rgba(
+                                    #[cfg(windows)]
+                                    &session.host,
+                                    #[cfg(windows)]
+                                    &mut session.d3d_seed,
+                                    #[cfg(windows)]
+                                    &mut session.uploader_notifications,
+                                    handle,
+                                    rgba,
+                                    pixels,
+                                ) {
+                                    log::warn!("notification texture upload failed: {err}");
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => log::warn!("notification surface render failed: {err}"),
                         }
-                        Ok(None) => {}
-                        Err(err) => log::warn!("notification surface render failed: {err}"),
                     }
+                } else if session.notifications_needs_clear {
+                    let mut cleared = false;
+                    if let Some(surface) = &mut session.notification_surface {
+                        let pixels = surface.pixels();
+                        match surface.surface_mut().render() {
+                            Ok(Some(rgba)) => {
+                                match LiveOpenVrSession::upload_rgba(
+                                    #[cfg(windows)]
+                                    &session.host,
+                                    #[cfg(windows)]
+                                    &mut session.d3d_seed,
+                                    #[cfg(windows)]
+                                    &mut session.uploader_notifications,
+                                    handle,
+                                    rgba,
+                                    pixels,
+                                ) {
+                                    Ok(()) => cleared = true,
+                                    Err(err) => {
+                                        log::warn!(
+                                            "notification clear texture upload failed: {err}"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => log::warn!("notification surface render failed: {err}"),
+                        }
+                    } else {
+                        cleared = true;
+                    }
+                    #[cfg(windows)]
+                    if !cleared && handle.clear_texture().is_ok() {
+                        cleared = true;
+                    }
+                    if let Some(surface) = &mut session.notification_surface {
+                        surface.surface_mut().suspend();
+                    }
+                    if cleared {
+                        session.notifications_needs_clear = false;
+                    }
+                }
+            } else if queue_empty && session.notifications_needs_clear {
+                session.notifications_needs_clear = false;
+                if let Some(surface) = &mut session.notification_surface {
+                    surface.surface_mut().suspend();
                 }
             }
         }
@@ -2399,7 +2790,9 @@ impl OverlayRuntime {
                             #[cfg(windows)]
                             &session.host,
                             #[cfg(windows)]
-                            &mut session.uploader_512,
+                            &mut session.d3d_seed,
+                            #[cfg(windows)]
+                            &mut session.uploader_mic,
                             handle,
                             rgba,
                             [*w, *h],
@@ -2428,39 +2821,56 @@ impl OverlayRuntime {
             .splash
             .tick(head.as_ref(), live_splash_transform.as_ref(), now);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-        if let Some(session) = &mut self.openvr
-            && let Some(handle) = &mut session.splash
-        {
-            if let Some(show) = splash_update.visibility_changed {
-                let _ = if show {
-                    handle.show()
-                } else {
-                    let _ = handle.hide();
-                    handle.clear_texture()
-                };
+        if let Some(session) = &mut self.openvr {
+            if self.splash.is_active() {
+                let _ = session.ensure_splash_surface(&self.latest_state);
             }
-            if let Some(transform) = splash_update.transform {
-                let _ = handle
-                    .set_transform_absolute(openvr_overlay::TRACKING_UNIVERSE_STANDING, &transform);
-            }
-            if self.splash.is_active()
-                && let Some(surface) = &mut session.splash_surface
-            {
-                let pixels = surface.pixels();
-                match surface.surface_mut().render() {
-                    Ok(Some(rgba)) => {
-                        let _ = LiveOpenVrSession::upload_rgba(
-                            #[cfg(windows)]
-                            &session.host,
-                            #[cfg(windows)]
-                            &mut session.uploader_1024,
-                            handle,
-                            rgba,
-                            pixels,
-                        );
+            if let Some(handle) = &mut session.splash {
+                if self.splash.is_active() {
+                    let _ = handle.set_alpha(splash_update.alpha);
+                }
+                if let Some(transform) = splash_update.transform {
+                    let _ = handle.set_transform_absolute(
+                        openvr_overlay::TRACKING_UNIVERSE_STANDING,
+                        &transform,
+                    );
+                }
+                if self.splash.is_active()
+                    && let Some(surface) = &mut session.splash_surface
+                {
+                    let pixels = surface.pixels();
+                    match surface.surface_mut().render() {
+                        Ok(Some(rgba)) => {
+                            let _ = LiveOpenVrSession::upload_rgba(
+                                #[cfg(windows)]
+                                &session.host,
+                                #[cfg(windows)]
+                                &mut session.d3d_seed,
+                                #[cfg(windows)]
+                                &mut session.uploader_splash,
+                                handle,
+                                rgba,
+                                pixels,
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => log::warn!("splash surface render failed: {err}"),
                     }
-                    Ok(None) => {}
-                    Err(err) => log::warn!("splash surface render failed: {err}"),
+                }
+                if let Some(show) = splash_update.visibility_changed {
+                    let _ = if show {
+                        handle.show()
+                    } else {
+                        let _ = handle.hide();
+                        handle.clear_texture()
+                    };
+                }
+            }
+            if splash_update.visibility_changed == Some(false) {
+                session.splash_surface = None;
+                #[cfg(windows)]
+                {
+                    session.uploader_splash = None;
                 }
             }
         }
@@ -2497,15 +2907,19 @@ impl OverlayRuntime {
         command_capacity: usize,
     ) -> Result<OverlayRuntimeHandle, String> {
         let (cmd_tx, cmd_rx) = command_channel(command_capacity);
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let thread_shutdown = Arc::clone(&shutdown_flag);
         let join = std::thread::Builder::new()
             .name("oyasumi-vr-overlay".into())
             .spawn(move || {
                 let mut runtime = OverlayRuntime::new(config, state_rx, cmd_rx);
+                runtime.shutdown_flag = thread_shutdown;
                 runtime.run_blocking();
             })
             .map_err(|e| format!("spawn overlay runtime thread: {e}"))?;
         Ok(OverlayRuntimeHandle {
             command_tx: cmd_tx,
+            shutdown_flag,
             join: Some(join),
         })
     }
@@ -2514,6 +2928,7 @@ impl OverlayRuntime {
 /// Thread-safe handle to a spawned [`OverlayRuntime`] thread.
 pub struct OverlayRuntimeHandle {
     command_tx: mpsc::Sender<OverlayCommand>,
+    shutdown_flag: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -2531,6 +2946,7 @@ impl OverlayRuntimeHandle {
 
     /// Request shutdown and wait for the overlay thread to exit cleanly.
     pub fn shutdown(mut self) {
+        self.shutdown_flag.store(true, Ordering::Release);
         let _ = self.command_tx.try_send(OverlayCommand::Shutdown);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -2540,6 +2956,7 @@ impl OverlayRuntimeHandle {
 
 impl Drop for OverlayRuntimeHandle {
     fn drop(&mut self) {
+        self.shutdown_flag.store(true, Ordering::Release);
         let _ = self.command_tx.try_send(OverlayCommand::Shutdown);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -2630,8 +3047,10 @@ mod tests {
         let (reply_tx, mut reply_rx) = oneshot::channel();
         cmd_tx
             .try_send(OverlayCommand::AddNotification {
+                id: None,
                 message: "Sleep Mode Enabled".into(),
                 duration: Some(Duration::from_millis(500)),
+                immediate: false,
                 reply: Some(reply_tx),
             })
             .unwrap();
@@ -2642,11 +3061,11 @@ mod tests {
         assert!(rt.step(t0 + Duration::from_millis(1650)));
         assert!(rt.snapshot().active_notifications.is_empty());
 
-        // 4. Splash shows and expires after 10s.
+        // 4. Splash shows and expires after 7.6s.
         cmd_tx.try_send(OverlayCommand::ShowSplash).unwrap();
         assert!(rt.step(t0 + Duration::from_millis(1700)));
         assert!(rt.snapshot().splash_active);
-        assert!(rt.step(t0 + Duration::from_millis(12000)));
+        assert!(rt.step(t0 + Duration::from_millis(9400)));
         assert!(!rt.snapshot().splash_active);
 
         // 5. Shutdown exits cleanly.
@@ -2944,13 +3363,230 @@ mod tests {
             .unwrap();
         assert!(rt.step(t0));
         assert!(!rt.dashboard.is_open());
-        assert_eq!(rt.pending_open_dashboard, Some(ControllerRole::Right));
+        assert_eq!(
+            rt.pending_open_dashboard,
+            Some((ControllerRole::Right, t0 + Duration::from_secs(3)))
+        );
+
+        // A retry ToggleDashboard while pending refreshes the pending role/deadline instead of cancelling.
+        cmd_tx
+            .try_send(OverlayCommand::ToggleDashboard {
+                role: ControllerRole::Left,
+            })
+            .unwrap();
+        assert!(rt.step(t0 + Duration::from_millis(500)));
+        assert!(!rt.dashboard.is_open());
+        assert_eq!(
+            rt.pending_open_dashboard,
+            Some((ControllerRole::Left, t0 + Duration::from_millis(3500)))
+        );
 
         // Once the first valid head pose arrives, the deferred open fires automatically.
         rt.set_simulated_poses(Some(head_at(0.0, 1.5, 0.0)), None, None);
-        assert!(rt.step(t0 + Duration::from_millis(16)));
+        assert!(rt.step(t0 + Duration::from_millis(516)));
         assert!(rt.dashboard.is_open());
         assert_eq!(rt.pending_open_dashboard, None);
+    }
+
+    #[test]
+    fn pending_open_dashboard_expires_after_three_seconds() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+        let cfg = OverlayRuntimeConfig {
+            enabled: true,
+            require_host_openvr_signal: true,
+            attach_existing_openvr: false,
+            allow_standalone_openvr: false,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+
+        // Toggle arrives even before SetOpenVrActive(true); queued while enabled.
+        cmd_tx
+            .try_send(OverlayCommand::ToggleDashboard {
+                role: ControllerRole::Right,
+            })
+            .unwrap();
+        assert!(rt.step(t0));
+        assert_eq!(
+            rt.pending_open_dashboard,
+            Some((ControllerRole::Right, t0 + Duration::from_secs(3)))
+        );
+
+        // Still pending right at the 3s deadline.
+        assert!(rt.step(t0 + Duration::from_secs(3)));
+        assert_eq!(
+            rt.pending_open_dashboard,
+            Some((ControllerRole::Right, t0 + Duration::from_secs(3)))
+        );
+
+        // Past the 3s deadline, the pending request expires and does not open later.
+        assert!(rt.step(t0 + Duration::from_millis(3001)));
+        assert_eq!(rt.pending_open_dashboard, None);
+
+        rt.set_simulated_poses(Some(head_at(0.0, 1.5, 0.0)), None, None);
+        assert!(rt.step(t0 + Duration::from_millis(3100)));
+        assert!(!rt.dashboard.is_open());
+    }
+
+    #[test]
+    fn dashboard_close_defaults_to_220ms_delay() {
+        assert_eq!(
+            OverlayRuntimeConfig::default().dashboard_close_delay,
+            Duration::from_millis(220)
+        );
+        let t0 = Instant::now();
+        let head = head_at(0.0, 1.6, 0.0);
+        let mut dash = DashboardOverlayState::default();
+        assert!(dash.open(Some(&head), None).is_some());
+        assert!(dash.close(t0));
+        assert!(dash.is_closing());
+        assert!(!dash.tick(t0 + Duration::from_millis(219)));
+        assert!(dash.is_closing());
+        assert!(dash.is_visible());
+        assert!(dash.tick(t0 + Duration::from_millis(220)));
+        assert!(!dash.is_closing());
+        assert!(!dash.is_visible());
+    }
+
+    #[test]
+    fn splash_alpha_fade_curve_and_default_duration() {
+        let approx = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert_eq!(
+            OverlayRuntimeConfig::default().splash_duration,
+            Duration::from_millis(7600)
+        );
+
+        let t0 = Instant::now();
+        let head = head_at(0.0, 1.6, 0.0);
+        let mut splash = SplashOverlayState::default();
+        splash.show_now(t0);
+
+        for (ms, expected) in [
+            (0, 0.0),
+            (199, 0.0),
+            (200, 0.0),
+            (450, 0.5),
+            (700, 1.0),
+            (3000, 1.0),
+            (5600, 1.0),
+            (6350, 0.5),
+            (7100, 0.0),
+            (7599, 0.0),
+        ] {
+            let update = splash.tick(Some(&head), None, t0 + Duration::from_millis(ms));
+            assert!(
+                approx(update.alpha, expected),
+                "at {ms}ms expected alpha {expected}, got {}",
+                update.alpha
+            );
+            assert!(splash.is_active(), "expected splash active at {ms}ms");
+        }
+
+        let end = splash.tick(Some(&head), None, t0 + Duration::from_millis(7600));
+        assert_eq!(end.visibility_changed, Some(false));
+        assert!(approx(end.alpha, 0.0));
+        assert!(!splash.is_active());
+    }
+
+    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+    #[test]
+    fn overlay_icons_and_transparent_fallback_roots_render_at_128px_and_preserve_alpha() {
+        assert_eq!(overlay_icon_stroke_color("white"), "#FFFFFF");
+        assert_eq!(overlay_icon_stroke_color("foreground"), "#FFFFFF");
+
+        for uri in [
+            "asset:/overlay-icon/arrow-left/white",
+            "asset:/overlay-icon/bedtime/foreground",
+        ] {
+            let pixmap = load_overlay_image(uri).unwrap_or_else(|e| panic!("load {uri}: {e}"));
+            assert_eq!((pixmap.width(), pixmap.height()), (128, 128));
+            assert!(pixmap.data().iter().any(|&b| b != 0));
+        }
+
+        // Fallback roots keep outer root container transparent around the centered card.
+        let mut dash = surfaces::PanelSurface::new::<surfaces::DashboardRoot>([256, 256]).unwrap();
+        let dash_rgba = dash.surface.render().unwrap().unwrap();
+        assert_eq!(dash_rgba[3], 0, "DashboardRoot corner must be transparent");
+
+        let mut splash = surfaces::PanelSurface::new::<surfaces::SplashRoot>([256, 256]).unwrap();
+        let splash_rgba = splash.surface.render().unwrap().unwrap();
+        assert_eq!(splash_rgba[3], 0, "SplashRoot corner must be transparent");
+
+        let mut notif =
+            surfaces::PanelSurface::new::<surfaces::NotificationRoot>([256, 256]).unwrap();
+        let empty_notif_rgba = notif.surface.render().unwrap().unwrap();
+        assert!(
+            empty_notif_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 0),
+            "empty NotificationRoot must render fully transparent"
+        );
+        notif.send_json(
+            "notifications",
+            &surfaces::NotificationsPayload {
+                items: vec![NotificationItem {
+                    id: "id-1".into(),
+                    message: "Queued".into(),
+                    duration_ms: 3000,
+                }],
+            },
+        );
+        let notif_rgba = notif.surface.render().unwrap().unwrap();
+        assert_eq!(
+            notif_rgba[3], 0,
+            "NotificationRoot corner must be transparent"
+        );
+        assert!(
+            notif_rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "NotificationRoot with an active item must render a visible card"
+        );
+    }
+
+    #[test]
+    fn queued_open_dashboard_clears_openvr_retry_backoff() {
+        let t0 = Instant::now();
+        let (_state_tx, state_rx) = state_channel();
+        let (cmd_tx, cmd_rx) = command_channel(16);
+        let cfg = OverlayRuntimeConfig {
+            enabled: true,
+            require_host_openvr_signal: true,
+            attach_existing_openvr: false,
+            allow_standalone_openvr: false,
+            ..Default::default()
+        };
+        let mut rt = OverlayRuntime::new(cfg, state_rx, cmd_rx);
+        rt.next_openvr_attempt = Some(t0 + Duration::from_secs(5));
+
+        cmd_tx
+            .try_send(OverlayCommand::ToggleDashboard {
+                role: ControllerRole::Right,
+            })
+            .unwrap();
+        rt.drain_commands(t0);
+        assert_eq!(
+            rt.pending_open_dashboard,
+            Some((ControllerRole::Right, t0 + Duration::from_secs(3)))
+        );
+        assert_eq!(rt.next_openvr_attempt, None);
+    }
+
+    #[test]
+    fn spawned_runtime_shuts_down_even_when_command_channel_is_full() {
+        let (_state_tx, state_rx) = state_channel();
+        let cfg = OverlayRuntimeConfig {
+            enabled: false,
+            active_tick_interval: Duration::from_millis(5),
+            idle_tick_interval: Duration::from_millis(5),
+            ..Default::default()
+        };
+        let handle = OverlayRuntime::spawn(cfg, state_rx, 1).unwrap();
+        // Saturate the single-slot command channel, then shut down via the atomic flag.
+        let _ = handle.try_send(OverlayCommand::ShowTooltip { text: None });
+        handle.shutdown();
     }
 
     #[test]

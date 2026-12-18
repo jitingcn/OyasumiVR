@@ -1,11 +1,26 @@
 import { effect, signal } from "nsh";
+import { t } from "../../i18n";
 import type { SoundEffectConfig } from "../../models/automations";
-import type { NotificationSound } from "../../models/notification-sounds";
+import {
+  getBuiltInNotificationSound,
+  type NotificationSound,
+} from "../../models/notification-sounds";
 import type { NotificationProvider, NotificationType } from "../../models/settings";
-import { appSettings, invokeCore, onCoreEvent, runtimeInfo, showToast, updateAppSettings } from "../foundation";
+import {
+  appSettings,
+  dismissToast,
+  invokeCore,
+  onCoreEvent,
+  onSleepModeChange,
+  runtimeInfo,
+  showToast,
+  updateAppSettings,
+} from "../foundation";
+import { registerSleepDetectorNotificationAdapter } from "../sleep-display";
 
 export interface SendNotificationOptions {
   duration?: number;
+  immediate?: boolean;
   provider?: NotificationProvider;
   sound?: boolean;
   tone?: "default" | "info" | "success" | "warning" | "danger" | "destructive";
@@ -15,25 +30,40 @@ export interface NotificationSocketLike {
   send(data: string): void;
   close(): void;
   readonly isOpen: boolean;
+  readonly isConnecting?: boolean;
+  onOpen?: (listener: () => void) => void;
 }
 
 export type NotificationWebSocketFactory = (url: string) => NotificationSocketLike;
 
 const OVRT_WS_URL = "ws://127.0.0.1:11450/api";
+const MAX_OVRT_PENDING_PACKETS = 8;
+const MAX_TRACKED_DESKTOP_TOASTS = 64;
+const DEFAULT_NOTIFICATION_SOUND = getBuiltInNotificationSound("pebbles");
 
 export const lastOverlayNotificationId = signal<string | null>(null);
 
 const notificationsActive = signal(false);
+const desktopToastExpiries = new Map<string, number>();
+const ovrtPendingPackets: Array<{ id: string; data: string }> = [];
+let ovrtNextPacketId = 0;
 let ovrtEffectInstalled = false;
 let ovrtSocket: NotificationSocketLike | null = null;
 let ovrtSocketFactory: NotificationWebSocketFactory | null = null;
 let stopAddNotificationEvent: (() => void) | null = null;
+let stopSleepModeListener: (() => void) | null = null;
 
 function createDefaultOvrtSocket(url: string): NotificationSocketLike {
   const ws = new WebSocket(url);
   return {
     get isOpen() {
       return ws.readyState === WebSocket.OPEN;
+    },
+    get isConnecting() {
+      return ws.readyState === WebSocket.CONNECTING;
+    },
+    onOpen(listener: () => void) {
+      ws.addEventListener("open", listener);
     },
     send(data: string) {
       if (ws.readyState === WebSocket.OPEN) {
@@ -85,7 +115,25 @@ export function setNotificationProvider(provider: NotificationProvider): Notific
   return provider;
 }
 
+function pruneExpiredDesktopToasts(now = Date.now()): void {
+  for (const [toastId, expiresAt] of desktopToastExpiries) {
+    if (expiresAt <= now) {
+      desktopToastExpiries.delete(toastId);
+    }
+  }
+}
+
+function flushOvrtPendingPackets(): void {
+  if (!ovrtSocket?.isOpen || ovrtPendingPackets.length === 0) return;
+  const queued = ovrtPendingPackets.splice(0, ovrtPendingPackets.length);
+  for (const entry of queued) {
+    if (!ovrtSocket?.isOpen) break;
+    ovrtSocket.send(entry.data);
+  }
+}
+
 function disconnectOvrtSocket(): void {
+  ovrtPendingPackets.length = 0;
   if (!ovrtSocket) return;
   try {
     ovrtSocket.close();
@@ -96,11 +144,17 @@ function disconnectOvrtSocket(): void {
 }
 
 function ensureOvrtSocket(): void {
-  if (ovrtSocket?.isOpen) return;
+  if (ovrtSocket?.isOpen || ovrtSocket?.isConnecting) return;
   disconnectOvrtSocket();
   try {
     const factory = ovrtSocketFactory ?? createDefaultOvrtSocket;
-    ovrtSocket = factory(OVRT_WS_URL);
+    const socket = factory(OVRT_WS_URL);
+    ovrtSocket = socket;
+    socket.onOpen?.(() => {
+      if (ovrtSocket === socket) {
+        flushOvrtPendingPackets();
+      }
+    });
   } catch {
     ovrtSocket = null;
   }
@@ -116,6 +170,10 @@ export async function sendNotification(
   const body = message !== undefined && message.length > 0 ? message : title;
   const displayTitle = message !== undefined && message.length > 0 ? title : "OyasumiVR";
 
+  if (options.sound && provider !== "XSOVERLAY") {
+    void playSound(DEFAULT_NOTIFICATION_SOUND);
+  }
+
   try {
     switch (provider) {
       case "OYASUMIVR": {
@@ -124,6 +182,7 @@ export async function sendNotification(
           {
             message: body,
             duration,
+            ...(options.immediate ? { immediate: true } : {}),
           }
         );
         const id = result?.notificationId ?? null;
@@ -131,6 +190,7 @@ export async function sendNotification(
         return id;
       }
       case "DESKTOP": {
+        pruneExpiredDesktopToasts();
         const mappedTone =
           options.tone === "danger" ? "destructive" : (options.tone ?? "default");
         const toastId = showToast(displayTitle, {
@@ -138,6 +198,15 @@ export async function sendNotification(
           tone: mappedTone,
           timeout: duration,
         });
+        if (toastId) {
+          while (desktopToastExpiries.size >= MAX_TRACKED_DESKTOP_TOASTS) {
+            const oldest = desktopToastExpiries.keys().next().value;
+            if (oldest === undefined) break;
+            desktopToastExpiries.delete(oldest);
+          }
+          const ttlMs = duration > 0 ? duration + 1_000 : 60_000;
+          desktopToastExpiries.set(toastId, Date.now() + ttlMs);
+        }
         return toastId;
       }
       case "XSOVERLAY": {
@@ -161,16 +230,26 @@ export async function sendNotification(
       }
       case "OVRTOOLKIT": {
         ensureOvrtSocket();
-        if (!ovrtSocket?.isOpen) return null;
-        const packet = {
+        if (!ovrtSocket) return null;
+        const serialized = JSON.stringify({
           messageType: "SendNotification",
           json: JSON.stringify({
             title: displayTitle,
             body,
             icon: [],
           }),
-        };
-        ovrtSocket.send(JSON.stringify(packet));
+        });
+        if (ovrtSocket.isOpen) {
+          flushOvrtPendingPackets();
+          ovrtSocket.send(serialized);
+        } else if (ovrtSocket.isConnecting) {
+          if (ovrtPendingPackets.length >= MAX_OVRT_PENDING_PACKETS) {
+            ovrtPendingPackets.shift();
+          }
+          const pendingId = `ovrt-pending-${++ovrtNextPacketId}`;
+          ovrtPendingPackets.push({ id: pendingId, data: serialized });
+          return pendingId;
+        }
         return null;
       }
     }
@@ -182,6 +261,16 @@ export async function sendNotification(
 
 export async function clearOverlayNotification(id: string): Promise<void> {
   if (!id) return;
+  const pendingIdx = ovrtPendingPackets.findIndex((entry) => entry.id === id);
+  if (pendingIdx !== -1) {
+    ovrtPendingPackets.splice(pendingIdx, 1);
+    return;
+  }
+  pruneExpiredDesktopToasts();
+  if (desktopToastExpiries.delete(id)) {
+    dismissToast(id);
+    return;
+  }
   await invokeCore("overlay_clear_notification", { notificationId: id }).catch(() => undefined);
   if (lastOverlayNotificationId() === id) {
     lastOverlayNotificationId.set(null);
@@ -201,6 +290,26 @@ export function initNotificationsService(): void {
       }
     );
   }
+  if (!stopSleepModeListener) {
+    stopSleepModeListener = onSleepModeChange((transition) => {
+      if (!notificationsActive()) return;
+      if (transition.enabled) {
+        if (isNotificationTypeEnabled("SLEEP_MODE_ENABLED")) {
+          void sendNotification(t("notifications.sleepModeEnabled.content"));
+        }
+      } else {
+        if (isNotificationTypeEnabled("SLEEP_MODE_DISABLED")) {
+          void sendNotification(t("notifications.sleepModeDisabled.content"));
+        }
+      }
+    });
+  }
+  registerSleepDetectorNotificationAdapter({
+    sendNotification: (message, durationMs) =>
+      sendNotification(message, undefined, { duration: durationMs }),
+    clearNotification: (id) => clearOverlayNotification(id),
+    playCancelSound: () => playSound(DEFAULT_NOTIFICATION_SOUND),
+  });
   if (!ovrtEffectInstalled) {
     ovrtEffectInstalled = true;
     effect(() => {
@@ -217,9 +326,14 @@ export function initNotificationsService(): void {
 
 export function resetNotificationsForTest(): void {
   notificationsActive.set(false);
+  desktopToastExpiries.clear();
   disconnectOvrtSocket();
+  ovrtNextPacketId = 0;
   ovrtSocketFactory = null;
   stopAddNotificationEvent?.();
   stopAddNotificationEvent = null;
+  stopSleepModeListener?.();
+  stopSleepModeListener = null;
+  registerSleepDetectorNotificationAdapter(null);
   lastOverlayNotificationId.set(null);
 }

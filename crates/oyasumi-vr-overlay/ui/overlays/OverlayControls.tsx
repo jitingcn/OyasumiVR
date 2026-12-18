@@ -1,6 +1,11 @@
-import { Image, split, Text, View, type JSX } from "nsh";
-import { Button as BaseButton, type ButtonProps as BaseButtonProps } from "nsh/base";
-import { Slider, type SliderTone } from "../../../../src/ui/Controls";
+import { cleanup, effect, Image, signal, split, Text, View, type JSX } from "nsh";
+import {
+  Button as BaseButton,
+  type AccessibilityRole,
+  type AccessibilityState,
+  type ButtonProps as BaseButtonProps,
+} from "nsh/base";
+import { Slider } from "../../../../src/ui/Controls";
 import {
   controlMotion,
   controlSize,
@@ -12,10 +17,12 @@ import {
 } from "../../../../src/ui/styles";
 
 export type OverlayIconName =
+  | "arrow-left"
   | "arrow-right"
   | "battery"
   | "battery-charging"
   | "bed"
+  | "bedtime"
   | "clock"
   | "gamepad"
   | "home"
@@ -80,6 +87,132 @@ export function OverlayIcon(props: OverlayIconProps) {
       accessibilityLabel={props.accessibilityLabel}
       role="image"
     />
+  );
+}
+
+export type VrCardActive = "blue" | "red";
+
+export interface VrCardProps {
+  active?: VrCardActive;
+  clickable?: boolean;
+  disabled?: boolean;
+  tooltip?: string;
+  onTooltip?: (text: string | null) => void;
+  onPress?: () => void;
+  accessibilityLabel?: string;
+  accessibilityState?: AccessibilityState;
+  role?: AccessibilityRole;
+  testID?: string;
+  class?: string;
+  children?: JSX.Element;
+}
+
+function vrCardSurfaceClass(active: VrCardActive | undefined, interactive: boolean): string {
+  if (active === "blue") {
+    return interactive
+      ? "bg-overlay-active-blue/90 border border-overlay-active-blue-border hover:border-overlay-active-blue-hover"
+      : "bg-overlay-active-blue/90 border border-overlay-active-blue-border";
+  }
+  if (active === "red") {
+    return interactive
+      ? "bg-overlay-active-red/90 border border-overlay-active-red-border hover:border-overlay-active-red-hover"
+      : "bg-overlay-active-red/90 border border-overlay-active-red-border";
+  }
+  return interactive
+    ? "bg-overlay-card/80 border border-overlay-card-border hover:border-overlay-card-hover"
+    : "bg-overlay-card/80 border border-overlay-card-border";
+}
+
+/** Translucent floating VR card supporting static presentation, pressable tiles, active cyan/red fills, and hover tooltips. */
+export function VrCard(props: VrCardProps) {
+  const hovered = signal(false);
+  let activeTooltip: string | null = null;
+
+  effect(() => {
+    const tip = props.tooltip ?? null;
+    if (hovered() && props.onTooltip && tip !== activeTooltip) {
+      activeTooltip = tip;
+      props.onTooltip(tip);
+    }
+  });
+
+  const handleMouseEnter = () => {
+    hovered.set(true);
+  };
+
+  const handleMouseLeave = () => {
+    hovered.set(false);
+    if (activeTooltip !== null && props.onTooltip) {
+      activeTooltip = null;
+      props.onTooltip(null);
+    }
+  };
+
+  cleanup(() => {
+    hovered.set(false);
+    if (activeTooltip !== null && props.onTooltip) {
+      activeTooltip = null;
+      props.onTooltip(null);
+    }
+  });
+
+  const isClickable = () => Boolean(props.clickable || props.onPress !== undefined);
+
+  return (
+    <If
+      when={isClickable()}
+      else={
+        <View
+          testID={props.testID}
+          role={props.role}
+          accessibilityLabel={props.accessibilityLabel}
+          accessibilityState={props.accessibilityState}
+          onMouseEnter={props.onTooltip ? handleMouseEnter : undefined}
+          onMouseLeave={props.onTooltip ? handleMouseLeave : undefined}
+          class={`rounded-[8px] ${vrCardSurfaceClass(props.active, false)} ${
+            props.disabled ? "opacity-35" : ""
+          } ${props.class ?? ""}`}
+        >
+          {props.children}
+        </View>
+      }
+    >
+      <BaseButton
+        testID={props.testID}
+        role={props.role}
+        disabled={Boolean(props.disabled)}
+        accessibilityLabel={props.accessibilityLabel ?? props.tooltip}
+        accessibilityState={props.accessibilityState}
+        onPress={props.onPress}
+        onMouseEnter={props.onTooltip ? handleMouseEnter : undefined}
+        onMouseLeave={props.onTooltip ? handleMouseLeave : undefined}
+        class={`rounded-[8px] ${vrCardSurfaceClass(props.active, !props.disabled)} ${focusRing} ${controlMotion} ${pressScale} disabled:opacity-35 ${
+          props.disabled ? "opacity-35" : ""
+        } ${props.class ?? ""}`}
+      >
+        {props.children}
+      </BaseButton>
+    </If>
+  );
+}
+
+export interface VrToggleProps {
+  checked: boolean;
+  testID?: string;
+  class?: string;
+}
+
+/** Pill toggle indicator matching original OyasumiVR's white-outline VR toggle. */
+export function VrToggle(props: VrToggleProps) {
+  return (
+    <View
+      testID={props.testID}
+      class={`w-[60px] h-[35px] shrink-0 rounded-full border-[3px] border-foreground flex-row items-center px-[6px] ${controlMotion} ${
+        props.checked ? "opacity-100 justify-end" : "opacity-25 justify-start"
+      } ${props.class ?? ""}`}
+    >
+      <View class="size-[18px] rounded-full bg-foreground" />
+    </View>
   );
 }
 
@@ -273,43 +406,36 @@ export interface OverlayBrightnessSliderProps {
 }
 
 export function OverlayBrightnessSlider(props: OverlayBrightnessSliderProps) {
-  const sliderTone = (): SliderTone => (props.mode === "hardware" ? "overlay-active" : "primary");
   const extractNumber = (val: number | [number, number]): number =>
     Array.isArray(val) ? val[0] : val;
 
   return (
-    <View testID={props.testID} class="gap-1.5">
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 min-w-0">
-          <OverlayIcon
-            name="sun"
-            size={15}
-            tone={props.mode === "hardware" ? "overlay-active" : "primary"}
-          />
-          <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
-            {props.label}
-          </Text>
-        </View>
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <Text class="font-mono text-(length:--type-sm) tabular-nums text-foreground">
-            {`${Math.round(props.value)}%`}
-          </Text>
-          <If when={props.transitioning && props.transitionTarget !== undefined}>
-            <View class="flex-row items-center gap-1">
-              <OverlayIcon name="arrow-right" size={12} tone="muted-foreground" />
-              <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
-                {`${Math.round(props.transitionTarget!)}%`}
-              </Text>
-            </View>
-          </If>
-        </View>
+    <View
+      testID={props.testID}
+      class={`w-full gap-[8px] ${props.disabled ? "opacity-35" : ""}`}
+    >
+      <View class="flex-row items-center justify-center gap-[10px]">
+        <Text class="text-[22px] leading-[28px] font-medium text-foreground">
+          {props.label}
+        </Text>
+        <Text class="text-[22px] leading-[28px] font-medium tabular-nums text-foreground/80">
+          {`${Math.round(props.value)}%`}
+        </Text>
+        <If when={props.transitioning && props.transitionTarget !== undefined}>
+          <View class="flex-row items-center gap-[4px]">
+            <OverlayIcon name="arrow-right" size={16} tone="overlay-active" />
+            <Text class="text-[18px] leading-[24px] font-medium tabular-nums text-overlay-active">
+              {`${Math.round(props.transitionTarget!)}%`}
+            </Text>
+          </View>
+        </If>
       </View>
       <Slider
         value={props.value}
         min={props.min ?? 5}
         max={props.max ?? 100}
         step={props.step ?? 1}
-        tone={sliderTone()}
+        tone="overlay-active"
         disabled={props.disabled}
         accessibilityLabel={props.label}
         onChange={(event) => props.onChange(extractNumber(event.value))}
@@ -331,58 +457,50 @@ export interface OverlayColorTempSliderProps {
   testID?: string;
 }
 
+const CCT_SNAP_VALUE = 6600;
+const CCT_SNAP_DISTANCE = 400;
+
 export function OverlayColorTempSlider(props: OverlayColorTempSliderProps) {
   const extractNumber = (val: number | [number, number]): number =>
     Array.isArray(val) ? val[0] : val;
-  const cctTone = (): SliderTone => {
-    if (props.value <= 4000) return "warning";
-    if (props.value >= 7000) return "info";
-    return "primary";
+
+  const handleChange = (raw: number | [number, number]) => {
+    const next = extractNumber(raw);
+    const snapped = Math.abs(next - CCT_SNAP_VALUE) <= CCT_SNAP_DISTANCE ? CCT_SNAP_VALUE : next;
+    props.onChange(snapped);
   };
 
   return (
-    <View testID={props.testID} class="gap-1.5">
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 min-w-0">
-          <OverlayIcon
-            name="thermometer"
-            size={15}
-            tone={props.value <= 4000 ? "warning" : props.value >= 7000 ? "vrc-blue" : "primary"}
-          />
-          <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
-            {props.label}
-          </Text>
-        </View>
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <Text class="font-mono text-(length:--type-sm) tabular-nums text-foreground">
-            {`${Math.round(props.value)}K`}
-          </Text>
-          <If when={props.transitioning && props.transitionTarget !== undefined}>
-            <View class="flex-row items-center gap-1">
-              <OverlayIcon name="arrow-right" size={12} tone="muted-foreground" />
-              <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
-                {`${Math.round(props.transitionTarget!)}K`}
-              </Text>
-            </View>
-          </If>
-        </View>
+    <View
+      testID={props.testID}
+      class={`w-full gap-[8px] ${props.disabled ? "opacity-35" : ""}`}
+    >
+      <View class="flex-row items-center justify-center gap-[10px]">
+        <Text class="text-[22px] leading-[28px] font-medium text-foreground">
+          {props.label}
+        </Text>
+        <Text class="text-[22px] leading-[28px] font-medium tabular-nums text-foreground/80">
+          {`${Math.round(props.value)}K`}
+        </Text>
+        <If when={props.transitioning && props.transitionTarget !== undefined}>
+          <View class="flex-row items-center gap-[4px]">
+            <OverlayIcon name="arrow-right" size={16} tone="overlay-active" />
+            <Text class="text-[18px] leading-[24px] font-medium tabular-nums text-overlay-active">
+              {`${Math.round(props.transitionTarget!)}K`}
+            </Text>
+          </View>
+        </If>
       </View>
-      <View class="flex-row items-center gap-2">
-        <View class="size-2.5 shrink-0 rounded-full bg-warning" />
-        <View class="min-w-0 flex-1">
-          <Slider
-            value={props.value}
-            min={props.min ?? 1000}
-            max={props.max ?? 10000}
-            step={props.step ?? 50}
-            tone={cctTone()}
-            disabled={props.disabled}
-            accessibilityLabel={props.label}
-            onChange={(event) => props.onChange(extractNumber(event.value))}
-          />
-        </View>
-        <View class="size-2.5 shrink-0 rounded-full bg-info" />
-      </View>
+      <Slider
+        value={props.value}
+        min={props.min ?? 1000}
+        max={props.max ?? 10000}
+        step={props.step ?? 50}
+        tone="overlay-active"
+        disabled={props.disabled}
+        accessibilityLabel={props.label}
+        onChange={(event) => handleChange(event.value)}
+      />
     </View>
   );
 }

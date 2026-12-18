@@ -1,16 +1,60 @@
 import { signal } from "nsh";
 import { setLocale as setNshLocale } from "nsh/i18n";
 import {
-  CATALOGS,
+  CATALOG_KEY_COUNTS,
   LOCALE_METADATA,
+  RAW_CATALOG_JSON,
   SUPPORTED_LOCALES,
   type LocaleCode,
   type LocaleMetadata,
 } from "./catalogs.generated";
 import { formatIcu, parseIcu, selectPluralCategory, type IcuNode, type IcuParamValue, type IcuParams, type PluralCategory } from "./icu";
 
+const FALLBACK_LOCALE: LocaleCode = "en";
+
+const parsedCatalogCache = new Map<LocaleCode, Readonly<Record<string, string>>>();
+
+/** Return the raw flattened catalog for a locale code (parsed lazily on first access). */
+export function getRawCatalog(code: LocaleCode): Readonly<Record<string, string>> {
+  const cached = parsedCatalogCache.get(code);
+  if (cached) return cached;
+  const raw = RAW_CATALOG_JSON[code];
+  const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  parsedCatalogCache.set(code, parsed);
+  return parsed;
+}
+
+/** Lazy per-locale catalog proxy preserving `CATALOGS[code]` access without eager startup parsing. */
+export const CATALOGS: Record<LocaleCode, Record<string, string>> = new Proxy(
+  {} as Record<LocaleCode, Record<string, string>>,
+  {
+    get(_target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(RAW_CATALOG_JSON, prop)) {
+        return getRawCatalog(prop as LocaleCode);
+      }
+      return undefined;
+    },
+    has(_target, prop) {
+      return typeof prop === "string" && Object.prototype.hasOwnProperty.call(RAW_CATALOG_JSON, prop);
+    },
+    ownKeys() {
+      return [...SUPPORTED_LOCALES];
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(RAW_CATALOG_JSON, prop)) {
+        return {
+          enumerable: true,
+          configurable: true,
+          value: getRawCatalog(prop as LocaleCode),
+        };
+      }
+      return undefined;
+    },
+  },
+);
+
 export {
-  CATALOGS,
+  CATALOG_KEY_COUNTS,
   LOCALE_METADATA,
   SUPPORTED_LOCALES,
   formatIcu,
@@ -18,8 +62,6 @@ export {
   selectPluralCategory,
 };
 export type { IcuNode, IcuParamValue, IcuParams, LocaleCode, LocaleMetadata, PluralCategory };
-
-const FALLBACK_LOCALE: LocaleCode = "en";
 
 const LOCALE_ALIASES: Readonly<Record<string, LocaleCode>> = {
   cn: "cn",
@@ -55,7 +97,7 @@ const debugTranslations = signal<Readonly<Record<string, string>>>({});
 
 /** Type guard for the 13 OyasumiVR locale codes. */
 export function isSupportedLocale(code: string): code is LocaleCode {
-  return Object.prototype.hasOwnProperty.call(CATALOGS, code);
+  return Object.prototype.hasOwnProperty.call(RAW_CATALOG_JSON, code);
 }
 
 /** Normalize a locale code or BCP-47 tag (e.g. `"zh-CN"`, `"ja-JP"`) to a supported `LocaleCode`. */
@@ -75,6 +117,11 @@ export function normalizeLocale(code: string | null | undefined): LocaleCode {
 /** Switch the active application locale reactively and sync NSH's locale tag. */
 export function setAppLocale(code: string): LocaleCode {
   const normalized = normalizeLocale(code);
+  for (const cachedCode of Array.from(parsedCatalogCache.keys())) {
+    if (cachedCode !== FALLBACK_LOCALE && cachedCode !== normalized) {
+      parsedCatalogCache.delete(cachedCode);
+    }
+  }
   currentLocale.set(normalized);
   try {
     setNshLocale(LOCALE_METADATA[normalized].bcp47);
@@ -107,18 +154,14 @@ export function clearDebugTranslations(): void {
   debugTranslations.set({});
 }
 
-/** Return the raw flattened catalog for a locale code. */
-export function getRawCatalog(code: LocaleCode): Readonly<Record<string, string>> {
-  return CATALOGS[code];
-}
-
 /** Check whether a key exists in debug overrides, the given/active locale, or English fallback. */
 export function hasTranslation(key: string, locale?: LocaleCode): boolean {
   const debug = debugTranslations();
   if (Object.prototype.hasOwnProperty.call(debug, key)) return true;
   const target = locale ?? currentLocale();
-  if (Object.prototype.hasOwnProperty.call(CATALOGS[target], key)) return true;
-  return Object.prototype.hasOwnProperty.call(CATALOGS[FALLBACK_LOCALE], key);
+  if (Object.prototype.hasOwnProperty.call(getRawCatalog(target), key)) return true;
+  if (target === FALLBACK_LOCALE) return false;
+  return Object.prototype.hasOwnProperty.call(getRawCatalog(FALLBACK_LOCALE), key);
 }
 
 /**
@@ -136,13 +179,21 @@ export function t(key: string, params?: IcuParams, localeOverride?: LocaleCode):
 
   if (Object.prototype.hasOwnProperty.call(debug, key)) {
     template = debug[key];
-  } else if (Object.prototype.hasOwnProperty.call(CATALOGS[activeLocale], key)) {
-    template = CATALOGS[activeLocale][key];
-  } else if (Object.prototype.hasOwnProperty.call(CATALOGS[FALLBACK_LOCALE], key)) {
-    template = CATALOGS[FALLBACK_LOCALE][key];
-    templateLocale = FALLBACK_LOCALE;
   } else {
-    return key;
+    const activeCatalog = getRawCatalog(activeLocale);
+    if (Object.prototype.hasOwnProperty.call(activeCatalog, key)) {
+      template = activeCatalog[key];
+    } else if (activeLocale !== FALLBACK_LOCALE) {
+      const fallbackCatalog = getRawCatalog(FALLBACK_LOCALE);
+      if (Object.prototype.hasOwnProperty.call(fallbackCatalog, key)) {
+        template = fallbackCatalog[key];
+        templateLocale = FALLBACK_LOCALE;
+      } else {
+        return key;
+      }
+    } else {
+      return key;
+    }
   }
 
   return formatIcu(template, params, templateLocale);

@@ -1,7 +1,7 @@
 import { effect, signal } from "nsh";
 import { t } from "../../i18n";
 import { appSettings, invokeCore, sleepMode } from "../foundation";
-import { vrchatProcessActive, vrchatUser } from "./vrchat-api";
+import { vrchatProcessActive } from "./vrchat-api";
 
 export const discordActivityActive = signal(false);
 
@@ -29,15 +29,10 @@ export async function syncDiscordActivity(): Promise<boolean> {
     return false;
   }
 
-  const user = vrchatUser();
-  const details = sleeping
-    ? t("discord.activity.sleeping")
-    : t("discord.activity.awake");
-  const state = user?.displayName
-    ? t("discord.activity.asUser", { username: user.displayName })
-    : "";
-  const asset = sleeping ? "oyasumivr_sleeping" : "oyasumivr_awake";
-  const assetLabel = sleeping ? "Sleeping in VR" : "OyasumiVR";
+  const details = t("discord.details");
+  const state = t(sleeping ? "discord.state.sleeping" : "discord.state.awake");
+  const asset = sleeping ? "asleep2" : "awake2";
+  const assetLabel = t(sleeping ? "discord.label.sleeping" : "discord.label.awake");
 
   try {
     const ok = await invokeCore<boolean>("discord_update_activity", {
@@ -75,7 +70,6 @@ export function initDiscordService(): () => void {
       if (!discordServiceActive()) return;
       appSettings();
       sleepMode();
-      vrchatUser();
       vrchatProcessActive();
       void syncDiscordActivity();
     });

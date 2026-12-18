@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    let worker_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4));
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
         .enable_all()
         .thread_name("oyasumi-core")
         .build()

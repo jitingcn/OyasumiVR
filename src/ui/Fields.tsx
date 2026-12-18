@@ -10,7 +10,7 @@ import {
   type SelectProps as BaseSelectProps,
   type TimeFieldProps as BaseTimeFieldProps,
 } from "nsh/base";
-import { hasTranslation, t } from "../i18n";
+import { t } from "../i18n";
 import { IconButton } from "./Button";
 import { Icon, type IconName } from "./Icon";
 import {
@@ -260,8 +260,7 @@ export function Select(props: SelectProps) {
           size={own.size}
           disabled={Boolean(rest.disabled || currentValue() === null)}
           accessibilityLabel={
-            own.clearButtonAccessibilityLabel ??
-            (hasTranslation("shared.modals.clear") ? t("shared.modals.clear") : t("comp.event-log.clearLog"))
+            own.clearButtonAccessibilityLabel ?? t("comp.event-log.clearLog")
           }
           onPress={() => handleChange({ value: null })}
         />

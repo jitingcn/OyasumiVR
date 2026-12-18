@@ -104,7 +104,7 @@ pub async fn task() {
     let mut logged_missing_dll = false;
 
     'ovr_loop: loop {
-        tokio::time::sleep(Duration::from_millis(32)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
         sleeping_pose::on_task_tick().await;
         if *OVR_ACTIVE.lock().await {
             if OVR_CONTEXT.lock().await.is_none() {

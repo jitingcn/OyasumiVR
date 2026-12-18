@@ -1,5 +1,5 @@
 use std::cell::{RefCell, RefMut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, Color, Ellipsize, EllipsizeHeightLimit, Family, FeatureTag,
@@ -155,62 +155,77 @@ impl RegionalSans {
     }
 }
 
+fn configure_generic_families(db: &mut fontdb::Database) {
+    db.set_monospace_family("Noto Sans Mono");
+    db.set_sans_serif_family("Open Sans");
+    db.set_serif_family("DejaVu Serif");
+    for (generic, names) in [
+        (
+            Family::SansSerif,
+            &["Segoe UI", "Noto Sans", "DejaVu Sans", "Liberation Sans"][..],
+        ),
+        (
+            Family::Monospace,
+            &[
+                "Consolas",
+                "Noto Sans Mono",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+            ][..],
+        ),
+        (
+            Family::Serif,
+            &[
+                "Times New Roman",
+                "Noto Serif",
+                "DejaVu Serif",
+                "Liberation Serif",
+            ][..],
+        ),
+    ] {
+        if let Some(name) = names.iter().copied().find(|name| {
+            db.query(&fontdb::Query {
+                families: &[Family::Name(name)],
+                ..Default::default()
+            })
+            .is_some()
+        }) {
+            match generic {
+                Family::Monospace => db.set_monospace_family(name),
+                Family::Serif => db.set_serif_family(name),
+                _ => db.set_sans_serif_family(name),
+            }
+        }
+    }
+}
+
+fn base_system_font_db() -> &'static fontdb::Database {
+    static SYSTEM_FONT_DB: OnceLock<fontdb::Database> = OnceLock::new();
+    SYSTEM_FONT_DB.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        configure_generic_families(&mut db);
+        db
+    })
+}
+
 impl Fonts {
     pub(crate) fn new(
         scale: f32,
         locale: Locale,
         files: &[&std::path::Path],
     ) -> Result<Self, String> {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        for file in files {
-            let before = db.len();
-            db.load_font_file(file)
-                .map_err(|e| format!("{}: {e}", file.display()))?;
-            if db.len() == before {
-                return Err(format!("{}: no font faces found", file.display()));
-            }
-        }
-        db.set_monospace_family("Noto Sans Mono");
-        db.set_sans_serif_family("Open Sans");
-        db.set_serif_family("DejaVu Serif");
-        for (generic, names) in [
-            (
-                Family::SansSerif,
-                &["Segoe UI", "Noto Sans", "DejaVu Sans", "Liberation Sans"][..],
-            ),
-            (
-                Family::Monospace,
-                &[
-                    "Consolas",
-                    "Noto Sans Mono",
-                    "DejaVu Sans Mono",
-                    "Liberation Mono",
-                ][..],
-            ),
-            (
-                Family::Serif,
-                &[
-                    "Times New Roman",
-                    "Noto Serif",
-                    "DejaVu Serif",
-                    "Liberation Serif",
-                ][..],
-            ),
-        ] {
-            if let Some(name) = names.iter().copied().find(|name| {
-                db.query(&fontdb::Query {
-                    families: &[Family::Name(name)],
-                    ..Default::default()
-                })
-                .is_some()
-            }) {
-                match generic {
-                    Family::Monospace => db.set_monospace_family(name),
-                    Family::Serif => db.set_serif_family(name),
-                    _ => db.set_sans_serif_family(name),
+        let mut db = base_system_font_db().clone();
+        if !files.is_empty() {
+            for file in files {
+                let before = db.len();
+                db.load_font_file(file)
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                if db.len() == before {
+                    return Err(format!("{}: no font faces found", file.display()));
                 }
             }
+            configure_generic_families(&mut db);
         }
         let sans_families = sans_families(locale);
         let regional_sans = RegionalSans::resolve(&db, sans_families);

@@ -1,204 +1,166 @@
-import { Text, View } from "nsh";
-import type {
-  OverlayDeviceSummary,
-  OverlayStateSnapshot,
-} from "../../../../src/contracts/overlay-state";
+import { cleanup, Image, signal, Text, View, type Signal } from "nsh";
+import type { OverlayStateSnapshot } from "../../../../src/contracts/overlay-state";
 import { t } from "../../../../src/i18n";
-import { formatBatteryPercent, type OverlayUiAction } from "../types";
-import { OverlayBadge, OverlayButton, OverlayIcon } from "./OverlayControls";
+import type { OverlayUiAction } from "../types";
+import { OverlayIcon, VrCard } from "./OverlayControls";
 
 export interface DeviceControlPanelProps {
   state: OverlayStateSnapshot;
+  onBack: () => void;
   onAction: (action: OverlayUiAction) => void;
 }
 
-interface DeviceRowProps {
-  device: OverlayDeviceSummary;
-  deviceClass: "controller" | "tracker";
-  onAction: (action: OverlayUiAction) => void;
-}
-
-function deviceDisplayName(device: OverlayDeviceSummary): string {
-  const model = device.modelNumber.trim();
-  if (model.length > 0) return model;
-  const manufacturer = device.manufacturerName.trim();
-  if (manufacturer.length > 0) return manufacturer;
-  const serial = device.serialNumber.trim();
-  if (serial.length > 0) return serial;
-  return `#${device.index}`;
-}
-
-function DeviceRow(props: DeviceRowProps) {
-  const pct = () => formatBatteryPercent(props.device.battery);
-  const batteryTone = () => {
-    if (props.device.isCharging) return "success" as const;
-    if (pct() <= 20) return "destructive" as const;
-    if (pct() <= 40) return "warning" as const;
-    return "default" as const;
-  };
-
-  return (
-    <View
-      testID={`overlay-device-row-${props.device.index}`}
-      class="flex-row items-center justify-between gap-2 rounded-(--radius) border border-border bg-overlay-card px-3 py-1.5"
-    >
-      <View class="min-w-0 flex-1 flex-row items-center gap-2">
-        <OverlayIcon
-          name={props.deviceClass === "controller" ? "gamepad" : "radio"}
-          size={15}
-          tone="primary"
-        />
-        <Text
-          style={{ numberOfLines: 1 }}
-          class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-foreground"
-        >
-          {deviceDisplayName(props.device)}
-        </Text>
-      </View>
-
-      <View class="shrink-0 flex-row items-center gap-1.5">
-        <If when={props.device.providesBatteryStatus || props.device.isCharging}>
-          <OverlayBadge
-            testID={`overlay-device-battery-${props.device.index}`}
-            size="sm"
-            tone={batteryTone()}
-            icon={props.device.isCharging ? "battery-charging" : "battery"}
-            label={`${pct()}%`}
-          />
-        </If>
-        <If when={props.device.isCharging}>
-          <OverlayBadge
-            testID={`overlay-device-charging-${props.device.index}`}
-            size="sm"
-            tone="success"
-            icon="zap"
-          />
-        </If>
-        <OverlayButton
-          testID={`overlay-device-power-off-${props.device.index}`}
-          variant="secondary"
-          size="sm"
-          icon="power"
-          loading={props.device.isTurningOff}
-          disabled={!props.device.canPowerOff || props.device.isTurningOff}
-          label={
-            props.device.isTurningOff
-              ? t("device-manager.status.turningOff")
-              : t("device-manager.actions.powerOff")
-          }
-          onPress={() =>
-            props.onAction({
-              type: "powerOffDevice",
-              index: props.device.index,
-              deviceClass: props.deviceClass,
-            })
-          }
-        />
-      </View>
-    </View>
-  );
-}
+const PRESS_COOLDOWN_MS = 400;
+const AUTO_CLOSE_DELAY_MS = 500;
+const NOTIFICATION_DURATION_MS = 3000;
 
 export function DeviceControlPanel(props: DeviceControlPanelProps) {
-  const controllers = () => props.state.deviceInfo.controllers;
-  const trackers = () => props.state.deviceInfo.trackers;
+  const controllersReady = signal(true);
+  const trackersReady = signal(true);
+  const bothReady = signal(true);
+  const timers: ReturnType<typeof setTimeout>[] = [];
 
-  const canPowerOffControllers = () =>
-    controllers().some((d) => d.canPowerOff && !d.isTurningOff);
-  const canPowerOffTrackers = () =>
-    trackers().some((d) => d.canPowerOff && !d.isTurningOff);
+  function scheduleTimer(ms: number, fn: () => void): void {
+    const id = setTimeout(() => {
+      const idx = timers.indexOf(id);
+      if (idx >= 0) timers.splice(idx, 1);
+      fn();
+    }, ms);
+    timers.push(id);
+  }
 
-  const singleLine = (value: string) => value.replace(/\s*\n\s*/g, " ");
+  cleanup(() => {
+    for (const id of timers) {
+      clearTimeout(id);
+    }
+    timers.length = 0;
+  });
+
+  const hasActiveControllers = () =>
+    props.state.deviceInfo.controllers.some((d) => d.canPowerOff && !d.isTurningOff);
+
+  const hasActiveTrackers = () =>
+    props.state.deviceInfo.trackers.some((d) => d.canPowerOff && !d.isTurningOff);
+
+  const canTurnOffControllers = () => hasActiveControllers() && controllersReady();
+  const canTurnOffTrackers = () => hasActiveTrackers() && trackersReady();
+  const canTurnOffBoth = () =>
+    canTurnOffControllers() && canTurnOffTrackers() && bothReady();
+
+  function startCooldown(ready: Signal<boolean>): void {
+    ready.set(false);
+    scheduleTimer(PRESS_COOLDOWN_MS, () => ready.set(true));
+  }
+
+  function handleTooltip(text: string | null): void {
+    props.onAction({ type: "showTooltip", text });
+  }
+
+  function handleTurnOffControllers(): void {
+    if (!canTurnOffControllers()) return;
+    startCooldown(controllersReady);
+    props.onAction({
+      type: "addNotification",
+      message: t("notifications.turningOffControllers.content"),
+      duration: NOTIFICATION_DURATION_MS,
+    });
+    props.onAction({ type: "powerOffAllDevices", target: "controllers" });
+    scheduleTimer(AUTO_CLOSE_DELAY_MS, () => props.onAction({ type: "closeDashboard" }));
+  }
+
+  function handleTurnOffTrackers(): void {
+    if (!canTurnOffTrackers()) return;
+    startCooldown(trackersReady);
+    props.onAction({
+      type: "addNotification",
+      message: t("notifications.turningOffTrackers.content"),
+      duration: NOTIFICATION_DURATION_MS,
+    });
+    props.onAction({ type: "powerOffAllDevices", target: "trackers" });
+  }
+
+  function handleTurnOffBoth(): void {
+    if (!canTurnOffBoth()) return;
+    startCooldown(controllersReady);
+    startCooldown(trackersReady);
+    startCooldown(bothReady);
+    props.onAction({
+      type: "addNotification",
+      message: t("notifications.turningOffControllersAndTrackers.content"),
+      duration: NOTIFICATION_DURATION_MS,
+    });
+    props.onAction({ type: "powerOffAllDevices", target: "all" });
+    scheduleTimer(AUTO_CLOSE_DELAY_MS, () => props.onAction({ type: "closeDashboard" }));
+  }
 
   return (
-    <View testID="overlay-devices-panel" class="flex-1 gap-2">
-      <View class="flex-row gap-2">
-        <OverlayButton
+    <View testID="overlay-devices-panel" class="w-[500px] items-center">
+      <View class="h-[56px] w-full flex-row items-center justify-between">
+        <VrCard
+          testID="overlay-devices-back"
+          clickable
+          accessibilityLabel={t("shared.modals.back")}
+          onPress={props.onBack}
+          class="size-[56px] shrink-0 items-center justify-center"
+        >
+          <OverlayIcon name="arrow-left" size={28} tone="foreground" />
+        </VrCard>
+        <Text class="flex-1 text-center text-[28px] leading-[36px] font-medium text-foreground">
+          {t("overlay.dashboard.deviceControl.title")}
+        </Text>
+        <View class="size-[56px] shrink-0" />
+      </View>
+
+      <View class="my-[20px] h-[2px] w-[100px] rounded-full bg-foreground/80" />
+
+      <View class="w-[500px] flex-row justify-center gap-[24px]">
+        <VrCard
           testID="overlay-power-off-all-controllers"
-          variant="secondary"
-          size="sm"
-          icon="gamepad"
-          disabled={!canPowerOffControllers()}
-          label={singleLine(t("overlay.dashboard.deviceControl.turnOff.AllControllers"))}
-          onPress={() =>
-            props.onAction({ type: "powerOffAllDevices", target: "controllers" })
-          }
-          class="flex-1"
-        />
-        <OverlayButton
+          clickable
+          disabled={!canTurnOffControllers()}
+          tooltip={t("overlay.dashboard.deviceControl.turnOff.AllControllers")}
+          onTooltip={handleTooltip}
+          onPress={handleTurnOffControllers}
+          class="h-[164px] w-[150px] items-center justify-center gap-[10px] p-[12px]"
+        >
+          <Image src="asset:/overlay/icon_controller.png" class="size-[68px]" />
+          <Text class="text-center text-[13px] leading-[17px] font-medium text-foreground/90">
+            {t("overlay.dashboard.deviceControl.turnOff.AllControllers")}
+          </Text>
+        </VrCard>
+
+        <VrCard
           testID="overlay-power-off-all-trackers"
-          variant="secondary"
-          size="sm"
-          icon="radio"
-          disabled={!canPowerOffTrackers()}
-          label={singleLine(t("overlay.dashboard.deviceControl.turnOff.AllTrackers"))}
-          onPress={() =>
-            props.onAction({ type: "powerOffAllDevices", target: "trackers" })
-          }
-          class="flex-1"
-        />
-      </View>
-
-      <View testID="overlay-controllers-section" class="gap-1.5">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
-            {t("comp.device-list.category.Controller")}
-          </Text>
-          <OverlayBadge size="sm" tone="secondary" label={String(controllers().length)} />
-        </View>
-        <If
-          when={controllers().length > 0}
-          else={
-            <View class="rounded-(--radius) border border-border bg-surface-1 px-3 py-2">
-              <Text class="text-(length:--type-xs) text-muted-foreground">
-                {t("comp.device-list.noDevices")}
-              </Text>
-            </View>
-          }
+          clickable
+          disabled={!canTurnOffTrackers()}
+          tooltip={t("overlay.dashboard.deviceControl.turnOff.AllTrackers")}
+          onTooltip={handleTooltip}
+          onPress={handleTurnOffTrackers}
+          class="h-[164px] w-[150px] items-center justify-center gap-[10px] p-[12px]"
         >
-          <View class="gap-1.5">
-            <Each of={controllers().slice(0, 3)} key={(device) => device.index}>
-              {(device) => (
-                <DeviceRow
-                  device={device()}
-                  deviceClass="controller"
-                  onAction={props.onAction}
-                />
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      <View testID="overlay-trackers-section" class="gap-1.5">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
-            {t("comp.device-list.category.GenericTracker")}
+          <Image src="asset:/overlay/icon_tracker.png" class="size-[68px]" />
+          <Text class="text-center text-[13px] leading-[17px] font-medium text-foreground/90">
+            {t("overlay.dashboard.deviceControl.turnOff.AllTrackers")}
           </Text>
-          <OverlayBadge size="sm" tone="secondary" label={String(trackers().length)} />
-        </View>
-        <If
-          when={trackers().length > 0}
-          else={
-            <View class="rounded-(--radius) border border-border bg-surface-1 px-3 py-2">
-              <Text class="text-(length:--type-xs) text-muted-foreground">
-                {t("comp.device-list.noDevices")}
-              </Text>
-            </View>
-          }
+        </VrCard>
+
+        <VrCard
+          testID="overlay-power-off-all-both"
+          clickable
+          disabled={!canTurnOffBoth()}
+          tooltip={t("overlay.dashboard.deviceControl.turnOff.AllControllersAndTrackers")}
+          onTooltip={handleTooltip}
+          onPress={handleTurnOffBoth}
+          class="h-[164px] w-[150px] items-center justify-center gap-[10px] p-[12px]"
         >
-          <View class="gap-1.5">
-            <Each of={trackers().slice(0, 4)} key={(device) => device.index}>
-              {(device) => (
-                <DeviceRow
-                  device={device()}
-                  deviceClass="tracker"
-                  onAction={props.onAction}
-                />
-              )}
-            </Each>
+          <View class="flex-row items-center justify-center gap-[8px]">
+            <Image src="asset:/overlay/icon_controller.png" class="size-[50px]" />
+            <Image src="asset:/overlay/icon_tracker.png" class="size-[50px]" />
           </View>
-        </If>
+          <Text class="text-center text-[13px] leading-[17px] font-medium text-foreground/90">
+            {t("overlay.dashboard.deviceControl.turnOff.AllControllersAndTrackers")}
+          </Text>
+        </VrCard>
       </View>
     </View>
   );

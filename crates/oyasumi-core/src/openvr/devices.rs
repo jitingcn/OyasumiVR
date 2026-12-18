@@ -35,6 +35,8 @@ static GESTURE_DETECTOR: LazyLock<Mutex<GestureDetector>> =
     LazyLock::new(|| Mutex::new(GestureDetector::new()));
 static NEXT_DEVICE_REFRESH: LazyLock<Mutex<DateTime<Utc>>> =
     LazyLock::new(|| Mutex::new(DateTime::from_timestamp_millis(0).unwrap()));
+static NEXT_POSE_REFRESH: LazyLock<Mutex<DateTime<Utc>>> =
+    LazyLock::new(|| Mutex::new(DateTime::from_timestamp_millis(0).unwrap()));
 static DEVICE_CLASS_CACHE: LazyLock<Mutex<HashMap<u32, TrackedDeviceClass>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static DEVICE_HANDLE_TYPE_CACHE: LazyLock<Mutex<HashMap<u32, OVRHandleType>>> =
@@ -51,6 +53,7 @@ pub async fn on_ovr_quit() {
     DEVICE_CLASS_CACHE.lock().await.clear();
     DEVICE_HANDLE_TYPE_CACHE.lock().await.clear();
     *NEXT_DEVICE_REFRESH.lock().await = DateTime::from_timestamp_millis(0).unwrap();
+    *NEXT_POSE_REFRESH.lock().await = DateTime::from_timestamp_millis(0).unwrap();
     #[cfg(windows)]
     {
         *LAST_OVERLAY_INTERACT.lock().await = (false, false);
@@ -72,24 +75,36 @@ pub async fn current_overlay_interact_state() -> (bool, bool) {
 
 #[cfg(windows)]
 pub async fn on_ovr_tick() {
+    detect_inputs().await;
+
+    let now = Utc::now();
     let mut next_device_refresh = NEXT_DEVICE_REFRESH.lock().await;
-    if (Utc::now() - *next_device_refresh).num_milliseconds() > 0 {
-        *next_device_refresh = Utc::now() + Duration::seconds(5);
+    if (now - *next_device_refresh).num_milliseconds() > 0 {
+        *next_device_refresh = now + Duration::seconds(5);
         drop(next_device_refresh);
         update_handle_types().await;
         update_all_devices(true).await;
     } else {
         drop(next_device_refresh);
     }
-    refresh_device_poses().await;
-    detect_inputs().await;
+
+    let now = Utc::now();
+    let mut next_pose_refresh = NEXT_POSE_REFRESH.lock().await;
+    if now >= *next_pose_refresh {
+        *next_pose_refresh = now + Duration::milliseconds(30);
+        drop(next_pose_refresh);
+        refresh_device_poses().await;
+    } else {
+        drop(next_pose_refresh);
+    }
 }
 
 #[cfg(windows)]
 pub async fn on_ovr_event(event: ovr::system::VREvent) {
     match event.event_type() {
         ovr::raw::EVREventType::VREvent_TrackedDeviceActivated
-        | ovr::raw::EVREventType::VREvent_TrackedDeviceDeactivated => {
+        | ovr::raw::EVREventType::VREvent_TrackedDeviceDeactivated
+        | ovr::raw::EVREventType::VREvent_TrackedDeviceRoleChanged => {
             update_device(event.tracked_device_index(), true).await;
         }
         ovr::raw::EVREventType::VREvent_PropertyChanged => {
@@ -709,6 +724,7 @@ mod tests {
             .await
             .insert(7, OVRHandleType::HandPrimary);
         *NEXT_DEVICE_REFRESH.lock().await = Utc::now() + chrono::Duration::seconds(5);
+        *NEXT_POSE_REFRESH.lock().await = Utc::now() + chrono::Duration::milliseconds(30);
 
         for _ in 0..2 {
             on_ovr_quit().await;
@@ -717,6 +733,10 @@ mod tests {
             assert!(DEVICE_HANDLE_TYPE_CACHE.lock().await.is_empty());
             assert_eq!(
                 *NEXT_DEVICE_REFRESH.lock().await,
+                DateTime::from_timestamp_millis(0).unwrap()
+            );
+            assert_eq!(
+                *NEXT_POSE_REFRESH.lock().await,
                 DateTime::from_timestamp_millis(0).unwrap()
             );
         }

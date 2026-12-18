@@ -7,6 +7,7 @@ use super::{Geometry, InputConfig, Ray, STANDING, Slot};
 use crate::{Matrix, project};
 
 const IPC_ERROR: i32 = 7;
+const TRACKING_RESULT_RUNNING_OK: i32 = 200;
 
 type GetHandle = unsafe extern "system" fn(*const c_char, *mut u64) -> i32;
 
@@ -50,6 +51,11 @@ pub(super) struct TrackedPose {
 impl TrackedPose {
     pub(super) fn matrix(&self) -> Option<&Matrix> {
         (self.valid && self.connected).then_some(&self.transform)
+    }
+
+    pub(super) fn matrix_running_ok(&self) -> Option<&Matrix> {
+        (self.valid && self.connected && self.result == TRACKING_RESULT_RUNNING_OK)
+            .then_some(&self.transform)
     }
 }
 
@@ -315,5 +321,35 @@ mod tests {
         assert!(miss.down && miss.point.is_none());
         assert!(sample(true, false).is_none());
         assert!(sample(false, true).is_none());
+    }
+
+    #[test]
+    fn tracked_pose_running_ok_rejects_out_of_range_while_matrix_allows_rotation_fallback() {
+        let mut pose = TrackedPose {
+            transform: HEAD,
+            result: TRACKING_RESULT_RUNNING_OK,
+            valid: true,
+            connected: true,
+            ..Default::default()
+        };
+        assert_eq!(pose.matrix(), Some(&HEAD));
+        assert_eq!(pose.matrix_running_ok(), Some(&HEAD));
+
+        // Running_OutOfRange = 201
+        pose.result = 201;
+        assert_eq!(pose.matrix(), Some(&HEAD));
+        assert_eq!(pose.matrix_running_ok(), None);
+
+        // Fallback_RotationOnly = 202 (dark bedroom 3DoF HMD)
+        pose.result = 202;
+        assert_eq!(pose.matrix(), Some(&HEAD));
+        assert_eq!(pose.matrix_running_ok(), None);
+
+        pose.result = TRACKING_RESULT_RUNNING_OK;
+        pose.valid = false;
+        assert_eq!(pose.matrix_running_ok(), None);
+        pose.valid = true;
+        pose.connected = false;
+        assert_eq!(pose.matrix_running_ok(), None);
     }
 }

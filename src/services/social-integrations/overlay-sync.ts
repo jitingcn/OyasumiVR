@@ -31,6 +31,7 @@ import {
   sleepDetectorState,
   type SleepDetectorSensitivity,
 } from "../sleep-display";
+import { clearOverlayNotification, sendNotification } from "./notifications";
 import { vrchatProcessActive, vrchatUser } from "./vrchat-api";
 
 export interface OverlayStateProviders {
@@ -52,6 +53,7 @@ export interface OverlayActionHandlers {
   setCct?: (value: number) => void | Promise<void>;
   toggleSystemMicMute?: () => void | Promise<void>;
   triggerShutdownSequence?: () => void | Promise<void>;
+  cancelShutdownSequence?: () => void | Promise<void>;
   powerOffDevice?: (index: number) => void | Promise<void>;
   powerOffAllDevices?: (kind: "controllers" | "trackers") => void | Promise<void>;
 }
@@ -71,7 +73,9 @@ export type OverlayActionPayload =
   | { type: "toggleSleepDetector" }
   | { type: "setSleepDetectorSensitivity"; sensitivity: SleepDetectorSensitivity }
   | { type: "calibrateSleepDetector" }
+  | { type: "toggleShutdownTriggers" }
   | { type: "triggerShutdownSequence" }
+  | { type: "cancelShutdownSequence" }
   | { type: "powerOffDevice"; index: number }
   | {
       type: "powerOffAllDevices";
@@ -80,7 +84,8 @@ export type OverlayActionPayload =
     }
   | { type: "closeDashboard" }
   | { type: "showMainWindow" }
-  | { type: "showTooltip"; text?: string | null };
+  | { type: "showTooltip"; text?: string | null }
+  | { type: "addNotification"; message: string; duration?: number };
 
 const DEFAULT_BRIGHTNESS: OverlayBrightnessSnapshot = {
   advancedMode: false,
@@ -139,6 +144,7 @@ let calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
 let calibrationGeneration = 0;
 let calibrationTimer: ReturnType<typeof setTimeout> | null = null;
 let calibrationResolve: (() => void) | null = null;
+let activeCalibrationNotifId: string | null = null;
 
 /** Overrides the 5s preparation and 10s measurement delays for VR calibration in unit tests. */
 export function setOverlayCalibrationTimingsForTest(timings: OverlayCalibrationTimings): void {
@@ -177,12 +183,39 @@ function waitCalibrationDelay(ms: number, generation: number): Promise<boolean> 
   });
 }
 
-async function sendCalibrationNotification(message: string, duration: number): Promise<void> {
+async function sendCalibrationNotification(
+  message: string,
+  duration: number
+): Promise<string | null> {
   try {
-    await invokeCore("overlay_add_notification", { message, duration });
+    return await sendNotification(message, undefined, { duration, immediate: true });
   } catch {
     // Overlay notifications are best-effort when SteamVR or test mocks are absent.
+    return null;
   }
+}
+
+async function replaceCalibrationNotification(
+  message: string,
+  duration: number,
+  generation?: number
+): Promise<void> {
+  const prevId = activeCalibrationNotifId;
+  activeCalibrationNotifId = null;
+  if (prevId) {
+    await clearOverlayNotification(prevId).catch(() => undefined);
+  }
+  if (generation !== undefined && generation !== calibrationGeneration) {
+    return;
+  }
+  const nextId = await sendCalibrationNotification(message, duration);
+  if (generation !== undefined && generation !== calibrationGeneration) {
+    if (nextId) {
+      void clearOverlayNotification(nextId).catch(() => undefined);
+    }
+    return;
+  }
+  activeCalibrationNotifId = nextId;
 }
 
 function abortVrCalibrationOnDisconnect(): void {
@@ -191,7 +224,7 @@ function abortVrCalibrationOnDisconnect(): void {
   calibrationGeneration += 1;
   cancelPendingCalibrationDelay();
   vrCalibrating.set(false);
-  void sendCalibrationNotification(
+  void replaceCalibrationNotification(
     `${t("sleep-detection.modals.sleepDetectorCalibration.failed.instruction")}\n${t("sleep-detection.modals.sleepDetectorCalibration.failed.note")}`,
     6_000
   );
@@ -209,16 +242,18 @@ function startVrSleepDetectorCalibration(): void {
       const prepareSeconds = Math.round(prepareMs / 1000) || 5;
       const measureSeconds = Math.round(measureMs / 1000) || 10;
 
-      await sendCalibrationNotification(
+      await replaceCalibrationNotification(
         `${t("sleep-detection.modals.sleepDetectorCalibration.countdown.instruction", { counter: prepareSeconds })}\n${t("sleep-detection.modals.sleepDetectorCalibration.countdown.note")}`,
-        5_000
+        5_000,
+        generation
       );
 
       if (!(await waitCalibrationDelay(prepareMs, generation))) return;
 
-      await sendCalibrationNotification(
+      await replaceCalibrationNotification(
         `${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction")}: ${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.countdown", { counter: measureSeconds })}\n${t("sleep-detection.modals.sleepDetectorCalibration.calibrating.note")}`,
-        10_000
+        10_000,
+        generation
       );
 
       if (!(await waitCalibrationDelay(measureMs, generation))) return;
@@ -233,14 +268,16 @@ function startVrSleepDetectorCalibration(): void {
       if (generation !== calibrationGeneration) return;
 
       if (calibratedValue > 0) {
-        await sendCalibrationNotification(
+        await replaceCalibrationNotification(
           `${t("sleep-detection.modals.sleepDetectorCalibration.done.instruction")} (${calibratedValue.toFixed(4)})\n${t("sleep-detection.modals.sleepDetectorCalibration.done.note")}`,
-          5_000
+          5_000,
+          generation
         );
       } else {
-        await sendCalibrationNotification(
+        await replaceCalibrationNotification(
           `${t("sleep-detection.modals.sleepDetectorCalibration.failed.instruction")}\n${t("sleep-detection.modals.sleepDetectorCalibration.failed.note")}`,
-          6_000
+          6_000,
+          generation
         );
       }
     } finally {
@@ -441,8 +478,16 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
     case "calibrateSleepDetector":
       startVrSleepDetectorCalibration();
       return true;
+    case "toggleShutdownTriggers":
+      updateAutomationConfig("SHUTDOWN_AUTOMATIONS", {
+        triggersEnabled: !automationConfigs().SHUTDOWN_AUTOMATIONS.triggersEnabled,
+      });
+      return true;
     case "triggerShutdownSequence":
       await actionHandlers.triggerShutdownSequence?.();
+      return true;
+    case "cancelShutdownSequence":
+      await actionHandlers.cancelShutdownSequence?.();
       return true;
     case "powerOffDevice":
       if (typeof typed.index === "number") {
@@ -474,6 +519,14 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
         text: typeof typed.text === "string" ? typed.text : null,
       }).catch(() => undefined);
       return true;
+    case "addNotification":
+      if (typeof typed.message === "string" && typed.message.length > 0) {
+        await sendNotification(typed.message, undefined, {
+          duration: typeof typed.duration === "number" ? typed.duration : 3000,
+        });
+        return true;
+      }
+      return false;
     default:
       return false;
   }
@@ -534,6 +587,7 @@ export function resetOverlaySyncForTest(): void {
   overlaySyncActive.set(false);
   calibrationGeneration += 1;
   cancelPendingCalibrationDelay();
+  activeCalibrationNotifId = null;
   calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
   calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
   vrCalibrating.set(false);

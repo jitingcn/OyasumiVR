@@ -31,7 +31,8 @@ pub struct NotificationItem {
 #[derive(Clone, Debug)]
 struct QueuedNotification {
     item: NotificationItem,
-    expires_at: Instant,
+    duration: Duration,
+    expires_at: Option<Instant>,
 }
 
 /// Generate a standard lowercase RFC 4122 version-4 UUID string without external crates.
@@ -92,6 +93,66 @@ impl NotificationQueue {
         Self::default()
     }
 
+    fn arm_front(&mut self, now: Instant) {
+        if let Some(front) = self.items.first_mut()
+            && front.expires_at.is_none()
+        {
+            front.expires_at = Some(now + front.duration);
+        }
+    }
+
+    /// Enqueue a notification using an optional caller-supplied non-empty ID.
+    ///
+    /// When `immediate` is `true`, the notification is inserted at the front of the queue and
+    /// any displaced front item has its expiration timer reset so it receives its full duration
+    /// once it returns to the front.
+    pub fn add_notification_with_options(
+        &mut self,
+        id: Option<String>,
+        message: impl Into<String>,
+        duration: Option<Duration>,
+        immediate: bool,
+        now: Instant,
+    ) -> String {
+        let dur = duration.unwrap_or(DEFAULT_NOTIFICATION_DURATION);
+        let id = id
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(generate_uuid_v4);
+        let duration_ms = u64::try_from(dur.as_millis()).unwrap_or(u64::MAX);
+        let entry = QueuedNotification {
+            item: NotificationItem {
+                id: id.clone(),
+                message: message.into(),
+                duration_ms,
+            },
+            duration: dur,
+            expires_at: None,
+        };
+        if immediate {
+            let _ = self.expire(now);
+            if let Some(prev_front) = self.items.first_mut() {
+                prev_front.expires_at = None;
+            }
+            self.items.insert(0, entry);
+        } else {
+            self.items.push(entry);
+        }
+        self.arm_front(now);
+        self.last_activity = Some(now);
+        id
+    }
+
+    /// Enqueue a notification using a caller-supplied non-empty ID or a newly generated UUID.
+    pub fn add_notification_with_id(
+        &mut self,
+        id: Option<String>,
+        message: impl Into<String>,
+        duration: Option<Duration>,
+        now: Instant,
+    ) -> String {
+        self.add_notification_with_options(id, message, duration, false, now)
+    }
+
     /// Enqueue a notification and return its newly generated UUID.
     pub fn add_notification(
         &mut self,
@@ -99,19 +160,7 @@ impl NotificationQueue {
         duration: Option<Duration>,
         now: Instant,
     ) -> String {
-        let dur = duration.unwrap_or(DEFAULT_NOTIFICATION_DURATION);
-        let id = generate_uuid_v4();
-        let duration_ms = u64::try_from(dur.as_millis()).unwrap_or(u64::MAX);
-        self.items.push(QueuedNotification {
-            item: NotificationItem {
-                id: id.clone(),
-                message: message.into(),
-                duration_ms,
-            },
-            expires_at: now + dur,
-        });
-        self.last_activity = Some(now);
-        id
+        self.add_notification_with_id(None, message, duration, now)
     }
 
     /// Dismiss a notification by ID. Returns `true` if one was removed.
@@ -120,6 +169,7 @@ impl NotificationQueue {
         self.items.retain(|entry| entry.item.id != id);
         let removed = self.items.len() != before;
         if removed {
+            self.arm_front(now);
             self.last_activity = Some(now);
         }
         removed
@@ -128,14 +178,19 @@ impl NotificationQueue {
     /// Remove all notifications whose deadline has elapsed, returning their IDs.
     pub fn expire(&mut self, now: Instant) -> Vec<String> {
         let mut expired = Vec::new();
-        self.items.retain(|entry| {
-            if now >= entry.expires_at {
-                expired.push(entry.item.id.clone());
-                false
-            } else {
-                true
+        loop {
+            self.arm_front(now);
+            let front_expired = self
+                .items
+                .first()
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expires_at| now >= expires_at);
+            if !front_expired {
+                break;
             }
-        });
+            let entry = self.items.remove(0);
+            expired.push(entry.item.id);
+        }
         if !expired.is_empty() {
             self.last_activity = Some(now);
         }
@@ -155,7 +210,7 @@ impl NotificationQueue {
     }
 
     pub fn next_expiration(&self) -> Option<Instant> {
-        self.items.iter().map(|entry| entry.expires_at).min()
+        self.items.first().and_then(|entry| entry.expires_at)
     }
 
     pub fn last_activity(&self) -> Option<Instant> {
@@ -190,14 +245,36 @@ impl NotificationOverlayController {
         &self.queue
     }
 
+    pub fn add_notification_with_options(
+        &mut self,
+        id: Option<String>,
+        message: impl Into<String>,
+        duration: Option<Duration>,
+        immediate: bool,
+        now: Instant,
+    ) -> String {
+        self.dirty = true;
+        self.queue
+            .add_notification_with_options(id, message, duration, immediate, now)
+    }
+
+    pub fn add_notification_with_id(
+        &mut self,
+        id: Option<String>,
+        message: impl Into<String>,
+        duration: Option<Duration>,
+        now: Instant,
+    ) -> String {
+        self.add_notification_with_options(id, message, duration, false, now)
+    }
+
     pub fn add_notification(
         &mut self,
         message: impl Into<String>,
         duration: Option<Duration>,
         now: Instant,
     ) -> String {
-        self.dirty = true;
-        self.queue.add_notification(message, duration, now)
+        self.add_notification_with_id(None, message, duration, now)
     }
 
     pub fn clear_notification(&mut self, id: &str, now: Instant) -> bool {
@@ -304,10 +381,60 @@ mod tests {
         assert_eq!(expired, vec![id1]);
         assert_eq!(queue.len(), 1);
         assert_eq!(queue.active()[0].id, id2);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + Duration::from_millis(8000))
+        );
 
         assert!(queue.clear_notification(&id2, t0 + Duration::from_millis(3100)));
         assert!(!queue.clear_notification(&id2, t0 + Duration::from_millis(3100)));
         assert!(queue.is_empty());
+        assert_eq!(queue.next_expiration(), None);
+    }
+
+    #[test]
+    fn queued_notifications_wait_for_front_item_to_expire_or_clear() {
+        let t0 = Instant::now();
+        let mut queue = NotificationQueue::new();
+        let id1 = queue.add_notification("First", Some(Duration::from_millis(2000)), t0);
+        let id2 = queue.add_notification("Second", Some(Duration::from_millis(3000)), t0);
+        let id3 = queue.add_notification("Third", Some(Duration::from_millis(1500)), t0);
+
+        // Only the front item is armed initially.
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + Duration::from_millis(2000))
+        );
+
+        // Clearing a non-front item leaves the front item's countdown intact.
+        assert!(queue.clear_notification(&id3, t0 + Duration::from_millis(500)));
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + Duration::from_millis(2000))
+        );
+
+        // When the first item expires at t0 + 2500ms, the second item starts its full 3000ms
+        // countdown from t0 + 2500ms (expiring at t0 + 5500ms, not t0 + 3000ms).
+        assert_eq!(queue.expire(t0 + Duration::from_millis(2500)), vec![id1]);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + Duration::from_millis(5500))
+        );
+        assert!(queue.expire(t0 + Duration::from_millis(5499)).is_empty());
+        assert_eq!(queue.expire(t0 + Duration::from_millis(5500)), vec![id2]);
+        assert!(queue.is_empty());
+
+        // Clearing the front item immediately arms the next queued item from the clear time.
+        let t1 = t0 + Duration::from_secs(10);
+        let a = queue.add_notification("Front", Some(Duration::from_millis(5000)), t1);
+        let b = queue.add_notification("Queued", Some(Duration::from_millis(2000)), t1);
+        assert!(queue.clear_notification(&a, t1 + Duration::from_millis(1000)));
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t1 + Duration::from_millis(3000))
+        );
+        assert!(queue.expire(t1 + Duration::from_millis(2999)).is_empty());
+        assert_eq!(queue.expire(t1 + Duration::from_millis(3000)), vec![b]);
     }
 
     #[test]
@@ -345,5 +472,94 @@ mod tests {
 
         let after_grace = ctrl.tick(Some(&head1), None, t0 + Duration::from_millis(2001));
         assert!(after_grace.transform.is_none());
+    }
+
+    #[test]
+    fn add_notification_with_id_preserves_non_empty_id_and_falls_back_on_empty() {
+        let t0 = Instant::now();
+        let mut ctrl = NotificationOverlayController::new();
+        let custom = ctrl.add_notification_with_id(
+            Some("custom-notif-id".into()),
+            "Sleep Check",
+            Some(Duration::from_millis(8000)),
+            t0,
+        );
+        assert_eq!(custom, "custom-notif-id");
+        assert!(ctrl.clear_notification("custom-notif-id", t0));
+        assert!(ctrl.queue().is_empty());
+
+        let generated = ctrl.add_notification_with_id(Some(String::new()), "Fallback", None, t0);
+        assert_eq!(generated.len(), 36);
+    }
+
+    #[test]
+    fn immediate_notification_preempts_front_and_preserves_displaced_item_duration() {
+        let t0 = Instant::now();
+        let mut queue = NotificationQueue::new();
+        let backlog_id = queue.add_notification("Existing", Some(Duration::from_millis(3000)), t0);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + Duration::from_millis(3000))
+        );
+
+        let t1 = t0 + Duration::from_millis(1000);
+        let calib_id = queue.add_notification_with_options(
+            Some("calib-stage-1".into()),
+            "Stay still",
+            Some(Duration::from_millis(5000)),
+            true,
+            t1,
+        );
+        assert_eq!(calib_id, "calib-stage-1");
+        assert_eq!(queue.active()[0].id, calib_id);
+        assert_eq!(queue.active()[1].id, backlog_id);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t1 + Duration::from_millis(5000))
+        );
+
+        // Once the immediate prompt is cleared at t2, the displaced item resumes with its full 3000ms.
+        let t2 = t1 + Duration::from_millis(2000);
+        assert!(queue.clear_notification(&calib_id, t2));
+        assert_eq!(queue.active()[0].id, backlog_id);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t2 + Duration::from_millis(3000))
+        );
+        assert!(queue.expire(t2 + Duration::from_millis(2999)).is_empty());
+        assert_eq!(
+            queue.expire(t2 + Duration::from_millis(3000)),
+            vec![backlog_id]
+        );
+    }
+
+    #[test]
+    fn immediate_notification_evicts_already_expired_front_item_instead_of_resurrecting() {
+        let t0 = Instant::now();
+        let mut queue = NotificationQueue::new();
+        let stale_id = queue.add_notification("Stale", Some(Duration::from_millis(3000)), t0);
+        let live_backlog_id =
+            queue.add_notification("Backlog", Some(Duration::from_millis(4000)), t0);
+
+        // At t0 + 3000ms the front item has already reached its deadline before tick() calls expire().
+        let t_expired = t0 + Duration::from_millis(3000);
+        let urgent_id = queue.add_notification_with_options(
+            Some("urgent-calib".into()),
+            "Stay still",
+            Some(Duration::from_millis(5000)),
+            true,
+            t_expired,
+        );
+
+        let ids: Vec<String> = queue.active().into_iter().map(|item| item.id).collect();
+        assert_eq!(ids, vec![urgent_id.clone(), live_backlog_id.clone()]);
+        assert!(!ids.contains(&stale_id));
+
+        assert!(queue.clear_notification(&urgent_id, t_expired + Duration::from_millis(500)));
+        assert_eq!(queue.active()[0].id, live_backlog_id);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t_expired + Duration::from_millis(4500))
+        );
     }
 }

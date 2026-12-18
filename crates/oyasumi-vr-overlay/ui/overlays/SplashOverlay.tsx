@@ -3,19 +3,17 @@ import { t } from "../../../../src/i18n";
 
 export function SplashOverlay() {
   return (
-    <View
-      testID="overlay-splash"
-      class="flex-1 items-center justify-center p-6"
-    >
-      <View class="items-center gap-3 rounded-(--radius) border border-primary/40 bg-overlay-card px-8 py-7">
-        <Image src="asset:/overlay/logo_icon.png" class="size-16" />
-        <Text class="text-(length:--type-2xl) font-semibold text-foreground">
-          OyasumiVR
-        </Text>
-        <Text class="text-center text-(length:--type-sm) text-muted-foreground">
-          {t("shared.logo.tagline")}
-        </Text>
+    <View testID="overlay-splash" class="flex-1 items-center justify-center">
+      <View class="size-[220px] overflow-hidden rounded-[44px]">
+        <Image src="asset:/overlay/logo_icon.png" class="size-[220px]" />
       </View>
+      <View testID="overlay-splash-wordmark" class="mt-[32px] flex-row items-baseline">
+        <Text class="text-[72px] font-light text-foreground">Oyasumi</Text>
+        <Text class="text-[72px] font-semibold text-foreground">VR</Text>
+      </View>
+      <Text class="mt-[8px] text-center text-[26px] text-foreground/80">
+        {t("shared.logo.tagline")}
+      </Text>
     </View>
   );
 }

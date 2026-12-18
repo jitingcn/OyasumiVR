@@ -3,6 +3,7 @@ import type { OverlayDeviceSummary } from "../contracts/overlay-state";
 import type { RouteId, RouteState } from "../contracts/routes";
 import {
   appSettings,
+  closeModal,
   initAppSettings,
   initAutomationConfigs,
   initCore,
@@ -10,6 +11,7 @@ import {
   initEventLog,
   initSleepModeState,
   initStores,
+  openModal,
   resetAppSettings,
   resetAutomationConfigs,
   resetBridgeForTest,
@@ -19,13 +21,25 @@ import {
   resetStoreCacheForTest,
 } from "./foundation";
 import {
-  availableUpdate,
+  cancelShutdownSequence,
   canStartShutdownSequence,
+  disableElevatedFeatures,
+  disableGpuAutomations,
   elevatedSidecarActive,
+  elevatedSidecarFailure,
+  elevatedSidecarOperation,
   enableElevatedFeatures,
+  enabledLighthouseDevices,
+  getSteamFramePairingForDevice,
+  gpuAutomationsEnabled,
   initHardwareSystemServices,
+  knownDevices,
+  LIGHTHOUSE_CONSOLE_ERROR_STATUSES,
+  lighthouseConsoleStatus,
   lighthouseDevices,
-  lighthouseStatus,
+  msiAfterburnerStatus,
+  nvmlStatus,
+  observedDeviceIds,
   openvrDevices,
   openvrStatus,
   resetHardwareSystemForTest,
@@ -33,6 +47,8 @@ import {
   setLighthousesPowerState,
   setSystemMicMute,
   shutdownSequenceRunning,
+  steamFrameConnectionStates,
+  steamFrameIdentityOf,
   systemMicMuted,
   toggleSystemMicMute,
   turnOffDevices,
@@ -176,6 +192,7 @@ export async function bootstrapApp(): Promise<void> {
       setCct: (value) => setCct(value),
       toggleSystemMicMute: () => toggleSystemMicMute().then(() => undefined),
       triggerShutdownSequence: () => runShutdownSequence("MANUAL").then(() => undefined),
+      cancelShutdownSequence: () => cancelShutdownSequence("MANUAL"),
       powerOffDevice: async (index) => {
         const match = openvrDevices().find((d) => d.index === index);
         if (match) {
@@ -226,14 +243,65 @@ export async function bootstrapApp(): Promise<void> {
     stopCallbacks.push(await initSocialIntegrationServices());
     stopCallbacks.push(
       initMessageCenterMonitors({
-        getOpenvrStatus: () => openvrStatus(),
+        isGpuAutomationsEnabled: () => gpuAutomationsEnabled(),
         isElevatedSidecarActive: () => elevatedSidecarActive(),
-        getLighthouseStatus: () => lighthouseStatus().toUpperCase(),
-        hasUpdateAvailable: () => availableUpdate() !== null,
+        getElevatedSidecarOperation: () => elevatedSidecarOperation(),
+        getElevatedSidecarFailure: () => elevatedSidecarFailure(),
+        getMsiAfterburnerStatus: () => msiAfterburnerStatus(),
+        getNvmlStatus: () => nvmlStatus(),
+        getEnabledLighthouseCount: () => enabledLighthouseDevices().length,
+        hasLighthouseConsoleError: () =>
+          LIGHTHOUSE_CONSOLE_ERROR_STATUSES.includes(lighthouseConsoleStatus()) &&
+          openvrDevices().some((d) => d.powerMethod === "Lighthouse" && d.canPowerOff),
+        isPsvr2ToolkitMissing: () => {
+          if (openvrStatus() !== "INITIALIZED") return false;
+          const hmd = openvrDevices().find((d) => d.index === 0 && d.class === "HMD");
+          return (
+            hmd?.manufacturerName === "SIE" &&
+            hmd.modelNumber === "PS VR2" &&
+            hmd.displaySupportsAnalogGain !== true
+          );
+        },
+        getPairableSteamFrameDeviceIds: () => {
+          const observed = new Set(observedDeviceIds());
+          const connections = steamFrameConnectionStates();
+          const ids: string[] = [];
+          for (const device of knownDevices()) {
+            if (!observed.has(device.id) || !steamFrameIdentityOf(device)) continue;
+            const pairing = getSteamFramePairingForDevice(device.id);
+            const status = pairing ? connections[pairing.id]?.status : undefined;
+            if (pairing?.complete && status !== "pairingRemoved") continue;
+            ids.push(device.id);
+          }
+          return ids;
+        },
         onEnableElevatedFeatures: () => {
           void enableElevatedFeatures(true);
         },
-        onOpenSettingsRoute: (route) => navigateTo(route as RouteId),
+        onDisableElevatedFeatures: () => {
+          void disableElevatedFeatures();
+        },
+        onDisableGpuAutomations: () => {
+          disableGpuAutomations();
+        },
+        onCalibrateSleepDetector: () => {
+          closeModal("messageCenter");
+          navigateTo("sleepDetection");
+          openModal("sleepDetectorCalibration");
+        },
+        onPairSteamFrame: (deviceId) => {
+          closeModal("messageCenter");
+          navigateTo("deviceDetail", deviceId);
+        },
+        onOpenDebugReport: () => {
+          closeModal("messageCenter");
+          navigateTo("settingsTroubleshooting");
+          openModal("debugReport");
+        },
+        onOpenSettingsRoute: (route) => {
+          closeModal("messageCenter");
+          navigateTo(route as RouteId);
+        },
       })
     );
 

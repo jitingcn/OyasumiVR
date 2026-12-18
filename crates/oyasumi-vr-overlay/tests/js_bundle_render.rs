@@ -55,6 +55,11 @@ fn sample_state() -> OverlayAppState {
     }
 }
 
+fn pixel_alpha(rgba: &[u8], pixels: [u32; 2], x: u32, y: u32) -> u8 {
+    let idx = ((y * pixels[0] + x) * 4 + 3) as usize;
+    rgba[idx]
+}
+
 fn assert_has_visible_pixels(rgba: &[u8], pixels: [u32; 2], label: &str) {
     let expected_len = (pixels[0] * pixels[1] * 4) as usize;
     assert_eq!(rgba.len(), expected_len, "{label}: unexpected RGBA length");
@@ -67,6 +72,29 @@ fn assert_has_visible_pixels(rgba: &[u8], pixels: [u32; 2], label: &str) {
     assert!(
         visible > 0,
         "{label}: rendered frame has no visible alpha pixels"
+    );
+}
+
+fn assert_transparent_canvas_and_translucent_card(rgba: &[u8], pixels: [u32; 2], label: &str) {
+    assert_eq!(
+        pixel_alpha(rgba, pixels, 0, 0),
+        0,
+        "{label}: top-left canvas corner must be transparent (alpha == 0)"
+    );
+    assert_eq!(
+        pixel_alpha(rgba, pixels, pixels[0] - 1, pixels[1] - 1),
+        0,
+        "{label}: bottom-right canvas corner must be transparent (alpha == 0)"
+    );
+    let translucent = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| (160..=235).contains(&px[3]))
+        .count();
+    assert!(
+        translucent > 5_000,
+        "{label}: expected translucent (~80% alpha) floating card backdrop pixels, found {translucent}"
     );
 }
 
@@ -87,10 +115,10 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         .expect("snapshot dashboard")
         .to_vec();
     assert_has_visible_pixels(&dash_frame, DASHBOARD_PIXELS, "dashboard");
+    assert_transparent_canvas_and_translucent_card(&dash_frame, DASHBOARD_PIXELS, "dashboard");
 
-    // 2. Simulate laser ray click on the hero Sleep Mode button and assert `"action"` delivery.
-    // The Sleep Mode toggle spans the top-left of the Overview body below header + tab bar.
-    let sleep_uv = [0.25_f32, 0.27_f32];
+    // 2. Simulate laser ray click on the Sleep Mode 2-col card in the centered 500px grid.
+    let sleep_uv = [0.40_f32, 0.28_f32];
     assert_eq!(
         dashboard.surface.hit(sleep_uv),
         Hit::Control,
@@ -150,6 +178,7 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         .expect("snapshot notifications")
         .to_vec();
     assert_has_visible_pixels(&notif_frame, DASHBOARD_PIXELS, "notifications");
+    assert_transparent_canvas_and_translucent_card(&notif_frame, DASHBOARD_PIXELS, "notifications");
     assert_ne!(dash_frame, notif_frame);
 
     // 4. Tooltip role renders visible RGBA frame.
@@ -167,8 +196,23 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         .expect("snapshot tooltip")
         .to_vec();
     assert_has_visible_pixels(&tip_frame, TOOLTIP_PIXELS, "tooltip");
+    assert_eq!(
+        pixel_alpha(&tip_frame, TOOLTIP_PIXELS, 0, 0),
+        0,
+        "tooltip: top-left corner must be transparent"
+    );
+    assert_eq!(
+        pixel_alpha(
+            &tip_frame,
+            TOOLTIP_PIXELS,
+            TOOLTIP_PIXELS[0] / 2,
+            TOOLTIP_PIXELS[1] - 1
+        ),
+        0,
+        "tooltip: bottom half below laser dot must remain transparent"
+    );
 
-    // 5. Splash role renders visible RGBA frame.
+    // 5. Splash role renders frameless floating logo/text on transparent canvas.
     let mut splash = JsOverlayPanel::from_source(source.to_owned(), SPLASH_PIXELS, "en-US")
         .expect("mount splash JsOverlayPanel");
     splash
@@ -180,6 +224,11 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         .expect("snapshot splash")
         .to_vec();
     assert_has_visible_pixels(&splash_frame, SPLASH_PIXELS, "splash");
+    assert_eq!(
+        pixel_alpha(&splash_frame, SPLASH_PIXELS, 0, 0),
+        0,
+        "splash: canvas corner must be transparent"
+    );
     assert_ne!(notif_frame, splash_frame);
 
     // 6. DashboardNotice role renders visible RGBA frame.

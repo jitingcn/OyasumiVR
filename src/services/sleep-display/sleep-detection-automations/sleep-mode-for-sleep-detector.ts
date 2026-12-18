@@ -37,6 +37,12 @@ export type SleepDetectorStateReportHandlingResult =
 export type SleepDetectorSensitivity =
   SleepModeEnableForSleepDetectorAutomationConfig["sensitivity"];
 
+export interface SleepDetectorNotificationAdapter {
+  sendNotification(message: string, durationMs?: number): Promise<string | null>;
+  clearNotification(id: string): Promise<void>;
+  playCancelSound(): Promise<void>;
+}
+
 export const SLEEP_DETECTOR_CALIBRATION_FACTORS: Record<SleepDetectorSensitivity, number> = {
   LOWEST: 100,
   LOW: 150,
@@ -58,7 +64,14 @@ let lastPose: SleepingPose = "UNKNOWN";
 let lastUprightPose = 0;
 let sleepCheckNotificationId: string | null = null;
 let sleepCheckCountdownMs = 20_000;
+let notificationAdapter: SleepDetectorNotificationAdapter | null = null;
 const activePresenceDevices = new Set<number>();
+
+export function registerSleepDetectorNotificationAdapter(
+  adapter: SleepDetectorNotificationAdapter | null
+): void {
+  notificationAdapter = adapter;
+}
 
 export function setSleepDetectorTimingsForTest(options: {
   sleepCheckCountdownMs?: number;
@@ -102,15 +115,23 @@ function cancelSleepCheckTimer(): boolean {
   return true;
 }
 
+async function clearNotificationById(notificationId: string): Promise<void> {
+  try {
+    if (notificationAdapter) {
+      await notificationAdapter.clearNotification(notificationId);
+    } else {
+      await invokeCore("overlay_clear_notification", { notificationId });
+    }
+  } catch {
+    // Ignore when overlay notification bridge is not mocked.
+  }
+}
+
 async function clearSleepCheckNotification(): Promise<void> {
   if (!sleepCheckNotificationId) return;
   const id = sleepCheckNotificationId;
   sleepCheckNotificationId = null;
-  try {
-    await invokeCore("overlay_clear_notification", { notificationId: id });
-  } catch {
-    // Ignore when overlay notification bridge is not mocked.
-  }
+  await clearNotificationById(id);
 }
 
 export async function invalidateSleepCheck(): Promise<void> {
@@ -123,17 +144,26 @@ export async function dismissSleepCheck(): Promise<boolean> {
   logEvent({ type: "sleepDetectorEnableCancelled" });
   lastSleepDetectorResult.set("SLEEP_CHECK_USER_AWAKE");
   try {
-    await invokeCore("play_sound", {
-      name: "pebbles",
-      volume: appSettings().generalNotificationVolume / 100,
-    });
+    if (notificationAdapter) {
+      await notificationAdapter.playCancelSound();
+    } else {
+      await invokeCore("play_sound", {
+        name: "pebbles",
+        volume: appSettings().generalNotificationVolume / 100,
+      });
+    }
   } catch {
     // Sound playback is optional in headless tests.
   }
   try {
-    await invokeCore("overlay_add_notification", {
-      message: t("notifications.sleepCheckCancel.content"),
-    });
+    const cancelMessage = t("notifications.sleepCheckCancel.content");
+    if (notificationAdapter) {
+      await notificationAdapter.sendNotification(cancelMessage, 3000);
+    } else {
+      await invokeCore("overlay_add_notification", {
+        message: cancelMessage,
+      });
+    }
   } catch {
     // Notification bridge is optional in headless tests.
   }
@@ -203,12 +233,17 @@ async function evaluateSleepDetectorReport(
     const generation = sleepCheckGeneration;
     let notificationId: string | null = null;
     try {
-      const response = await invokeCore<{ notificationId?: string }>("overlay_add_notification", {
-        message: t("notifications.sleepCheck.content"),
-        duration: 8000,
-      });
-      if (response && typeof response.notificationId === "string") {
-        notificationId = response.notificationId;
+      const checkMessage = t("notifications.sleepCheck.content");
+      if (notificationAdapter) {
+        notificationId = await notificationAdapter.sendNotification(checkMessage, 8000);
+      } else {
+        const response = await invokeCore<{ notificationId?: string }>("overlay_add_notification", {
+          message: checkMessage,
+          duration: 8000,
+        });
+        if (response && typeof response.notificationId === "string") {
+          notificationId = response.notificationId;
+        }
       }
     } catch {
       notificationId = null;
@@ -216,11 +251,7 @@ async function evaluateSleepDetectorReport(
 
     if (sleepEnableTimer !== null) {
       if (notificationId) {
-        try {
-          await invokeCore("overlay_clear_notification", { notificationId });
-        } catch {
-          // Ignore clear failures.
-        }
+        await clearNotificationById(notificationId);
       }
       return "SLEEP_CHECK_ALREADY_IN_PROGRESS";
     }
@@ -229,11 +260,7 @@ async function evaluateSleepDetectorReport(
       !automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled
     ) {
       if (notificationId) {
-        try {
-          await invokeCore("overlay_clear_notification", { notificationId });
-        } catch {
-          // Ignore clear failures.
-        }
+        await clearNotificationById(notificationId);
       }
       return "SLEEP_CHECK";
     }
@@ -378,6 +405,7 @@ export function resetSleepModeForSleepDetectorAutomationForTest(): void {
   lastUprightPose = 0;
   sleepCheckNotificationId = null;
   sleepCheckCountdownMs = 20_000;
+  notificationAdapter = null;
   activePresenceDevices.clear();
   sleepDetectorState.set(null);
   lastSleepDetectorResult.set(null);

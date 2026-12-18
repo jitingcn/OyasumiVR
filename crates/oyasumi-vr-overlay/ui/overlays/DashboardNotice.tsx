@@ -1,7 +1,7 @@
 import { Image, Text, View } from "nsh";
 import { t } from "../../../../src/i18n";
-import { OverlayButton } from "./OverlayControls";
 import type { OverlayUiAction } from "../types";
+import { OverlayIcon, VrCard } from "./OverlayControls";
 
 export interface DashboardNoticeProps {
   notice?: string;
@@ -19,29 +19,35 @@ export function DashboardNotice(props: DashboardNoticeProps) {
   return (
     <View
       testID="overlay-dashboard-notice"
-      class="flex-1 items-center justify-center bg-background p-6"
+      class="flex-1 items-center justify-center bg-scrim/60 p-[24px]"
     >
-      <View class="max-w-[440px] items-center gap-4 rounded-(--radius) border border-border bg-overlay-card p-6">
-        <Image src="asset:/overlay/logo_icon.png" class="size-12" />
+      <View
+        testID="overlay-dashboard-notice-card"
+        class="w-[480px] items-center gap-[16px] rounded-[12px] border border-overlay-card-border bg-overlay-card/85 p-[28px]"
+      >
+        <Image src="asset:/overlay/logo_icon.png" class="size-[64px] rounded-[14px]" />
         <Text
           role="header"
-          class="text-center text-(length:--type-lg) font-semibold text-foreground"
+          class="text-center text-[24px] leading-[32px] font-semibold text-foreground"
         >
           {t("steamvr-dashboard.desktopNotice.title")}
         </Text>
-        <Text class="text-center text-(length:--type-sm) text-muted-foreground">
+        <Text class="text-center text-[16px] leading-[24px] text-foreground/80">
           {message()}
         </Text>
-        <View class="flex-row items-center gap-2">
-          <OverlayButton
-            testID="overlay-dashboard-notice-action"
-            variant="primary"
-            size="md"
-            icon="home"
-            label={t("steamvr-dashboard.desktopNotice.button")}
-            onPress={() => props.onAction({ type: "showMainWindow" })}
-          />
-        </View>
+        <VrCard
+          testID="overlay-dashboard-notice-action"
+          clickable
+          active="blue"
+          accessibilityLabel={t("steamvr-dashboard.desktopNotice.button")}
+          onPress={() => props.onAction({ type: "showMainWindow" })}
+          class="mt-[4px] flex-row items-center justify-center gap-[10px] px-[24px] py-[12px]"
+        >
+          <OverlayIcon name="home" size={20} tone="foreground" />
+          <Text class="text-[18px] font-medium text-foreground">
+            {t("steamvr-dashboard.desktopNotice.button")}
+          </Text>
+        </VrCard>
       </View>
     </View>
   );

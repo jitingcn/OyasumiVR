@@ -665,74 +665,109 @@ pub(crate) async fn dispatch(
         "overlay_open_menu" => {
             let role: ControllerRole = opt(&args, &["controllerRole", "controller_role", "role"])?
                 .unwrap_or(ControllerRole::Right);
-            let _ = overlay_tx.try_send(OverlayCommand::OpenDashboard { role });
+            overlay_tx
+                .send(OverlayCommand::OpenDashboard { role })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_close_menu" => {
-            let _ = overlay_tx.try_send(OverlayCommand::CloseDashboard);
+            overlay_tx
+                .send(OverlayCommand::CloseDashboard)
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_toggle_menu" => {
             let role: ControllerRole = opt(&args, &["controllerRole", "controller_role", "role"])?
                 .unwrap_or(ControllerRole::Right);
-            let _ = overlay_tx.try_send(OverlayCommand::ToggleDashboard { role });
+            overlay_tx
+                .send(OverlayCommand::ToggleDashboard { role })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_add_notification" => {
             let message: String = req(&args, &["message"])?;
             let duration_ms: Option<u64> = opt(&args, &["duration"])?;
+            let immediate: bool = opt(&args, &["immediate"])?.unwrap_or(false);
             let duration = duration_ms.map(Duration::from_millis);
+            let id = oyasumi_vr_overlay::generate_uuid_v4();
             let (reply_tx, reply_rx) = oneshot::channel();
-            if overlay_tx
-                .try_send(OverlayCommand::AddNotification {
+            overlay_tx
+                .send(OverlayCommand::AddNotification {
+                    id: Some(id.clone()),
                     message,
                     duration,
+                    immediate,
                     reply: Some(reply_tx),
                 })
-                .is_ok()
-                && let Ok(Ok(id)) = tokio::time::timeout(Duration::from_millis(250), reply_rx).await
-            {
-                return ok_json(json!({ "notificationId": id }));
-            }
-            ok_json(json!({ "notificationId": oyasumi_vr_overlay::generate_uuid_v4() }))
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
+            let confirmed_id = match tokio::time::timeout(Duration::from_secs(2), reply_rx).await {
+                Ok(Ok(confirmed)) => confirmed,
+                _ => id,
+            };
+            ok_json(json!({ "notificationId": confirmed_id }))
         }
         "overlay_clear_notification" => {
             let id: String = req(&args, &["notificationId", "notification_id", "id"])?;
-            let _ = overlay_tx.try_send(OverlayCommand::ClearNotification { id });
+            overlay_tx
+                .send(OverlayCommand::ClearNotification { id })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_set_mic_active" => {
             let active: bool = req(&args, &["active"])?;
-            let _ = overlay_tx.try_send(OverlayCommand::SetMicrophoneActive(active));
+            overlay_tx
+                .send(OverlayCommand::SetMicrophoneActive(active))
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_show_splash" => {
-            let _ = overlay_tx.try_send(OverlayCommand::ShowSplash);
+            overlay_tx
+                .send(OverlayCommand::ShowSplash)
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_set_enabled" => {
             let enabled: bool = req(&args, &["enabled"])?;
-            let _ = overlay_tx.try_send(OverlayCommand::SetEnabled(enabled));
+            overlay_tx
+                .send(OverlayCommand::SetEnabled(enabled))
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_show_tooltip" => {
             let text: Option<String> = opt(&args, &["text"])?;
-            let _ = overlay_tx.try_send(OverlayCommand::ShowTooltip { text });
+            overlay_tx
+                .send(OverlayCommand::ShowTooltip { text })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_set_interact" => {
             let left_down: bool = opt(&args, &["leftDown", "left_down"])?.unwrap_or(false);
             let right_down: bool = opt(&args, &["rightDown", "right_down"])?.unwrap_or(false);
-            let _ = overlay_tx.try_send(OverlayCommand::SetInteractState {
-                left_down,
-                right_down,
-            });
+            overlay_tx
+                .send(OverlayCommand::SetInteractState {
+                    left_down,
+                    right_down,
+                })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
         "overlay_indicate_presence" => {
             let device_ids: Vec<u32> =
                 opt(&args, &["deviceIds", "device_ids"])?.unwrap_or_default();
-            let _ = overlay_tx.try_send(OverlayCommand::IndicatePresence { device_ids });
+            overlay_tx
+                .send(OverlayCommand::IndicatePresence { device_ids })
+                .await
+                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
             Ok(Value::Null)
         }
 

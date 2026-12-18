@@ -427,7 +427,8 @@ impl MultiOverlayHost {
         head.matrix().copied()
     }
 
-    /// Query the standing-universe pose of the left or right tracked controller when valid.
+    /// Query the standing-universe pose of the left or right tracked controller when valid
+    /// and tracking cleanly (`TrackingResult_Running_OK`).
     pub fn controller_pose(&self, role: ControllerRole) -> Option<HmdMatrix34> {
         // SAFETY: IVRSystem_023 is live while HostInner is alive.
         let index = unsafe { ((*self.inner.system).device_for_controller_role)(role as i32) };
@@ -446,7 +447,7 @@ impl MultiOverlayHost {
                 MAX_TRACKED_DEVICES as u32,
             );
         }
-        poses[idx].matrix().copied()
+        poses[idx].matrix_running_ok().copied()
     }
 
     pub fn is_dashboard_visible(&self) -> bool {

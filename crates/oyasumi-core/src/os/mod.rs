@@ -62,10 +62,14 @@ type PlaySoundSender = LazyLock<Mutex<Option<Sender<PlaySoundRequest>>>>;
 static PLAY_SOUND_TX: PlaySoundSender = LazyLock::new(Mutex::default);
 static AUDIO_DEVICE_MANAGER: LazyLock<Mutex<Option<AudioDeviceManager>>> =
     LazyLock::new(Mutex::default);
+static PROCESS_WATCHER_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 static VRCHAT_ACTIVE: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
 
 pub async fn init_audio_device_manager() {
     process::init_process_monitor();
+    if PROCESS_WATCHER_STARTED.set(()).is_ok() {
+        tokio::task::spawn(watch_processes());
+    }
     let mut manager = AUDIO_DEVICE_MANAGER.lock().await;
     if manager.is_some() {
         return;
@@ -81,8 +85,6 @@ pub async fn init_audio_device_manager() {
         error!("[Core] Failed to refresh audio devices: {e}");
     }
     *manager = Some(m);
-    drop(manager);
-    tokio::task::spawn(watch_processes());
 }
 
 async fn watch_processes() {

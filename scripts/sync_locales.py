@@ -90,16 +90,19 @@ def build_output() -> tuple[str, dict[str, int]]:
             f"englishName: {json.dumps(meta['englishName'], ensure_ascii=False)} }},"
         )
 
-    catalog_blocks: list[str] = []
+    count_entries = [
+        f"  {json.dumps(code)}: {counts[code]}," for code in found_codes
+    ]
+
+    raw_json_entries: list[str] = []
     for code in found_codes:
-        entries = catalogs[code]
-        lines = [f"  {json.dumps(code)}: {{"]
-        for key, value in entries.items():
-            lines.append(
-                f"    {json.dumps(key, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)},"
-            )
-        lines.append("  },")
-        catalog_blocks.append("\n".join(lines))
+        compact = json.dumps(catalogs[code], ensure_ascii=False, separators=(",", ":"))
+        ts_literal = (
+            json.dumps(compact, ensure_ascii=False)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+        raw_json_entries.append(f"  {json.dumps(code)}: {ts_literal},")
 
     content = "\n".join(
         [
@@ -120,8 +123,12 @@ def build_output() -> tuple[str, dict[str, int]]:
             *meta_entries,
             "};",
             "",
-            "export const CATALOGS: Record<LocaleCode, Record<string, string>> = {",
-            *catalog_blocks,
+            "export const CATALOG_KEY_COUNTS: Record<LocaleCode, number> = {",
+            *count_entries,
+            "};",
+            "",
+            "export const RAW_CATALOG_JSON: Record<LocaleCode, string> = {",
+            *raw_json_entries,
             "};",
             "",
         ]

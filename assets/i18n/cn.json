@@ -317,6 +317,62 @@
       "noSelection": "选择设备",
       "withDevices": "{count, plural, other {# 个设备}}"
     },
+    "event-log": {
+      "clearLog": "清除",
+      "clearLogModal": {
+        "message": "你确定要清除事件日志吗？此操作不能撤销。",
+        "title": "确认清除"
+      },
+      "filters": {
+        "categories": {
+          "bigscreenBeyond": "Bigscreen Beyond",
+          "brightnessCct": "亮度与色温",
+          "devicePower": "设备电源",
+          "fadeDistance": "淡出距离",
+          "frameLimiting": "帧率限制",
+          "gpu": "GPU",
+          "resolution": "分辨率",
+          "runCommands": "运行命令",
+          "shutdownSequence": "关机流程",
+          "sleepMode": "睡眠模式",
+          "systemMic": "系统麦克风",
+          "volume": "音量",
+          "vrchatAvatar": "模型",
+          "vrchatGroup": "群组",
+          "vrchatInvites": "邀请",
+          "vrchatMicMute": "麦克风静音",
+          "vrchatStatus": "状态",
+          "windowsPowerPolicy": "Windows 电源计划"
+        },
+        "groups": {
+          "general": "通用",
+          "hardware": "硬件",
+          "vrchat": "VRChat"
+        },
+        "hiddenCount": "已隐藏 {count} 项",
+        "hideAll": "全部隐藏",
+        "hiding": "已隐藏",
+        "showAll": "全部显示",
+        "showEverything": "显示所有项目",
+        "shownCount": "显示 {shown}/{total} 项",
+        "title": "筛选事件"
+      },
+      "group": {
+        "cause": {
+          "sleepModeDisabled": "睡眠模式已关闭",
+          "sleepModeEnabled": "睡眠模式已开启",
+          "sleepPreparation": "已准备入睡",
+          "sunrise": "在日出时",
+          "sunset": "在日落时"
+        },
+        "count": "{count, plural, other {# 个操作}}",
+        "countWithWarnings": "{count, plural, other {# 个操作}}，<span class=\"warning\">{warnings, plural, other {# 个失败}}</span>"
+      },
+      "no-logs": "还没有记录任何事件。\n事件记录最多保留 48 小时。",
+      "openFilters": "筛选事件",
+      "show-more": "显示更多",
+      "title": "事件"
+    },
     "event-log-entry": {
       "failure": {
         "BASE_STATION_NO_RESPONSE": "有基站未响应。请确保你的基站在蓝牙适配器的范围内。",
@@ -737,62 +793,6 @@
         }
       }
     },
-    "event-log": {
-      "clearLog": "清除",
-      "clearLogModal": {
-        "message": "你确定要清除事件日志吗？此操作不能撤销。",
-        "title": "确认清除"
-      },
-      "filters": {
-        "categories": {
-          "bigscreenBeyond": "Bigscreen Beyond",
-          "brightnessCct": "亮度与色温",
-          "devicePower": "设备电源",
-          "fadeDistance": "淡出距离",
-          "frameLimiting": "帧率限制",
-          "gpu": "GPU",
-          "resolution": "分辨率",
-          "runCommands": "运行命令",
-          "shutdownSequence": "关机流程",
-          "sleepMode": "睡眠模式",
-          "systemMic": "系统麦克风",
-          "volume": "音量",
-          "vrchatAvatar": "模型",
-          "vrchatGroup": "群组",
-          "vrchatInvites": "邀请",
-          "vrchatMicMute": "麦克风静音",
-          "vrchatStatus": "状态",
-          "windowsPowerPolicy": "Windows 电源计划"
-        },
-        "groups": {
-          "general": "通用",
-          "hardware": "硬件",
-          "vrchat": "VRChat"
-        },
-        "hiddenCount": "已隐藏 {count} 项",
-        "hideAll": "全部隐藏",
-        "hiding": "已隐藏",
-        "showAll": "全部显示",
-        "showEverything": "显示所有项目",
-        "shownCount": "显示 {shown}/{total} 项",
-        "title": "筛选事件"
-      },
-      "group": {
-        "cause": {
-          "sleepModeDisabled": "睡眠模式已关闭",
-          "sleepModeEnabled": "睡眠模式已开启",
-          "sleepPreparation": "已准备入睡",
-          "sunrise": "在日出时",
-          "sunset": "在日落时"
-        },
-        "count": "{count, plural, other {# 个操作}}",
-        "countWithWarnings": "{count, plural, other {# 个操作}}，<span class=\"warning\">{warnings, plural, other {# 个失败}}</span>"
-      },
-      "no-logs": "还没有记录任何事件。\n事件记录最多保留 48 小时。",
-      "openFilters": "筛选事件",
-      "show-more": "显示更多",
-      "title": "事件"
-    },
     "friend-selection-modal": {
       "loading": "正在加载好友列表...",
       "loadingError": "无法加载你的好友列表。请稍后再试。",
@@ -803,12 +803,18 @@
       "searchPlaceholder": "按名字搜索好友...",
       "title": "选择好友"
     },
+    "hotkey-selector": {
+      "select": "设置快捷键"
+    },
     "hotkey-selector-modal": {
       "description": "要设置快捷键，请先按任意修饰键，再按要与之组合的键。",
       "title": "设置快捷键"
     },
-    "hotkey-selector": {
-      "select": "设置快捷键"
+    "language-picker-modal": {
+      "current": "当前",
+      "noResults": "没有与搜索匹配的语言。",
+      "search": "搜索语言",
+      "title": "选择语言"
     },
     "lv1-id-wizard-modal": {
       "automaticDetection": {
@@ -966,6 +972,23 @@
       "test": "测试",
       "vrchatAutofillInfo": "启动 VRChat 以获取模型参数的自动补全。"
     },
+    "player-list": {
+      "addFriends": "添加好友",
+      "clearPlayers": "清除所有",
+      "loadPreset": "加载已保存的预设",
+      "loadingFriends": "正在加载好友列表...",
+      "noPlayersAdded": "目前没有任何玩家在此列表中",
+      "removeModal": {
+        "message": "你确定要从列表中移除“{name}”吗？",
+        "title": "确认移除"
+      },
+      "removeModalBulk": {
+        "message": "你确定要从列表中移除所有人吗？",
+        "title": "确认移除"
+      },
+      "savePreset": "保存为预设",
+      "title": "玩家列表"
+    },
     "player-list-preset-modal": {
       "confirmDelete": {
         "message": "你确定要删除名为“{name}”的预设吗？其中包含 {count, plural, other {# 个玩家}}。",
@@ -987,23 +1010,6 @@
         "load": "加载玩家列表",
         "save": "保存玩家列表"
       }
-    },
-    "player-list": {
-      "addFriends": "添加好友",
-      "clearPlayers": "清除所有",
-      "loadPreset": "加载已保存的预设",
-      "loadingFriends": "正在加载好友列表...",
-      "noPlayersAdded": "目前没有任何玩家在此列表中",
-      "removeModal": {
-        "message": "你确定要从列表中移除“{name}”吗？",
-        "title": "确认移除"
-      },
-      "removeModalBulk": {
-        "message": "你确定要从列表中移除所有人吗？",
-        "title": "确认移除"
-      },
-      "savePreset": "保存为预设",
-      "title": "玩家列表"
     },
     "select-box": {
       "defaultPlaceholder": "选择..."
@@ -1147,6 +1153,8 @@
       "sections": {
         "baseStation": "基站",
         "details": "详细信息",
+        "display": "亮度与色温",
+        "fan": "风扇",
         "settings": "设置"
       },
       "tabs": {
@@ -1552,7 +1560,8 @@
       "moreInfo": "更多信息",
       "showHidden": "显示隐藏",
       "supportDiscord": "支持 Discord",
-      "unhide": "取消隐藏"
+      "unhide": "取消隐藏",
+      "uploadDebugReport": "上传调试报告"
     },
     "messages": {
       "elevatedFeaturesFailure": {
@@ -1560,9 +1569,11 @@
           "retry": "重试"
         },
         "disable": {
+          "message": "OyasumiVR 无法完全禁用管理员权限。为了你的安全，使用这些权限的功能已被关闭。\n\n请再试一次。如果问题持续存在，请重新启动 OyasumiVR 并再试一次。如果仍然无法解决，请在 Discord 上寻求帮助，并附上一份调试报告。",
           "title": "无法完全禁用管理员权限"
         },
         "enable": {
+          "message": "OyasumiVR 无法启用管理员权限，因此需要这些权限的功能仍不可用。\n\n请再试一次。如果问题持续存在，请重新启动 OyasumiVR 并再试一次。如果仍然无法解决，请在 Discord 上寻求帮助，并附上一份调试报告。",
           "title": "管理员权限不可用"
         },
         "startupPromptNotApproved": {
@@ -2020,7 +2031,11 @@
         "label": "允许需要管理员权限的功能",
         "title": "管理员权限"
       },
+      "general": {
+        "title": "通用"
+      },
       "language": {
+        "description": "OyasumiVR 界面所使用的语言。",
         "title": "语言"
       },
       "lighthouseConsole": {
@@ -2565,6 +2580,7 @@
   },
   "shared": {
     "common": {
+      "globalSetting": "全局设置",
       "none": "无",
       "resetToDefault": "重置为默认值",
       "vrcLoginRequired": "此功能需要登录 VRChat 账号。"

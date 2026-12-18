@@ -113,6 +113,11 @@ impl D3d11Uploader {
         Self::new(device, context, pixels)
     }
 
+    /// Create an independent texture-pool uploader sharing this D3D11 device and immediate context.
+    pub fn clone_for_pixels(&self, pixels: [u32; 2]) -> Result<Self, String> {
+        Self::new(self.device.clone(), self.context.clone(), pixels)
+    }
+
     pub fn device(&self) -> &ID3D11Device {
         &self.device
     }

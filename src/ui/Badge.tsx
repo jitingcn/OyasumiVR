@@ -1,5 +1,4 @@
 import { Text, View, type JSX } from "nsh";
-import { hasTranslation, t } from "../i18n";
 import { Icon, type IconName, type IconTone } from "./Icon";
 import { iconSize, type ControlSize } from "./styles";
 
@@ -214,11 +213,7 @@ export function Spinner(props: SpinnerProps) {
     <View
       testID={props.testID}
       role="status"
-      accessibilityLabel={
-        props.accessibilityLabel ??
-        props.label ??
-        (hasTranslation("shared.common.loading") ? t("shared.common.loading") : undefined)
-      }
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       class={`flex-row items-center gap-2 ${props.class ?? ""}`}
     >
       <Icon

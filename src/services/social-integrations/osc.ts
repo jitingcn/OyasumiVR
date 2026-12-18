@@ -306,7 +306,7 @@ export async function initOscService(): Promise<void> {
       onCoreEvent<string | null>("vrc-osc-address-changed-event", (addr) => {
         oscVrchatAddress.set(typeof addr === "string" ? addr : null);
       }),
-      onCoreEvent<string | null>("vrc-oscquery-address-changed-event", (addr) => {
+      onCoreEvent<string | null>("vrc-osc-query-address-changed-event", (addr) => {
         oscVrchatOscQueryAddress.set(typeof addr === "string" ? addr : null);
       })
     );

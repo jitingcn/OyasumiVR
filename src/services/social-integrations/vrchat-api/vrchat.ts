@@ -864,10 +864,6 @@ export async function initVrchatService(): Promise<void> {
     }
   }
 
-  await initVrchatAuth();
-  initVrchatSocket();
-  await initVrchatLogService();
-
   try {
     const active = await invokeCore<boolean>("is_vrchat_active");
     if (typeof active === "boolean") {
@@ -876,6 +872,10 @@ export async function initVrchatService(): Promise<void> {
   } catch {
     // Ignore when backend command handler is absent in unit tests.
   }
+
+  await initVrchatAuth();
+  initVrchatSocket();
+  await initVrchatLogService();
 }
 
 export function resetVrchatServiceForTest(): void {

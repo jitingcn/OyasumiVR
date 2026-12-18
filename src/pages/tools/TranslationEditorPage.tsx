@@ -1,11 +1,11 @@
 import { batch, Clipboard, computed, signal, Text, View, type InputRef } from "nsh";
 import {
-  CATALOGS,
   LOCALE_METADATA,
   SUPPORTED_LOCALES,
   addDebugTranslations,
   clearDebugTranslations,
   formatIcu,
+  getRawCatalog,
   isSupportedLocale,
   t,
   type LocaleCode,
@@ -53,12 +53,6 @@ interface EditorRow {
 
 type DraftMap = Readonly<Partial<Record<LocaleCode, Readonly<Record<string, string>>>>>;
 
-const ENGLISH_CATALOG = CATALOGS.en;
-const ENGLISH_KEYS: readonly string[] = Object.keys(ENGLISH_CATALOG).sort((a, b) =>
-  a.localeCompare(b),
-);
-const TOTAL_ENGLISH_KEYS = ENGLISH_KEYS.length;
-
 const LOCALE_SELECT_ITEMS: SelectItem[] = SUPPORTED_LOCALES.map((code) => ({
   value: code,
   title: `${LOCALE_METADATA[code].nativeName} — ${LOCALE_METADATA[code].englishName} (${code})`,
@@ -98,11 +92,17 @@ const TABLE_COLUMNS: DataTableColumn[] = [
 
 /** Base English vs target locale comparison editor with live ICU preview and nested JSON export. */
 export function TranslationEditorPage() {
+  const englishCatalog = getRawCatalog("en");
+  const englishKeys: readonly string[] = Object.keys(englishCatalog).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const totalEnglishKeys = englishKeys.length;
+
   const targetLocale = signal<LocaleCode>("ja");
   const searchQuery = signal("");
   const missingOnly = signal(false);
   const draftsByLocale = signal<DraftMap>({});
-  const selectedKey = signal<string | null>(ENGLISH_KEYS[0] ?? null);
+  const selectedKey = signal<string | null>(englishKeys[0] ?? null);
   const pluralSampleCount = signal(2);
   const exportDialogOpen = signal(false);
   const copiedExport = signal(false);
@@ -116,10 +116,10 @@ export function TranslationEditorPage() {
 
   const effectiveTargetCatalog = computed<Record<string, string>>(() => {
     const locale = targetLocale();
-    const baseTarget = CATALOGS[locale];
+    const baseTarget = getRawCatalog(locale);
     const drafts = currentDrafts();
     const merged: Record<string, string> = {};
-    for (const key of ENGLISH_KEYS) {
+    for (const key of englishKeys) {
       if (Object.prototype.hasOwnProperty.call(drafts, key)) {
         merged[key] = drafts[key];
       } else if (Object.prototype.hasOwnProperty.call(baseTarget, key)) {
@@ -134,7 +134,7 @@ export function TranslationEditorPage() {
   const translatedCount = computed(() => {
     const merged = effectiveTargetCatalog();
     let count = 0;
-    for (const key of ENGLISH_KEYS) {
+    for (const key of englishKeys) {
       if (merged[key].trim().length > 0) {
         count += 1;
       }
@@ -145,7 +145,7 @@ export function TranslationEditorPage() {
   const editedCount = computed(() => Object.keys(currentDrafts()).length);
 
   const progressPercent = computed(() =>
-    TOTAL_ENGLISH_KEYS > 0 ? Math.round((translatedCount() / TOTAL_ENGLISH_KEYS) * 100) : 100,
+    totalEnglishKeys > 0 ? Math.round((translatedCount() / totalEnglishKeys) * 100) : 100,
   );
 
   const filteredRows = computed<EditorRow[]>(() => {
@@ -155,8 +155,8 @@ export function TranslationEditorPage() {
     const drafts = currentDrafts();
 
     const rows: EditorRow[] = [];
-    for (const key of ENGLISH_KEYS) {
-      const base = ENGLISH_CATALOG[key] ?? "";
+    for (const key of englishKeys) {
+      const base = englishCatalog[key] ?? "";
       const target = merged[key] ?? "";
       const isMissing = target.trim().length === 0;
       if (onlyMissing && !isMissing) continue;
@@ -193,7 +193,7 @@ export function TranslationEditorPage() {
 
   const activeBaseValue = computed(() => {
     const key = selectedKey();
-    return key ? (ENGLISH_CATALOG[key] ?? "") : "";
+    return key ? (englishCatalog[key] ?? "") : "";
   });
 
   const activeTargetValue = computed(() => {
@@ -246,7 +246,7 @@ export function TranslationEditorPage() {
     const key = selectedKey();
     if (!key) return;
     const locale = targetLocale();
-    const original = CATALOGS[locale][key] ?? "";
+    const original = getRawCatalog(locale)[key] ?? "";
     draftsByLocale.update((prev) => {
       const existing = { ...(prev[locale] ?? {}) };
       if (nextValue === original) {
@@ -386,7 +386,7 @@ export function TranslationEditorPage() {
         badge={
           <Badge
             testID="editor-progress-badge"
-            label={`${translatedCount()} / ${TOTAL_ENGLISH_KEYS} (${progressPercent()}%)`}
+            label={`${translatedCount()} / ${totalEnglishKeys} (${progressPercent()}%)`}
             tone={progressPercent() === 100 ? "success" : "primary"}
             icon="globe"
           />
@@ -464,7 +464,7 @@ export function TranslationEditorPage() {
               testID="editor-match-count"
               class="text-(length:--type-xs) text-muted-foreground tabular-nums"
             >
-              {`${filteredRows().length} / ${TOTAL_ENGLISH_KEYS} · ${editedCount()}`}
+              {`${filteredRows().length} / ${totalEnglishKeys} · ${editedCount()}`}
             </Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={livePreviewActive()}>

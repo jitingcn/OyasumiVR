@@ -1,6 +1,6 @@
 import { openUrl, Text, View } from "nsh";
 import {
-  CATALOGS,
+  CATALOG_KEY_COUNTS,
   LOCALE_METADATA,
   SUPPORTED_LOCALES,
   t,
@@ -165,7 +165,7 @@ const OPEN_SOURCE_LICENSES: readonly LicenseEntry[] = [
   },
 ];
 
-const ENGLISH_KEY_COUNT = Object.keys(CATALOGS.en).length;
+const ENGLISH_KEY_COUNT = CATALOG_KEY_COUNTS.en;
 
 function handleOpenExternal(url: string, label: string): void {
   void openUrl(url)
@@ -365,7 +365,7 @@ export function AboutPage() {
               {(code) => {
                 const meta = () => LOCALE_METADATA[code()];
                 const contributors = () => TRANSLATION_CONTRIBUTORS[code()];
-                const keyCount = () => Object.keys(CATALOGS[code()]).length;
+                const keyCount = () => CATALOG_KEY_COUNTS[code()];
                 const percent = () =>
                   ENGLISH_KEY_COUNT > 0
                     ? Math.round((keyCount() / ENGLISH_KEY_COUNT) * 100)

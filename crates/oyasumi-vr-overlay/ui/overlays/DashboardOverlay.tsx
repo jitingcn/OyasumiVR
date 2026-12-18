@@ -1,21 +1,10 @@
-import { cleanup, Image, signal, Text, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import type { OverlayStateSnapshot } from "../../../../src/contracts/overlay-state";
 import { t } from "../../../../src/i18n";
-import { controlMotion, focusRing, pressScale } from "../../../../src/ui/styles";
-import {
-  formatClockTime,
-  type OverlayDashboardTab,
-  type OverlayUiAction,
-} from "../types";
+import type { OverlayDashboardTab, OverlayUiAction } from "../types";
 import { AutomationsPanel } from "./AutomationsPanel";
 import { DeviceControlPanel } from "./DeviceControlPanel";
-import {
-  OverlayBadge,
-  OverlayIcon,
-  OverlayIconButton,
-  type OverlayIconName,
-} from "./OverlayControls";
+import { OverlayIcon, VrCard } from "./OverlayControls";
 import { OverviewPanel } from "./OverviewPanel";
 
 export interface DashboardOverlayProps {
@@ -25,118 +14,172 @@ export interface DashboardOverlayProps {
   onAction: (action: OverlayUiAction) => void;
 }
 
-interface TabDef {
-  id: OverlayDashboardTab;
-  icon: OverlayIconName;
-  labelKey: string;
-}
-
-const TABS: readonly TabDef[] = [
-  { id: "overview", icon: "home", labelKey: "comp.dashboard-navbar.overview" },
-  { id: "automations", icon: "sliders", labelKey: "overlay.dashboard.overview.tooltip.automations" },
-  { id: "devices", icon: "gamepad", labelKey: "comp.device-list.title" },
-];
+const SHUTDOWN_CONFIRM_LOCK_MS = 2000;
 
 export function DashboardOverlay(props: DashboardOverlayProps) {
-  const clock = signal(formatClockTime(new Date()));
-  const timer = setInterval(() => {
-    clock.set(formatClockTime(new Date()));
-  }, 30_000);
-  cleanup(() => clearInterval(timer));
+  const shutdownConfirmOpen = signal(false);
+  const shutdownConfirmLocked = signal(false);
+  let lockTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearLockTimer(): void {
+    if (lockTimer !== null) {
+      clearTimeout(lockTimer);
+      lockTimer = null;
+    }
+  }
+
+  cleanup(clearLockTimer);
+
+  function openShutdownDialog(): void {
+    clearLockTimer();
+    shutdownConfirmOpen.set(true);
+    shutdownConfirmLocked.set(true);
+    lockTimer = setTimeout(() => {
+      shutdownConfirmLocked.set(false);
+      lockTimer = null;
+    }, SHUTDOWN_CONFIRM_LOCK_MS);
+  }
+
+  function closeShutdownDialog(): void {
+    clearLockTimer();
+    shutdownConfirmOpen.set(false);
+    shutdownConfirmLocked.set(false);
+  }
+
+  effect(() => {
+    if (props.state.automations.shutdownAutomations.running && shutdownConfirmOpen()) {
+      closeShutdownDialog();
+    }
+  });
+
+  function confirmShutdownSequence(): void {
+    if (
+      shutdownConfirmLocked() ||
+      props.state.automations.shutdownAutomations.running ||
+      !props.state.automations.shutdownAutomations.canStart
+    ) {
+      return;
+    }
+    props.onAction({ type: "triggerShutdownSequence" });
+    closeShutdownDialog();
+    props.onAction({ type: "closeDashboard" });
+  }
+
+  function navigateTo(tab: OverlayDashboardTab): void {
+    props.onSelectTab(tab);
+    props.onAction({ type: "setTab", tab });
+  }
+
+  const isShutdownRunning = () => props.state.automations.shutdownAutomations.running;
+  const confirmDisabled = () =>
+    shutdownConfirmLocked() ||
+    isShutdownRunning() ||
+    !props.state.automations.shutdownAutomations.canStart;
 
   return (
-    <View
-      testID="overlay-dashboard"
-      class="flex-1 bg-background p-3 gap-2"
-    >
-      <View class="flex-row items-center justify-between gap-2 rounded-(--radius) border border-border bg-surface-1 px-3 py-1.5">
-        <View class="flex-row items-center gap-2">
-          <Image src="asset:/overlay/logo_icon.png" class="size-6 shrink-0" />
-          <Text class="text-(length:--type-base) font-semibold text-foreground">
-            OyasumiVR
-          </Text>
-          <If when={props.state.sleepMode}>
-            <OverlayBadge
-              size="sm"
-              tone="overlay-active"
-              icon="moon"
-              label={t("overlay.dashboard.overview.active")}
-            />
-          </If>
-        </View>
-
-        <View class="flex-row items-center gap-2">
-          <View class="flex-row items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1">
-            <OverlayIcon name="clock" size={12} tone="muted-foreground" />
-            <Text
-              testID="overlay-clock"
-              class="font-mono text-(length:--type-xs) tabular-nums text-foreground"
+    <View testID="overlay-dashboard" class="flex-1 items-center justify-center">
+      <If
+        when={isShutdownRunning()}
+        else={
+          <If
+            when={shutdownConfirmOpen()}
+            else={
+              <View class="items-center justify-center">
+                <If when={props.activeTab === "overview"}>
+                  <OverviewPanel
+                    state={props.state}
+                    onNavigate={navigateTo}
+                    onOpenShutdown={openShutdownDialog}
+                    onAction={props.onAction}
+                  />
+                </If>
+                <If when={props.activeTab === "automations"}>
+                  <AutomationsPanel
+                    state={props.state}
+                    onBack={() => navigateTo("overview")}
+                    onAction={props.onAction}
+                  />
+                </If>
+                <If when={props.activeTab === "devices"}>
+                  <DeviceControlPanel
+                    state={props.state}
+                    onBack={() => navigateTo("overview")}
+                    onAction={props.onAction}
+                  />
+                </If>
+              </View>
+            }
+          >
+            <VrCard
+              testID="overlay-shutdown-dialog"
+              role="alertdialog"
+              class="w-[440px] items-center gap-[16px] p-[24px]"
             >
-              {clock()}
-            </Text>
-          </View>
-          <OverlayIconButton
-            testID="overlay-close-dashboard"
-            icon="x"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel={t("shared.modals.close")}
-            onPress={() => props.onAction({ type: "closeDashboard" })}
-          />
-        </View>
-      </View>
-
-      <View
-        role="tablist"
-        class="flex-row gap-1.5 rounded-(--radius) border border-border bg-surface-1 p-1"
-      >
-        <Each of={TABS} key={(tab) => tab.id}>
-          {(tab) => {
-            const isSelected = () => props.activeTab === tab().id;
-            return (
-              <BaseButton
-                testID={`overlay-tab-${tab().id}`}
-                accessibilityLabel={t(tab().labelKey)}
-                onPress={() => {
-                  props.onSelectTab(tab().id);
-                  props.onAction({ type: "setTab", tab: tab().id });
-                }}
-                class={`flex-1 flex-row items-center justify-center gap-1.5 rounded-(--radius) px-2.5 py-1.5 ${focusRing} ${controlMotion} ${pressScale} ${
-                  isSelected()
-                    ? "bg-primary"
-                    : "bg-transparent hover:bg-surface-2"
-                }`}
-              >
-                <OverlayIcon
-                  name={tab().icon}
-                  size={14}
-                  tone={isSelected() ? "primary-foreground" : "muted-foreground"}
-                />
-                <Text
-                  style={{ numberOfLines: 1, textAlignVertical: "center" }}
-                  class={`truncate text-(length:--type-xs) font-semibold ${
-                    isSelected() ? "text-primary-foreground" : "text-muted-foreground"
-                  }`}
+              <Text class="text-center text-[22px] leading-[30px] font-semibold text-foreground">
+                {t("overlay.dashboard.shutdownSequence.dialog.title")}
+              </Text>
+              <View class="h-[2px] w-[50px] rounded-full bg-foreground/80" />
+              <Text class="text-center text-[17px] leading-[24px] text-foreground/90">
+                {t("overlay.dashboard.shutdownSequence.dialog.message")}
+              </Text>
+              <View class="mt-[8px] w-full flex-row gap-[16px]">
+                <VrCard
+                  testID="overlay-shutdown-dialog-cancel"
+                  clickable
+                  accessibilityLabel={t("shared.modals.cancel")}
+                  onPress={closeShutdownDialog}
+                  class="flex-1 items-center justify-center px-[16px] py-[14px]"
                 >
-                  {t(tab().labelKey)}
-                </Text>
-              </BaseButton>
-            );
-          }}
-        </Each>
-      </View>
-
-      <View class="flex-1 min-h-0">
-        <If when={props.activeTab === "overview"}>
-          <OverviewPanel state={props.state} onAction={props.onAction} />
-        </If>
-        <If when={props.activeTab === "automations"}>
-          <AutomationsPanel state={props.state} onAction={props.onAction} />
-        </If>
-        <If when={props.activeTab === "devices"}>
-          <DeviceControlPanel state={props.state} onAction={props.onAction} />
-        </If>
-      </View>
+                  <Text class="text-center text-[18px] font-medium text-foreground">
+                    {t("shared.modals.cancel")}
+                  </Text>
+                </VrCard>
+                <VrCard
+                  testID="overlay-shutdown-confirm"
+                  clickable
+                  active="red"
+                  disabled={confirmDisabled()}
+                  accessibilityLabel={t("overlay.dashboard.shutdownSequence.dialog.start")}
+                  onPress={confirmShutdownSequence}
+                  class="flex-1 items-center justify-center px-[16px] py-[14px]"
+                >
+                  <Text class="text-center text-[18px] font-medium text-foreground">
+                    {t("overlay.dashboard.shutdownSequence.dialog.start")}
+                  </Text>
+                </VrCard>
+              </View>
+            </VrCard>
+          </If>
+        }
+      >
+        <VrCard
+          testID="overlay-shutdown-running"
+          role="alertdialog"
+          class="w-[420px] items-center gap-[22px] p-[28px]"
+        >
+          <OverlayIcon
+            name="loader"
+            size={48}
+            tone="overlay-active"
+            class="motion-safe:animate-spin"
+          />
+          <Text class="text-center text-[28px] leading-[36px] font-semibold text-foreground">
+            {t("shutdown-automations.overlay.title")}
+          </Text>
+          <VrCard
+            testID="overlay-shutdown-cancel"
+            clickable
+            active="red"
+            accessibilityLabel={t("shutdown-automations.overlay.cancel")}
+            onPress={() => props.onAction({ type: "cancelShutdownSequence" })}
+            class="w-full items-center justify-center px-[20px] py-[14px]"
+          >
+            <Text class="text-center text-[20px] font-medium text-foreground">
+              {t("shutdown-automations.overlay.cancel")}
+            </Text>
+          </VrCard>
+        </VrCard>
+      </If>
     </View>
   );
 }

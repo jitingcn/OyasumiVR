@@ -1,14 +1,25 @@
-import { computed, signal } from "nsh";
+import { computed, effect, openUrl, signal, untracked } from "nsh";
 import { t } from "../../../i18n";
+import type {
+  DisableResult,
+  EnableResult,
+  ExecutableReferenceStatus,
+  NvmlStatus,
+} from "../../../models";
+import { AUTOMATION_CONFIGS_DEFAULT } from "../../../models/automations";
 import type { TString } from "../../../models/translatable-string";
 import {
   appSettings,
   automationConfigs,
+  invokeCore,
+  onCoreEvent,
   storeRecoveryFallbacks,
   updateAppSettings,
+  updateAutomationConfig,
 } from "../../foundation";
-import { pulsoidLoggedIn, pulsoidConnected } from "../pulsoid";
-import { vrchatStatus } from "../vrchat-api";
+import { oscVrchatAddress, oscVrchatOscQueryAddress } from "../osc";
+import { vrchatProcessActive, vrchatSocketStatus, vrchatStatus } from "../vrchat-api";
+import { vrcLogCurrentFile } from "../vrchat-log";
 
 export type MessageCenterSeverity = "info" | "warning" | "error";
 
@@ -27,18 +38,63 @@ export interface MessageCenterItem {
   actions?: MessageCenterAction[];
 }
 
+export type ElevatedFeaturesMonitorFailure =
+  | { operation: "enable"; result: Exclude<EnableResult, { result: "ok" }> }
+  | { operation: "disable"; result: Exclude<DisableResult, { result: "ok" }> };
+
 export interface MessageCenterMonitorProviders {
-  getOpenvrStatus?: () => "INACTIVE" | "INITIALIZING" | "INITIALIZED";
-  hasSteamvrBindings?: () => boolean;
+  isGpuAutomationsEnabled?: () => boolean;
   isElevatedSidecarActive?: () => boolean;
-  hasOscPortConflict?: () => boolean;
-  getLighthouseStatus?: () => string;
-  hasWindowsPowerPolicyPermission?: () => boolean;
-  isAfterburnerPathValid?: () => boolean;
-  hasUpdateAvailable?: () => boolean;
-  needsSteamFrameEnrollment?: () => boolean;
+  getElevatedSidecarOperation?: () => "idle" | "enabling" | "disabling";
+  getElevatedSidecarFailure?: () => ElevatedFeaturesMonitorFailure | null;
+  getMsiAfterburnerStatus?: () => ExecutableReferenceStatus;
+  getNvmlStatus?: () => NvmlStatus;
+  getEnabledLighthouseCount?: () => number;
+  hasLighthouseConsoleError?: () => boolean;
+  isPsvr2ToolkitMissing?: () => boolean;
+  getPairableSteamFrameDeviceIds?: () => string[];
+  isVrchatProcessSustained?: () => boolean;
+  isVrchatWebsocketDisconnected?: () => boolean;
+  gpuSidecarGraceDelayMs?: number;
+  sustainedWarningDelayMs?: number;
+  wsStableConnectionDurationMs?: number;
   onEnableElevatedFeatures?: () => void | Promise<void>;
+  onDisableElevatedFeatures?: () => void | Promise<void>;
+  onDisableGpuAutomations?: () => void | Promise<void>;
+  onCalibrateSleepDetector?: () => void;
+  onPairSteamFrame?: (deviceId: string) => void;
+  onOpenDebugReport?: () => void;
   onOpenSettingsRoute?: (route: string) => void;
+}
+
+interface LighthouseConnectsState {
+  failing: boolean;
+  restarting: boolean;
+  restarted: boolean;
+  restartFailed: boolean;
+}
+
+const SUPPORT_DISCORD_URL = "https://discord.gg/7MqdPJhYxC";
+const PSVR2_TOOLKIT_URL = "https://github.com/BnuuySolutions/PSVR2Toolkit";
+const LIGHTHOUSE_CONSOLE_HELP_URL =
+  "https://raphii.co/oyasumivr/hidden/troubleshooting/lighthouse-console-unavailable/";
+const VRC_LOG_HELP_URL =
+  "https://raphii.co/oyasumivr/hidden/troubleshooting/vrchat-logs-required/";
+const VRC_OSC_HELP_URL =
+  "https://raphii.co/oyasumivr/hidden/troubleshooting/vrchat-osc-unavailable/";
+const DEFAULT_SUSTAINED_WARNING_DELAY_MS = 60_000;
+const DEFAULT_WS_STABLE_CONNECTION_DURATION_MS = 5_000;
+const DEFAULT_GPU_SIDECAR_GRACE_DELAY_MS = 5_000;
+
+const INITIAL_LIGHTHOUSE_CONNECTS_STATE: LighthouseConnectsState = {
+  failing: false,
+  restarting: false,
+  restarted: false,
+  restartFailed: false,
+};
+
+function openExternal(url: string): void {
+  void openUrl(url).catch(() => undefined);
 }
 
 /** Resolves a plain translation key or parameterized `TString` into localized text. */
@@ -51,9 +107,140 @@ export function resolveTranslatableString(value: TString): string {
 
 /** Manually added message center items (e.g. runtime alerts from automations). */
 const manualMessages = signal<MessageCenterItem[]>([]);
+const dismissedMonitorIds = signal<ReadonlySet<string>>(new Set());
 
 const monitorProvidersSignal = signal<MessageCenterMonitorProviders>({});
 const monitorsActive = signal(false);
+const vrcRunningElapsed = signal(false);
+const vrcWsStableElapsed = signal(false);
+const vrcWsWarnElapsed = signal(false);
+const gpuSidecarGraceElapsed = signal(false);
+const lighthouseConnectsState = signal<LighthouseConnectsState>({
+  ...INITIAL_LIGHTHOUSE_CONNECTS_STATE,
+});
+
+const vrcWebsocketStablyConnected = computed(
+  () => vrchatSocketStatus() === "OPEN" && vrcWsStableElapsed()
+);
+
+let monitorsEffectInstalled = false;
+let monitorSessionGeneration = 0;
+let vrcRunningTimer: ReturnType<typeof setTimeout> | null = null;
+let vrcWsStableTimer: ReturnType<typeof setTimeout> | null = null;
+let vrcWsWarnTimer: ReturnType<typeof setTimeout> | null = null;
+let gpuSidecarGraceTimer: ReturnType<typeof setTimeout> | null = null;
+let stopCoreListeners: Array<() => void> = [];
+
+function clearMonitorTimers(): void {
+  if (vrcRunningTimer !== null) {
+    clearTimeout(vrcRunningTimer);
+    vrcRunningTimer = null;
+  }
+  if (vrcWsStableTimer !== null) {
+    clearTimeout(vrcWsStableTimer);
+    vrcWsStableTimer = null;
+  }
+  if (vrcWsWarnTimer !== null) {
+    clearTimeout(vrcWsWarnTimer);
+    vrcWsWarnTimer = null;
+  }
+  if (gpuSidecarGraceTimer !== null) {
+    clearTimeout(gpuSidecarGraceTimer);
+    gpuSidecarGraceTimer = null;
+  }
+}
+
+function clearCoreListeners(): void {
+  for (const stop of stopCoreListeners) {
+    try {
+      stop();
+    } catch {
+      // Ignore listener teardown errors.
+    }
+  }
+  stopCoreListeners = [];
+}
+
+function resetTransientMonitorState(): void {
+  vrcRunningElapsed.set(false);
+  vrcWsStableElapsed.set(false);
+  vrcWsWarnElapsed.set(false);
+  gpuSidecarGraceElapsed.set(false);
+  lighthouseConnectsState.set({ ...INITIAL_LIGHTHOUSE_CONNECTS_STATE });
+  dismissedMonitorIds.set(new Set());
+}
+
+async function restartLighthouseBluetooth(): Promise<void> {
+  const current = lighthouseConnectsState();
+  if (current.restarting) return;
+  const gen = monitorSessionGeneration;
+  lighthouseConnectsState.set({ ...current, restarting: true, restartFailed: false });
+  try {
+    await invokeCore("lighthouse_restart_bluetooth_radio");
+    if (gen !== monitorSessionGeneration) return;
+    lighthouseConnectsState.set({
+      failing: false,
+      restarting: false,
+      restarted: true,
+      restartFailed: false,
+    });
+  } catch (err) {
+    if (gen !== monitorSessionGeneration) return;
+    console.error("[LighthouseConnectsFailing] Could not restart Bluetooth radio:", err);
+    lighthouseConnectsState.update((prev) => ({
+      ...prev,
+      restarting: false,
+      restartFailed: prev.failing,
+    }));
+  }
+}
+
+function afterburnerErrorMessageKey(status: ExecutableReferenceStatus): TString | null {
+  switch (status) {
+    case "NOT_FOUND":
+      return "message-center.messages.gpuAutomationsAfterburnerError.message.NOT_FOUND";
+    case "INVALID_EXECUTABLE":
+      return "message-center.messages.gpuAutomationsAfterburnerError.message.INVALID_EXECUTABLE";
+    case "INVALID_SIGNATURE":
+      return "message-center.messages.gpuAutomationsAfterburnerError.message.INVALID_SIGNATURE";
+    case "UNKNOWN_ERROR":
+      return "message-center.messages.gpuAutomationsAfterburnerError.message.UNKNOWN_ERROR";
+    default:
+      return null;
+  }
+}
+
+function nvmlErrorMessage(status: NvmlStatus): TString | null {
+  switch (status) {
+    case "NoPermission":
+      return "gpu-automations.powerLimiting.disabled.noPermission";
+    case "DriverNotLoaded":
+      return {
+        string: "gpu-automations.powerLimiting.disabled.noNvidia",
+        values: { code: "DRIVER_NOT_LOADED" },
+      };
+    case "LibLoadingError":
+      return {
+        string: "gpu-automations.powerLimiting.disabled.noNvidia",
+        values: { code: "LIB_LOADING_ERROR" },
+      };
+    case "NvmlUnknownError":
+    case "UnknownError":
+      return "gpu-automations.powerLimiting.disabled.unknown";
+    default:
+      return null;
+  }
+}
+
+function isGpuSidecarMissingCondition(p: MessageCenterMonitorProviders): boolean {
+  const configs = automationConfigs();
+  const gpuEnabled =
+    p.isGpuAutomationsEnabled?.() ??
+    (configs.GPU_POWER_LIMITS.enabled && configs.MSI_AFTERBURNER.enabled);
+  const sidecarActive = p.isElevatedSidecarActive?.() ?? false;
+  const elevatedFailure = p.getElevatedSidecarFailure?.() ?? null;
+  return gpuEnabled && !sidecarActive && !elevatedFailure;
+}
 
 const monitorMessages = computed<MessageCenterItem[]>(() => {
   if (!monitorsActive()) return [];
@@ -62,8 +249,10 @@ const monitorMessages = computed<MessageCenterItem[]>(() => {
 
 /** All currently active message center items (manual + active health monitors). */
 export const messages = computed<MessageCenterItem[]>(() => {
+  const dismissed = dismissedMonitorIds();
   const map = new Map<string, MessageCenterItem>();
   for (const item of monitorMessages()) {
+    if (item.closeable && dismissed.has(item.id)) continue;
     map.set(item.id, item);
   }
   for (const item of manualMessages()) {
@@ -95,9 +284,17 @@ export function addMessage(item: MessageCenterItem): void {
   });
 }
 
-/** Removes a message center item by `id`. */
+/** Removes a manual message or dismisses a closeable monitor message by `id`. */
 export function removeMessage(id: string): void {
   manualMessages.update((prev) => prev.filter((item) => item.id !== id));
+  if (monitorMessages().some((item) => item.id === id && item.closeable)) {
+    dismissedMonitorIds.update((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }
 }
 
 /** Hides a message by `id` and persists the change to `AppSettings`. */
@@ -130,171 +327,546 @@ export function unhideAllMessages(): void {
 }
 
 function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterItem[] {
-  const settings = appSettings();
   const configs = automationConfigs();
   const out: MessageCenterItem[] = [];
   const pushIf = (active: boolean, item: MessageCenterItem) => {
     if (active) out.push(item);
   };
 
-  // 1. OpenVR inactive warning
-  pushIf(p.getOpenvrStatus?.() === "INACTIVE", {
-    id: "monitor:openvrInactive",
-    title: "message-center.messages.openvrInactive.title",
-    message: "message-center.messages.openvrInactive.message",
+  // 1. Sleep detector calibration pending
+  const sleepCfg = configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR;
+  const calibrationRequired =
+    sleepCfg.enabled &&
+    sleepCfg.calibrationValue ===
+      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.calibrationValue;
+  pushIf(calibrationRequired, {
+    id: "sleepCalibrationRequired",
+    title: "message-center.messages.sleepCalibrationRequired.title",
+    message: "message-center.messages.sleepCalibrationRequired.message",
     hideable: true,
     type: "info",
+    actions: p.onCalibrateSleepDetector
+      ? [
+          {
+            label: "message-center.messages.sleepCalibrationRequired.calibrate",
+            action: () => p.onCalibrateSleepDetector?.(),
+          },
+        ]
+      : undefined,
   });
 
-  // 2. SteamVR bindings missing
-  pushIf(p.hasSteamvrBindings ? !p.hasSteamvrBindings() : false, {
-    id: "monitor:steamvrBindingsMissing",
-    title: "message-center.messages.steamvrBindingsMissing.title",
-    message: "message-center.messages.steamvrBindingsMissing.message",
-    hideable: true,
-    type: "warning",
-  });
+  // 2. Elevated features enable/disable failure
+  const elevatedFailure = p.getElevatedSidecarFailure?.() ?? null;
+  if (elevatedFailure) {
+    if (
+      elevatedFailure.operation === "enable" &&
+      elevatedFailure.result.result === "promptDeclined"
+    ) {
+      out.push({
+        id: "elevatedFeaturesFailure",
+        title: "message-center.messages.elevatedFeaturesFailure.startupPromptNotApproved.title",
+        message: "message-center.messages.elevatedFeaturesFailure.startupPromptNotApproved.message",
+        type: "warning",
+        actions: p.onEnableElevatedFeatures
+          ? [
+              {
+                label:
+                  "message-center.messages.elevatedFeaturesFailure.startupPromptNotApproved.actions.enable",
+                action: () => p.onEnableElevatedFeatures?.(),
+              },
+            ]
+          : undefined,
+      });
+    } else {
+      const actions: MessageCenterAction[] = [];
+      if (elevatedFailure.operation === "enable" && p.onEnableElevatedFeatures) {
+        actions.push({
+          label: "message-center.messages.elevatedFeaturesFailure.actions.retry",
+          action: () => p.onEnableElevatedFeatures?.(),
+        });
+      } else if (elevatedFailure.operation === "disable" && p.onDisableElevatedFeatures) {
+        actions.push({
+          label: "message-center.messages.elevatedFeaturesFailure.actions.retry",
+          action: () => p.onDisableElevatedFeatures?.(),
+        });
+      }
+      if (p.onOpenDebugReport) {
+        actions.push({
+          label: "message-center.actions.uploadDebugReport",
+          action: () => p.onOpenDebugReport?.(),
+        });
+      } else if (p.onOpenSettingsRoute) {
+        actions.push({
+          label: "message-center.actions.uploadDebugReport",
+          action: () => p.onOpenSettingsRoute?.("settingsTroubleshooting"),
+        });
+      }
+      actions.push({
+        label: "message-center.actions.supportDiscord",
+        action: () => openExternal(SUPPORT_DISCORD_URL),
+      });
+      out.push({
+        id: "elevatedFeaturesFailure",
+        title:
+          elevatedFailure.operation === "enable"
+            ? "message-center.messages.elevatedFeaturesFailure.enable.title"
+            : "message-center.messages.elevatedFeaturesFailure.disable.title",
+        message:
+          elevatedFailure.result.result === "notSupported"
+            ? "settings.general.adminPrivileges.errors.notSupported"
+            : elevatedFailure.operation === "enable"
+              ? "message-center.messages.elevatedFeaturesFailure.enable.message"
+              : "message-center.messages.elevatedFeaturesFailure.disable.message",
+        type: "error",
+        actions,
+      });
+    }
+  }
 
-  // 3. Elevated sidecar required when GPU power limits or Afterburner automations are active
+  // 3. GPU automations: elevated sidecar not running (after 5s startup grace; kept visible during enable)
+  const gpuEnabled =
+    p.isGpuAutomationsEnabled?.() ??
+    (configs.GPU_POWER_LIMITS.enabled && configs.MSI_AFTERBURNER.enabled);
+  const sidecarActive = p.isElevatedSidecarActive?.() ?? false;
+  const sidecarMissing = isGpuSidecarMissingCondition(p);
+  if (sidecarMissing && gpuSidecarGraceElapsed()) {
+    const actions: MessageCenterAction[] = [];
+    if (p.onDisableGpuAutomations) {
+      actions.push({
+        label: "message-center.messages.gpuAutomationsSidecarNotRunning.actions.disable",
+        action: () => p.onDisableGpuAutomations?.(),
+      });
+    }
+    if (p.onEnableElevatedFeatures) {
+      actions.push({
+        label: "message-center.messages.gpuAutomationsSidecarNotRunning.actions.elevate",
+        action: () => p.onEnableElevatedFeatures?.(),
+      });
+    }
+    out.push({
+      id: "gpuAutomationsSidecarNotRunning",
+      title: "message-center.messages.gpuAutomationsSidecarNotRunning.title",
+      message: "message-center.messages.gpuAutomationsSidecarNotRunning.message",
+      hideable: false,
+      type: "warning",
+      actions,
+    });
+  }
+
+  // 4. GPU automations: MSI Afterburner executable verification failure
   const afterburnerActive =
     configs.MSI_AFTERBURNER.onSleepEnableProfile > 0 ||
     configs.MSI_AFTERBURNER.onSleepDisableProfile > 0;
-  const gpuAutomationActive =
+  const afterburnerMsg = afterburnerErrorMessageKey(p.getMsiAfterburnerStatus?.() ?? "UNKNOWN");
+  if (gpuEnabled && sidecarActive && afterburnerActive && afterburnerMsg !== null) {
+    const actions: MessageCenterAction[] = [
+      {
+        label: "message-center.messages.gpuAutomationsAfterburnerError.actions.disable",
+        action: () => {
+          updateAutomationConfig("MSI_AFTERBURNER", {
+            onSleepEnableProfile: 0,
+            onSleepDisableProfile: 0,
+          });
+        },
+      },
+    ];
+    if (p.onOpenSettingsRoute) {
+      actions.push({
+        label: "message-center.actions.configure",
+        action: () => p.onOpenSettingsRoute?.("gpuAutomations"),
+      });
+    }
+    out.push({
+      id: "gpuAutomationsAfterburnerError",
+      title: "message-center.messages.gpuAutomationsAfterburnerError.title",
+      message: afterburnerMsg,
+      hideable: false,
+      type: "warning",
+      actions,
+    });
+  }
+
+  // 5. GPU automations: NVML driver/permission failure
+  const powerLimitsActive =
     configs.GPU_POWER_LIMITS.onSleepEnable.enabled ||
-    configs.GPU_POWER_LIMITS.onSleepDisable.enabled ||
-    afterburnerActive;
-  const sidecarMissing =
-    gpuAutomationActive && (!settings.elevatedFeaturesEnabled || p.isElevatedSidecarActive?.() === false);
-  pushIf(sidecarMissing, {
-    id: "monitor:elevatedSidecarRequired",
-    title: "message-center.messages.elevatedSidecarRequired.title",
-    message: "message-center.messages.elevatedSidecarRequired.message",
-    hideable: true,
-    type: "warning",
-    actions: p.onEnableElevatedFeatures
-      ? [
-          {
-            label: "message-center.actions.enable",
-            action: () => p.onEnableElevatedFeatures?.(),
+    configs.GPU_POWER_LIMITS.onSleepDisable.enabled;
+  const nvmlMsg = nvmlErrorMessage(p.getNvmlStatus?.() ?? "InitComplete");
+  if (gpuEnabled && sidecarActive && powerLimitsActive && nvmlMsg !== null) {
+    out.push({
+      id: "gpuAutomationsNvmlError",
+      title: "message-center.messages.gpuAutomationsNvmlError.title",
+      message: nvmlMsg,
+      hideable: false,
+      type: "warning",
+      actions: [
+        {
+          label: "message-center.messages.gpuAutomationsNvmlError.actions.disable",
+          action: () => {
+            updateAutomationConfig("GPU_POWER_LIMITS", {
+              onSleepEnable: { ...configs.GPU_POWER_LIMITS.onSleepEnable, enabled: false },
+              onSleepDisable: { ...configs.GPU_POWER_LIMITS.onSleepDisable, enabled: false },
+            });
           },
-        ]
-      : undefined,
-  });
+        },
+      ],
+    });
+  }
 
-  // 4. VRChat login required when VRChat automations are enabled
-  const vrcAutomationActive =
-    configs.AUTO_ACCEPT_INVITE_REQUESTS.enabled ||
-    configs.CHANGE_STATUS_BASED_ON_PLAYER_COUNT.enabled ||
-    configs.CHANGE_STATUS_GENERAL_EVENTS.enabled ||
-    configs.VRCHAT_AVATAR_AUTOMATIONS.onSleepEnable !== null ||
-    configs.VRCHAT_AVATAR_AUTOMATIONS.onSleepDisable !== null ||
-    configs.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepModeEnable !== "DONT_CHANGE" ||
-    configs.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepModeDisable !== "DONT_CHANGE";
-  pushIf(vrcAutomationActive && vrchatStatus() === "LOGGED_OUT", {
-    id: "monitor:vrcLoginExpired",
-    title: "message-center.messages.vrcLoginExpired.title",
-    message: "message-center.messages.vrcLoginExpired.message",
+  // 6. Many base stations detected (> 4 enabled lighthouses)
+  pushIf((p.getEnabledLighthouseCount?.() ?? 0) > 4, {
+    id: "manyLighthousesDetected",
+    title: "message-center.messages.manyLighthousesDetected.title",
+    message: "message-center.messages.manyLighthousesDetected.message",
     hideable: true,
-    type: "warning",
+    type: "info",
+    actions: [],
   });
 
-  // 5. OSC port conflict
-  pushIf(Boolean(p.hasOscPortConflict?.()), {
-    id: "monitor:oscPortConflict",
-    title: "message-center.messages.oscPortConflict.title",
-    message: "message-center.messages.oscPortConflict.message",
-    hideable: true,
-    type: "error",
-  });
-
-  // 6. Pulsoid disconnected when heart-rate automations are active
-  const hrAutomationActive =
-    configs.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD.enabled ||
-    configs.NIGHTMARE_DETECTION.enabled;
-  pushIf(hrAutomationActive && (!pulsoidLoggedIn() || !pulsoidConnected()), {
-    id: "monitor:pulsoidDisconnected",
-    title: "message-center.messages.pulsoidDisconnected.title",
-    message: "message-center.messages.pulsoidDisconnected.message",
-    hideable: true,
-    type: "warning",
-  });
-
-  // 7. Lighthouse Bluetooth unavailable
-  const lhStatus = p.getLighthouseStatus?.();
-  pushIf(
-    settings.lighthousePowerControl &&
-      (lhStatus === "NO_ADAPTER" || lhStatus === "ADAPTER_ERROR"),
-    {
-      id: "monitor:lighthouseNoAdapter",
-      title: "message-center.messages.lighthouseNoAdapter.title",
-      message: "message-center.messages.lighthouseNoAdapter.message",
+  // 7. Lighthouse console unavailable while controllable Lighthouse devices exist
+  if (p.hasLighthouseConsoleError?.() === true) {
+    const actions: MessageCenterAction[] = [
+      {
+        label: "message-center.actions.moreInfo",
+        action: () => openExternal(LIGHTHOUSE_CONSOLE_HELP_URL),
+      },
+    ];
+    if (p.onOpenSettingsRoute) {
+      actions.push({
+        label: "message-center.actions.configure",
+        action: () => p.onOpenSettingsRoute?.("settingsGeneral"),
+      });
+    }
+    out.push({
+      id: "lighthouseConsoleError",
+      title: "message-center.messages.lighthouseConsoleError.title",
+      message: "message-center.messages.lighthouseConsoleError.message",
       hideable: true,
       type: "warning",
-    }
-  );
+      actions,
+    });
+  }
 
-  // 8. Windows power policy permission
-  pushIf(p.hasWindowsPowerPolicyPermission?.() === false, {
-    id: "monitor:windowsPowerPolicyPermission",
-    title: "message-center.messages.windowsPowerPolicyPermission.title",
-    message: "message-center.messages.windowsPowerPolicyPermission.message",
+  // 8. Lighthouse Bluetooth connections failing streak
+  const lhConn = lighthouseConnectsState();
+  pushIf(lhConn.failing && !lhConn.restarting && !lhConn.restarted, {
+    id: "lighthouseConnectsFailing",
+    title: "message-center.messages.lighthouseConnectsFailing.title",
+    message: lhConn.restartFailed
+      ? "message-center.messages.lighthouseConnectsFailing.restartFailed"
+      : "message-center.messages.lighthouseConnectsFailing.message",
     hideable: true,
     type: "warning",
+    actions: [
+      {
+        label: "message-center.messages.lighthouseConnectsFailing.actions.restartBluetooth",
+        action: () => restartLighthouseBluetooth(),
+      },
+    ],
   });
 
-  // 9. MSI Afterburner executable path invalid
-  pushIf(afterburnerActive && p.isAfterburnerPathValid?.() === false, {
-    id: "monitor:afterburnerInvalidPath",
-    title: "message-center.messages.afterburnerInvalidPath.title",
-    message: "message-center.messages.afterburnerInvalidPath.message",
-    hideable: true,
-    type: "error",
-  });
-
-  // 10. Update available
-  pushIf(Boolean(p.hasUpdateAvailable?.()), {
-    id: "monitor:updateAvailable",
-    title: "message-center.messages.updateAvailable.title",
-    message: "message-center.messages.updateAvailable.message",
-    closeable: true,
-    type: "info",
-    actions: p.onOpenSettingsRoute
-      ? [
-          {
-            label: "message-center.actions.viewUpdate",
-            action: () => p.onOpenSettingsRoute?.("settingsUpdates"),
-          },
-        ]
-      : undefined,
-  });
-
-  // 11. Store recovery quarantine fallback notice
-  pushIf(storeRecoveryFallbacks().length > 0, {
-    id: "monitor:storeRecoveryFallback",
-    title: "message-center.messages.storeRecoveryFallback.title",
-    message: "message-center.messages.storeRecoveryFallback.message",
-    closeable: true,
-    type: "error",
-  });
-
-  // 12. Steam Frame SSH enrollment required
-  pushIf(Boolean(p.needsSteamFrameEnrollment?.()), {
-    id: "monitor:steamFrameEnrollment",
-    title: "message-center.messages.steamFrameEnrollment.title",
-    message: "message-center.messages.steamFrameEnrollment.message",
+  // 9. PSVR2Toolkit not installed when Sony PS VR2 HMD lacks analog gain support
+  pushIf(p.isPsvr2ToolkitMissing?.() === true, {
+    id: "psvr2ToolkitMissing",
+    title: "message-center.messages.psvr2ToolkitMissing.title",
+    message: "message-center.messages.psvr2ToolkitMissing.message",
     hideable: true,
     type: "info",
+    actions: [
+      {
+        label: "message-center.actions.moreInfo",
+        action: () => openExternal(PSVR2_TOOLKIT_URL),
+      },
+    ],
   });
+
+  // 10. VRChat log files missing while VRChat has been running continuously
+  const vrcRunningSustained =
+    p.isVrchatProcessSustained?.() ?? (vrchatProcessActive() && vrcRunningElapsed());
+  pushIf(vrcRunningSustained && !vrcLogCurrentFile(), {
+    id: "vrcLogMissing",
+    title: "message-center.messages.vrcLogMissing.title",
+    message: "message-center.messages.vrcLogMissing.message",
+    hideable: true,
+    type: "warning",
+    actions: [
+      {
+        label: "message-center.actions.moreInfo",
+        action: () => openExternal(VRC_LOG_HELP_URL),
+      },
+    ],
+  });
+
+  // 11. VRChat OSC/OSCQuery unavailable while VRChat has been running continuously
+  pushIf(vrcRunningSustained && (!oscVrchatAddress() || !oscVrchatOscQueryAddress()), {
+    id: "vrcOscMissing",
+    title: "message-center.messages.vrcOscMissing.title",
+    message: "message-center.messages.vrcOscMissing.message",
+    hideable: true,
+    type: "warning",
+    actions: [
+      {
+        label: "message-center.actions.moreInfo",
+        action: () => openExternal(VRC_OSC_HELP_URL),
+      },
+    ],
+  });
+
+  // 12. VRChat websocket disconnected (only while logged in, after sustained disconnect without 5s stable OPEN)
+  const wsDisconnected =
+    p.isVrchatWebsocketDisconnected?.() ??
+    (vrchatStatus() === "LOGGED_IN" && !vrcWebsocketStablyConnected() && vrcWsWarnElapsed());
+  pushIf(wsDisconnected, {
+    id: "vrcWebsocketDisconnected",
+    title: "message-center.messages.vrcWebsocketDisconnected.title",
+    message: "message-center.messages.vrcWebsocketDisconnected.message",
+    hideable: true,
+    type: "warning",
+    actions: [],
+  });
+
+  // 13. Unpaired Steam Frame headset invitations
+  for (const deviceId of p.getPairableSteamFrameDeviceIds?.() ?? []) {
+    out.push({
+      id: `framePairable-${deviceId}`,
+      title: "steamFrame.invitation.title",
+      message: "steamFrame.invitation.body",
+      hideable: true,
+      type: "info",
+      actions: p.onPairSteamFrame
+        ? [
+            {
+              label: "steamFrame.actions.pair",
+              action: () => p.onPairSteamFrame?.(deviceId),
+            },
+          ]
+        : undefined,
+    });
+  }
+
+  // 14. Store migration recovery fallback notices
+  for (const store of storeRecoveryFallbacks()) {
+    out.push({
+      id: `migrationRecovery:${store}`,
+      title: { string: "migration-recovery.title", values: { store } },
+      message: { string: "migration-recovery.message", values: { store } },
+      closeable: true,
+      type: "error",
+      actions: [
+        {
+          label: "message-center.actions.supportDiscord",
+          action: () => openExternal(SUPPORT_DISCORD_URL),
+        },
+      ],
+    });
+  }
 
   return out;
 }
 
-/** Installs reactive evaluation for all 12 Message Center health monitors. */
+/** Installs reactive evaluation for authentic OyasumiVR Message Center health monitors. */
 export function initMessageCenterMonitors(providers: MessageCenterMonitorProviders = {}): () => void {
+  monitorSessionGeneration += 1;
+  const sessionGen = monitorSessionGeneration;
+  clearCoreListeners();
+  clearMonitorTimers();
+  resetTransientMonitorState();
   monitorProvidersSignal.set(providers);
   monitorsActive.set(true);
+
+  stopCoreListeners = [
+    onCoreEvent("lighthouse-connects-failing-event", () => {
+      if (sessionGen !== monitorSessionGeneration) return;
+      lighthouseConnectsState.update((prev) => ({
+        ...prev,
+        failing: true,
+        restartFailed: false,
+      }));
+    }),
+    onCoreEvent("lighthouse-connects-recovered-event", () => {
+      if (sessionGen !== monitorSessionGeneration) return;
+      lighthouseConnectsState.update((prev) => ({
+        ...prev,
+        failing: false,
+        restartFailed: false,
+      }));
+    }),
+  ];
+
+  if (!monitorsEffectInstalled) {
+    monitorsEffectInstalled = true;
+
+    // Sustained VRChat process running timer (60s before vrcLogMissing / vrcOscMissing)
+    effect(() => {
+      const active = monitorsActive();
+      const p = monitorProvidersSignal();
+      const running = active && vrchatProcessActive();
+      const gen = monitorSessionGeneration;
+      const delayMs = p.sustainedWarningDelayMs ?? DEFAULT_SUSTAINED_WARNING_DELAY_MS;
+
+      if (running) {
+        if (!untracked(vrcRunningElapsed) && vrcRunningTimer === null) {
+          vrcRunningTimer = setTimeout(() => {
+            vrcRunningTimer = null;
+            if (gen === monitorSessionGeneration && monitorsActive() && vrchatProcessActive()) {
+              vrcRunningElapsed.set(true);
+            }
+          }, delayMs);
+        }
+      } else {
+        if (vrcRunningTimer !== null) {
+          clearTimeout(vrcRunningTimer);
+          vrcRunningTimer = null;
+        }
+        if (untracked(vrcRunningElapsed)) {
+          queueMicrotask(() => {
+            if (gen === monitorSessionGeneration && (!monitorsActive() || !vrchatProcessActive())) {
+              vrcRunningElapsed.set(false);
+            }
+          });
+        }
+      }
+    });
+
+    // VRChat websocket stable-OPEN timer (5s continuous OPEN before considered recovered)
+    effect(() => {
+      const active = monitorsActive();
+      const p = monitorProvidersSignal();
+      const isOpen = active && vrchatSocketStatus() === "OPEN";
+      const gen = monitorSessionGeneration;
+      const stableMs = p.wsStableConnectionDurationMs ?? DEFAULT_WS_STABLE_CONNECTION_DURATION_MS;
+
+      if (isOpen) {
+        if (!untracked(vrcWsStableElapsed) && vrcWsStableTimer === null) {
+          vrcWsStableTimer = setTimeout(() => {
+            vrcWsStableTimer = null;
+            if (
+              gen === monitorSessionGeneration &&
+              monitorsActive() &&
+              vrchatSocketStatus() === "OPEN"
+            ) {
+              vrcWsStableElapsed.set(true);
+            }
+          }, stableMs);
+        }
+      } else {
+        if (vrcWsStableTimer !== null) {
+          clearTimeout(vrcWsStableTimer);
+          vrcWsStableTimer = null;
+        }
+        if (untracked(vrcWsStableElapsed)) {
+          queueMicrotask(() => {
+            if (
+              gen === monitorSessionGeneration &&
+              (!monitorsActive() || vrchatSocketStatus() !== "OPEN")
+            ) {
+              vrcWsStableElapsed.set(false);
+            }
+          });
+        }
+      }
+    });
+
+    // VRChat websocket warning delay timer (60s while LOGGED_IN without stable connection)
+    effect(() => {
+      const active = monitorsActive();
+      const p = monitorProvidersSignal();
+      const shouldWarn = active && vrchatStatus() === "LOGGED_IN" && !vrcWebsocketStablyConnected();
+      const gen = monitorSessionGeneration;
+      const delayMs = p.sustainedWarningDelayMs ?? DEFAULT_SUSTAINED_WARNING_DELAY_MS;
+
+      if (shouldWarn) {
+        if (!untracked(vrcWsWarnElapsed) && vrcWsWarnTimer === null) {
+          vrcWsWarnTimer = setTimeout(() => {
+            vrcWsWarnTimer = null;
+            if (
+              gen === monitorSessionGeneration &&
+              monitorsActive() &&
+              vrchatStatus() === "LOGGED_IN" &&
+              !vrcWebsocketStablyConnected()
+            ) {
+              vrcWsWarnElapsed.set(true);
+            }
+          }, delayMs);
+        }
+      } else {
+        if (vrcWsWarnTimer !== null) {
+          clearTimeout(vrcWsWarnTimer);
+          vrcWsWarnTimer = null;
+        }
+        if (untracked(vrcWsWarnElapsed)) {
+          queueMicrotask(() => {
+            if (
+              gen === monitorSessionGeneration &&
+              (!monitorsActive() || vrchatStatus() !== "LOGGED_IN" || vrcWebsocketStablyConnected())
+            ) {
+              vrcWsWarnElapsed.set(false);
+            }
+          });
+        }
+      }
+    });
+
+    // GPU sidecar 5s startup grace timer (keeps an already-shown message visible during enable)
+    effect(() => {
+      const active = monitorsActive();
+      const p = monitorProvidersSignal();
+      const missing = active && isGpuSidecarMissingCondition(p);
+      const operation = p.getElevatedSidecarOperation?.() ?? "idle";
+      const gen = monitorSessionGeneration;
+      const graceMs = p.gpuSidecarGraceDelayMs ?? DEFAULT_GPU_SIDECAR_GRACE_DELAY_MS;
+
+      if (!missing) {
+        if (gpuSidecarGraceTimer !== null) {
+          clearTimeout(gpuSidecarGraceTimer);
+          gpuSidecarGraceTimer = null;
+        }
+        if (untracked(gpuSidecarGraceElapsed)) {
+          queueMicrotask(() => {
+            if (
+              gen === monitorSessionGeneration &&
+              (!monitorsActive() || !isGpuSidecarMissingCondition(monitorProvidersSignal()))
+            ) {
+              gpuSidecarGraceElapsed.set(false);
+            }
+          });
+        }
+        return;
+      }
+
+      if (untracked(gpuSidecarGraceElapsed)) {
+        // Already shown: keep it visible through enable/disable until the sidecar starts or fails.
+        return;
+      }
+
+      if (operation === "idle") {
+        if (gpuSidecarGraceTimer === null) {
+          gpuSidecarGraceTimer = setTimeout(() => {
+            gpuSidecarGraceTimer = null;
+            const liveProviders = monitorProvidersSignal();
+            if (
+              gen === monitorSessionGeneration &&
+              monitorsActive() &&
+              isGpuSidecarMissingCondition(liveProviders) &&
+              (liveProviders.getElevatedSidecarOperation?.() ?? "idle") === "idle"
+            ) {
+              gpuSidecarGraceElapsed.set(true);
+            }
+          }, graceMs);
+        }
+      } else if (gpuSidecarGraceTimer !== null) {
+        clearTimeout(gpuSidecarGraceTimer);
+        gpuSidecarGraceTimer = null;
+      }
+    });
+  }
+
   return () => {
+    if (sessionGen !== monitorSessionGeneration) return;
+    monitorSessionGeneration += 1;
     monitorsActive.set(false);
+    clearCoreListeners();
+    clearMonitorTimers();
+    resetTransientMonitorState();
   };
 }
 
@@ -305,7 +877,11 @@ export function refreshMessageCenterMonitors(): void {
 
 /** Resets Message Center items and monitor hooks between tests. */
 export function resetMessageCenterForTest(): void {
+  monitorSessionGeneration += 1;
   monitorsActive.set(false);
+  clearCoreListeners();
+  clearMonitorTimers();
+  resetTransientMonitorState();
   monitorProvidersSignal.set({});
   manualMessages.set([]);
 }

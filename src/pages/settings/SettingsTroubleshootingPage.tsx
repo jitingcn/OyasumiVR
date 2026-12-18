@@ -2,6 +2,7 @@ import { Clipboard, computed, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
   appSettings,
+  closeModal as closeGlobalModal,
   createDebugReport,
   debugReportPending,
   discardDebugReport,
@@ -10,6 +11,7 @@ import {
   elevatedSidecarActive,
   elevatedSidecarOperation,
   invokeCore,
+  isModalOpen,
   lastDebugReport,
   lighthouseStatus,
   openvrStatus,
@@ -682,8 +684,13 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
       </Card>
 
       <DebugReportModal
-        open={debugModalOpen()}
-        onOpenChange={(event) => debugModalOpen.set(event.open)}
+        open={debugModalOpen() || isModalOpen("debugReport")}
+        onOpenChange={(event) => {
+          debugModalOpen.set(event.open);
+          if (!event.open) {
+            closeGlobalModal("debugReport");
+          }
+        }}
       />
     </Pane>
   );
