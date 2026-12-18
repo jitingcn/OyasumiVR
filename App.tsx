@@ -1,21 +1,84 @@
-import { mount, Text, View } from "nsh";
-import { Application, Window } from "nsh/desktop";
-import { OyasumiNative } from "oyasumi-native";
+import { cleanup, mount } from "nsh";
+import { Application, Window, type WindowRef } from "nsh/desktop";
+import { RouteView } from "./src/pages";
+import {
+  activeRoute,
+  appSettings,
+  bootstrapApp,
+  hideMainWindow,
+  mainWindowOpen,
+  navigateTo,
+  requestQuit,
+  showMainWindow,
+} from "./src/services";
+import { DesktopShell } from "./src/shell";
 
 function App() {
   Application.setQuitMode("explicit");
-  const info = OyasumiNative.runtimeInfo();
+
+  let mainWindowRef: WindowRef | null = null;
+
+  cleanup(
+    Application.on("reopen", () => {
+      showMainWindow();
+    })
+  );
+  cleanup(
+    Application.on("secondInstance", () => {
+      showMainWindow();
+    })
+  );
+  cleanup(
+    Application.on("quitRequest", () => {
+      requestQuit();
+    })
+  );
+
+  void bootstrapApp();
+
+  const handleCloseAction = () => {
+    if (appSettings().exitInSystemTray) {
+      hideMainWindow();
+    } else {
+      requestQuit();
+    }
+  };
+
+  const handleMinimize = () => {
+    mainWindowRef?.minimize();
+  };
+
+  const handleToggleMaximize = () => {
+    if (!mainWindowRef) return;
+    if (mainWindowRef.state()?.mode === "maximized") {
+      mainWindowRef.setMode("normal");
+    } else {
+      mainWindowRef.setMode("maximized");
+    }
+  };
+
   return (
     <Window
       id="main"
       title="OyasumiVR"
+      open={mainWindowOpen()}
+      closeOnPress={false}
       defaultSize={{ width: 1200, height: 800 }}
       minSize={{ width: 960, height: 640 }}
+      ref={(node) => {
+        mainWindowRef = node;
+      }}
+      onClosePress={handleCloseAction}
     >
-      <View class="flex-1 bg-background items-center justify-center gap-2 p-6">
-        <Text class="text-foreground text-xl font-semibold">OyasumiVR</Text>
-        <Text class="text-muted-foreground text-sm">{`v${info.version} (${info.flavour})`}</Text>
-      </View>
+      <DesktopShell
+        route={activeRoute()}
+        onNavigate={navigateTo}
+        onMinimize={handleMinimize}
+        onToggleMaximize={handleToggleMaximize}
+        onClose={handleCloseAction}
+      >
+        <RouteView route={activeRoute()} onNavigate={navigateTo} />
+      </DesktopShell>
     </Window>
   );
 }
