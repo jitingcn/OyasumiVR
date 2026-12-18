@@ -1,8 +1,8 @@
-# OyasumiVR Interface Design System (NSH 0.10.0)
+# OyasumiVR Interface Design System (NSH 0.10.1)
 
 ## Targets
 - **Desktop (Windows primary, Linux secondary):** Compact pointer-and-keyboard controls (28–36pt row heights, 32pt default controls, persistent left sidebar, frameless custom title bar, system tray, global shortcuts).
-- **VR Overlays (`crates/oyasumi-vr-overlay/ui`):** Head-mounted / controller-relative windowless NSH 0.10.0 surfaces rendered via `nsh-overlay` (`pixel_ratio = 2.0`), high-contrast dark surfaces, large laser-friendly hit targets (>= 48pt).
+- **VR Overlays (`crates/oyasumi-vr-overlay/ui`):** Head-mounted / controller-relative windowless NSH 0.10.1 surfaces rendered via `nsh-overlay` (`pixel_ratio = 2.0`), high-contrast dark surfaces, large laser-friendly hit targets (>= 48pt).
 
 ## Semantic Tokens
 All colors live in `theme.json` and are consumed strictly via Tailwind token classes (`bg-background`, `bg-card`, `bg-surface-2`, `text-foreground`, `text-muted-foreground`, `bg-primary`, `bg-destructive`, `bg-vrc-green`, `bg-overlay-active`) or `token("...")`. Raw hex, RGBA/HSLA literals, and palette classes are disallowed in `src/ui/`, `src/pages/`, and `crates/oyasumi-vr-overlay/ui/`.

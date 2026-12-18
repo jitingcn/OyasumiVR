@@ -1,5 +1,7 @@
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::{offset_of, size_of};
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use libloading::Library;
@@ -12,19 +14,25 @@ mod d3d11;
 mod dashboard;
 mod input;
 
-use super::{Config, DashboardConfig, Geometry, Hit, InputConfig, Matrix, Ray};
+use super::{
+    Config, ControllerRole, DashboardConfig, Geometry, Hit, HmdMatrix34, InputConfig,
+    IntersectionParams, IntersectionResult, Matrix, OVERLAY_FLAG_IS_PREMULTIPLIED,
+    OVERLAY_FLAG_SEND_DISCRETE_SCROLL, OVERLAY_INPUT_METHOD_MOUSE, OVERLAY_INPUT_METHOD_NONE, Ray,
+    TRACKING_UNIVERSE_STANDING,
+};
 use anchor::Anchor;
 #[cfg(windows)]
-pub use d3d11::create_d3d11_device;
+pub use d3d11::{D3d11Uploader, create_d3d11_device};
 use dashboard::Dashboard;
 use input::{Input, TrackedPose};
 
 const VR_APPLICATION_OVERLAY: i32 = 2;
 const VR_EVENT_QUIT: u32 = 700;
 const HMD: u32 = 0;
-const STANDING: i32 = 1;
-const INPUT_NONE: i32 = 0;
-const IS_PREMULTIPLIED: i32 = 1 << 21;
+const MAX_TRACKED_DEVICES: usize = 64;
+const STANDING: i32 = TRACKING_UNIVERSE_STANDING;
+const INPUT_NONE: i32 = OVERLAY_INPUT_METHOD_NONE;
+const IS_PREMULTIPLIED: i32 = OVERLAY_FLAG_IS_PREMULTIPLIED;
 #[cfg(windows)]
 const TEXTURE_DIRECTX: i32 = 0;
 #[cfg(windows)]
@@ -46,7 +54,8 @@ struct SystemTable {
     dxgi_output_info: unsafe extern "system" fn(*mut i32),
     _before_poses: [Slot; 3],
     poses: unsafe extern "system" fn(i32, f32, *mut TrackedPose, u32),
-    _before_role: [Slot; 6],
+    _before_device_for_role: [Slot; 5],
+    device_for_controller_role: unsafe extern "system" fn(i32) -> u32,
     controller_role: unsafe extern "system" fn(u32) -> i32,
     _before_poll: [Slot; 10],
     poll_next_event: unsafe extern "system" fn(*mut Event, u32) -> bool,
@@ -58,17 +67,21 @@ struct SystemTable {
 
 #[repr(C)]
 struct OverlayTable {
-    _find: Slot,
+    find: unsafe extern "system" fn(*const c_char, *mut u64) -> i32,
     create: unsafe extern "system" fn(*const c_char, *const c_char, *mut u64) -> i32,
     _create_subview: Slot,
     destroy: unsafe extern "system" fn(u64) -> i32,
     _before_flag: [Slot; 7],
     set_flag: unsafe extern "system" fn(u64, i32, bool) -> i32,
-    _before_width: [Slot; 10],
+    _before_alpha: [Slot; 4],
+    set_alpha: unsafe extern "system" fn(u64, f32) -> i32,
+    _before_sort: [Slot; 3],
+    set_sort_order: unsafe extern "system" fn(u64, u32) -> i32,
+    _get_sort_order: Slot,
     set_width: unsafe extern "system" fn(u64, f32) -> i32,
     _before_absolute: [Slot; 10],
     set_absolute: unsafe extern "system" fn(u64, i32, *const [[f32; 4]; 3]) -> i32,
-    _get_absolute: Slot,
+    get_absolute: unsafe extern "system" fn(u64, *mut i32, *mut [[f32; 4]; 3]) -> i32,
     set_relative: unsafe extern "system" fn(u64, u32, *const [[f32; 4]; 3]) -> i32,
     _before_show: [Slot; 7],
     show: unsafe extern "system" fn(u64) -> i32,
@@ -80,7 +93,9 @@ struct OverlayTable {
     set_input: unsafe extern "system" fn(u64, i32) -> i32,
     _get_mouse_scale: Slot,
     set_mouse_scale: unsafe extern "system" fn(u64, *const [f32; 2]) -> i32,
-    _before_texture: [Slot; 7],
+    compute_intersection:
+        unsafe extern "system" fn(u64, *const IntersectionParams, *mut IntersectionResult) -> bool,
+    _before_texture: [Slot; 6],
     set_texture: unsafe extern "system" fn(u64, *const Texture) -> i32,
     clear_texture: unsafe extern "system" fn(u64) -> i32,
     set_raw: unsafe extern "system" fn(u64, *mut c_void, u32, u32, u32) -> i32,
@@ -115,9 +130,23 @@ const _: () = {
     assert!(size_of::<Event>() == 64 && offset_of!(Event, data) == 16);
     #[cfg(target_os = "linux")]
     assert!(size_of::<Event>() == 60 && offset_of!(Event, data) == 12);
+    assert!(size_of::<IntersectionParams>() == 28);
+    assert!(offset_of!(IntersectionParams, direction) == 12);
+    assert!(offset_of!(IntersectionParams, origin) == 24);
+    assert!(size_of::<IntersectionResult>() == 36);
+    assert!(offset_of!(IntersectionResult, normal) == 12);
+    assert!(offset_of!(IntersectionResult, uv) == 24);
+    assert!(offset_of!(IntersectionResult, distance) == 32);
+    assert!(offset_of!(OverlayTable, find) == 0);
+    assert!(offset_of!(OverlayTable, set_alpha) == 16 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, set_sort_order) == 20 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, set_width) == 22 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_absolute) == 33 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, get_absolute) == 34 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, compute_intersection) == 53 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_raw) == 62 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, poses) == 11 * size_of::<Slot>());
+    assert!(offset_of!(SystemTable, device_for_controller_role) == 17 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, controller_role) == 18 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, primary_device) == 73 * size_of::<Slot>());
     assert!(offset_of!(SystemTable, input_available) == 39 * size_of::<Slot>());
@@ -140,6 +169,60 @@ type Submitted = ID3D11Texture2D;
 #[cfg(target_os = "linux")]
 type Submitted = ();
 
+static OWNER: Mutex<()> = Mutex::new(());
+
+fn acquire_owner() -> Result<MutexGuard<'static, ()>, String> {
+    match OWNER.try_lock() {
+        Ok(owner) => Ok(owner),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+        Err(TryLockError::WouldBlock) => Err("OpenVR client already in use".into()),
+    }
+}
+
+fn openvr_library_name() -> &'static str {
+    if cfg!(windows) {
+        "openvr_api.dll"
+    } else {
+        "libopenvr_api.so"
+    }
+}
+
+fn load_openvr_library(prefer_already_loaded: bool) -> Result<Library, String> {
+    let name = openvr_library_name();
+    let beside_exe = std::env::current_exe()
+        .map_err(|e| format!("locate overlay executable: {e}"))?
+        .with_file_name(name);
+    if prefer_already_loaded {
+        // SAFETY: Only loads the OpenVR shared library; caller keeps the handle alive.
+        if let Ok(lib) = unsafe { Library::new(name) } {
+            return Ok(lib);
+        }
+    }
+    // SAFETY: Only the packaged OpenVR client is loaded, and the caller retains its handle.
+    unsafe { Library::new(&beside_exe) }
+        .or_else(|exe_err| {
+            if prefer_already_loaded {
+                Err(exe_err)
+            } else {
+                // SAFETY: Fallback to process/system search path for OpenVR client library.
+                unsafe { Library::new(name) }.map_err(|_| exe_err)
+            }
+        })
+        .map_err(|e| format!("load {}: {e}", beside_exe.display()))
+}
+
+fn query_interface(interface: GetInterface, version: &CStr) -> Result<*const c_void, String> {
+    let mut error = 0;
+    // SAFETY: Caller guarantees OpenVR is initialized; returned table lives until shutdown.
+    let ptr = unsafe { interface(version.as_ptr(), &mut error) };
+    if error != 0 || ptr.is_null() {
+        return Err(format!(
+            "OpenVR {version:?} unavailable (EVRInitError {error})"
+        ));
+    }
+    Ok(ptr)
+}
+
 struct Session {
     _library: Library,
     shutdown: Shutdown,
@@ -150,6 +233,506 @@ impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: The library outlives this session's single successful initialization.
         unsafe { (self.shutdown)() };
+    }
+}
+
+enum HostSession {
+    Owned { _session: Session },
+    Attached { _library: Library },
+}
+
+struct HostInner {
+    _session: HostSession,
+    system: *const SystemTable,
+    api: *const OverlayTable,
+}
+
+fn validate_width(meters: f32) -> Result<(), String> {
+    if meters.is_finite() && meters > 0.0 {
+        Ok(())
+    } else {
+        Err(format!("invalid OpenVR overlay width: {meters}"))
+    }
+}
+
+fn validate_alpha(alpha: f32) -> Result<f32, String> {
+    if alpha.is_finite() {
+        Ok(alpha.clamp(0.0, 1.0))
+    } else {
+        Err(format!("invalid OpenVR overlay alpha: {alpha}"))
+    }
+}
+
+fn validate_raw_buffer(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u32,
+) -> Result<(), String> {
+    let expected = width
+        .checked_mul(height)
+        .and_then(|count| count.checked_mul(bytes_per_pixel))
+        .ok_or("OpenVR raw texture size overflow")?;
+    if expected == 0 || expected as usize > isize::MAX as usize {
+        return Err("invalid OpenVR raw texture dimensions".into());
+    }
+    if pixels.len() != expected as usize {
+        return Err(format!(
+            "expected {expected} raw texture bytes, got {}",
+            pixels.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Multi-overlay OpenVR host that can either attach to an already-initialized OpenVR
+/// process (without calling `VR_InitInternal` / `VR_ShutdownInternal`) or own a standalone
+/// `VRApplication_Overlay` client.
+pub struct MultiOverlayHost {
+    inner: Rc<HostInner>,
+}
+
+impl MultiOverlayHost {
+    /// Attach to an active OpenVR session in the current process without invoking
+    /// `VR_InitInternal` or `VR_ShutdownInternal`.
+    pub fn attach() -> Result<Self, String> {
+        let library = load_openvr_library(true)?;
+        // SAFETY: `VR_GetGenericInterface` matches openvr_api_public.cpp and lives while library is loaded.
+        let interface = unsafe {
+            *library
+                .get::<GetInterface>(c"VR_GetGenericInterface".to_bytes_with_nul())
+                .map_err(|e| e.to_string())?
+        };
+        let system = query_interface(interface, c"FnTable:IVRSystem_023")?.cast::<SystemTable>();
+        let api = query_interface(interface, c"FnTable:IVROverlay_028")?.cast::<OverlayTable>();
+        Ok(Self {
+            inner: Rc::new(HostInner {
+                _session: HostSession::Attached { _library: library },
+                system,
+                api,
+            }),
+        })
+    }
+
+    /// Initialize and own the process-wide OpenVR overlay client until this host and all
+    /// created [`OverlaySurfaceHandle`]s are dropped.
+    pub fn connect() -> Result<Self, String> {
+        let owner = acquire_owner()?;
+        let library = load_openvr_library(false)?;
+        // SAFETY: These C exports match openvr_api_public.cpp and live until shutdown.
+        let (init, shutdown, interface) = unsafe {
+            (
+                *library
+                    .get::<Init>(c"VR_InitInternal".to_bytes_with_nul())
+                    .map_err(|e| e.to_string())?,
+                *library
+                    .get::<Shutdown>(c"VR_ShutdownInternal".to_bytes_with_nul())
+                    .map_err(|e| e.to_string())?,
+                *library
+                    .get::<GetInterface>(c"VR_GetGenericInterface".to_bytes_with_nul())
+                    .map_err(|e| e.to_string())?,
+            )
+        };
+        let mut error = 0;
+        // SAFETY: This process owns the OpenVR client and supplies writable error storage.
+        unsafe { init(&mut error, VR_APPLICATION_OVERLAY) };
+        if error != 0 {
+            return Err(format!(
+                "OpenVR VR_InitInternal failed (EVRInitError {error})"
+            ));
+        }
+        let session = Session {
+            _library: library,
+            shutdown,
+            _owner: owner,
+        };
+        let system = query_interface(interface, c"FnTable:IVRSystem_023")?.cast::<SystemTable>();
+        let api = query_interface(interface, c"FnTable:IVROverlay_028")?.cast::<OverlayTable>();
+        Ok(Self {
+            inner: Rc::new(HostInner {
+                _session: HostSession::Owned { _session: session },
+                system,
+                api,
+            }),
+        })
+    }
+
+    /// Returns `true` if this host initialized OpenVR via [`Self::connect`] and owns shutdown.
+    pub fn is_owned(&self) -> bool {
+        matches!(self.inner._session, HostSession::Owned { .. })
+    }
+
+    /// Create a new overlay handle owned by the returned [`OverlaySurfaceHandle`].
+    pub fn create_overlay(&self, key: &CStr, name: &CStr) -> Result<OverlaySurfaceHandle, String> {
+        let mut handle = 0;
+        // SAFETY: IVROverlay_028 matches OverlayTable; CreateOverlay borrows both NUL strings.
+        check("CreateOverlay", unsafe {
+            ((*self.inner.api).create)(key.as_ptr(), name.as_ptr(), &mut handle)
+        })?;
+        Ok(OverlaySurfaceHandle::new(Rc::clone(&self.inner), handle))
+    }
+
+    /// Reuse an existing overlay with `key` if present, or create a new one.
+    pub fn find_or_create_overlay(
+        &self,
+        key: &CStr,
+        name: &CStr,
+    ) -> Result<OverlaySurfaceHandle, String> {
+        let mut handle = 0;
+        // SAFETY: IVROverlay_028 matches OverlayTable; FindOverlay borrows `key`.
+        let found = unsafe { ((*self.inner.api).find)(key.as_ptr(), &mut handle) };
+        if found == 0 && handle != 0 {
+            return Ok(OverlaySurfaceHandle::new(Rc::clone(&self.inner), handle));
+        }
+        self.create_overlay(key, name)
+    }
+
+    /// Create a SteamVR dashboard tab `(main, thumbnail)` with optional thumbnail PNG path.
+    pub fn create_dashboard_overlay(
+        &self,
+        key: &CStr,
+        name: &CStr,
+        icon: Option<&Path>,
+    ) -> Result<(OverlaySurfaceHandle, OverlaySurfaceHandle), String> {
+        let mut main = 0;
+        let mut thumbnail = 0;
+        // SAFETY: OpenVR borrows both strings and writes two distinct overlay handles.
+        check("CreateDashboardOverlay", unsafe {
+            ((*self.inner.api).create_dashboard)(
+                key.as_ptr(),
+                name.as_ptr(),
+                &mut main,
+                &mut thumbnail,
+            )
+        })?;
+        let main_handle = OverlaySurfaceHandle::new(Rc::clone(&self.inner), main);
+        let thumb_handle = OverlaySurfaceHandle::new(Rc::clone(&self.inner), thumbnail);
+        main_handle.set_flag(OVERLAY_FLAG_SEND_DISCRETE_SCROLL, true)?;
+        main_handle.set_input_method(OVERLAY_INPUT_METHOD_MOUSE)?;
+        if let Some(icon_path) = icon {
+            let _ = thumb_handle.set_from_file(icon_path);
+        }
+        Ok((main_handle, thumb_handle))
+    }
+
+    /// Query the current HMD standing-universe pose when valid and connected.
+    pub fn head_pose(&self) -> Option<HmdMatrix34> {
+        let mut head = TrackedPose::default();
+        // SAFETY: One pose slot requests device 0 (HMD) from the live IVRSystem table.
+        unsafe { ((*self.inner.system).poses)(STANDING, 0.0, &mut head, 1) };
+        head.matrix().copied()
+    }
+
+    /// Query the standing-universe pose of the left or right tracked controller when valid.
+    pub fn controller_pose(&self, role: ControllerRole) -> Option<HmdMatrix34> {
+        // SAFETY: IVRSystem_023 is live while HostInner is alive.
+        let index = unsafe { ((*self.inner.system).device_for_controller_role)(role as i32) };
+        let idx = usize::try_from(index).ok()?;
+        if idx == 0 || idx >= MAX_TRACKED_DEVICES {
+            return None;
+        }
+        let mut poses: [TrackedPose; MAX_TRACKED_DEVICES] =
+            std::array::from_fn(|_| TrackedPose::default());
+        // SAFETY: `poses` has exactly `MAX_TRACKED_DEVICES` writable entries.
+        unsafe {
+            ((*self.inner.system).poses)(
+                STANDING,
+                0.0,
+                poses.as_mut_ptr(),
+                MAX_TRACKED_DEVICES as u32,
+            );
+        }
+        poses[idx].matrix().copied()
+    }
+
+    pub fn is_dashboard_visible(&self) -> bool {
+        // SAFETY: HostInner retains the live IVROverlay_028 table.
+        unsafe { ((*self.inner.api).dashboard_visible)() }
+    }
+
+    pub fn is_input_available(&self) -> bool {
+        // SAFETY: HostInner retains the live IVRSystem_023 table.
+        unsafe { ((*self.inner.system).input_available)() }
+    }
+
+    pub fn primary_dashboard_device(&self) -> u32 {
+        // SAFETY: HostInner retains the live IVROverlay_028 table.
+        unsafe { ((*self.inner.api).primary_device)() }
+    }
+
+    pub fn controller_role(&self, device_index: u32) -> Option<ControllerRole> {
+        // SAFETY: HostInner retains the live IVRSystem_023 table.
+        match unsafe { ((*self.inner.system).controller_role)(device_index) } {
+            1 => Some(ControllerRole::Left),
+            2 => Some(ControllerRole::Right),
+            _ => None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn adapter_index(&self) -> Result<u32, String> {
+        let mut index = -1;
+        // SAFETY: IVRSystem_023 writes one signed adapter index, or -1 on error.
+        unsafe { ((*self.inner.system).dxgi_output_info)(&mut index) };
+        u32::try_from(index).map_err(|_| format!("OpenVR GetDXGIOutputInfo returned {index}"))
+    }
+
+    /// Poll OpenVR system events for `VREvent_Quit`. Only drains events on owned sessions
+    /// so attached hosts do not consume events belonging to the parent OpenVR manager.
+    pub fn poll_quit(&self) -> bool {
+        if !self.is_owned() {
+            return false;
+        }
+        let mut event = Event::default();
+        // SAFETY: Event matches this platform's VREvent_t layout.
+        unsafe {
+            let system = &*self.inner.system;
+            while (system.poll_next_event)(&mut event, size_of::<Event>() as u32) {
+                if event.kind == VR_EVENT_QUIT {
+                    (system.acknowledge_quit_exiting)();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Owned handle to a single OpenVR overlay surface created through [`MultiOverlayHost`].
+/// Automatically clears any retained texture and destroys the handle on drop.
+pub struct OverlaySurfaceHandle {
+    host: Rc<HostInner>,
+    handle: u64,
+    submitted: Option<Submitted>,
+    mouse: dashboard::Mouse,
+    destroyed: bool,
+}
+
+impl OverlaySurfaceHandle {
+    fn new(host: Rc<HostInner>, handle: u64) -> Self {
+        Self {
+            host,
+            handle,
+            submitted: None,
+            mouse: dashboard::Mouse::default(),
+            destroyed: false,
+        }
+    }
+
+    pub fn raw_handle(&self) -> u64 {
+        self.handle
+    }
+
+    #[cfg(windows)]
+    pub fn submitted_texture(&self) -> Option<&ID3D11Texture2D> {
+        self.submitted.as_ref()
+    }
+
+    pub fn set_width(&self, meters: f32) -> Result<(), String> {
+        validate_width(meters)?;
+        // SAFETY: The handle is live while `self` is not destroyed and `host` stays alive.
+        check("SetOverlayWidthInMeters", unsafe {
+            ((*self.host.api).set_width)(self.handle, meters)
+        })
+    }
+
+    pub fn set_alpha(&self, alpha: f32) -> Result<(), String> {
+        let clamped = validate_alpha(alpha)?;
+        // SAFETY: The handle is live and `host` owns the IVROverlay table reference.
+        check("SetOverlayAlpha", unsafe {
+            ((*self.host.api).set_alpha)(self.handle, clamped)
+        })
+    }
+
+    pub fn set_sort_order(&self, sort_order: u32) -> Result<(), String> {
+        // SAFETY: The handle is live and `host` retains the IVROverlay table.
+        check("SetOverlaySortOrder", unsafe {
+            ((*self.host.api).set_sort_order)(self.handle, sort_order)
+        })
+    }
+
+    pub fn set_flag(&self, flag: i32, enabled: bool) -> Result<(), String> {
+        // SAFETY: The handle is live and `host` retains the IVROverlay table.
+        check("SetOverlayFlag", unsafe {
+            ((*self.host.api).set_flag)(self.handle, flag, enabled)
+        })
+    }
+
+    pub fn set_premultiplied(&self, enabled: bool) -> Result<(), String> {
+        self.set_flag(IS_PREMULTIPLIED, enabled)
+    }
+
+    pub fn set_input_method(&self, method: i32) -> Result<(), String> {
+        // SAFETY: The handle is live and `host` retains the IVROverlay table.
+        check("SetOverlayInputMethod", unsafe {
+            ((*self.host.api).set_input)(self.handle, method)
+        })
+    }
+
+    pub fn set_mouse_scale(&self, scale: [f32; 2]) -> Result<(), String> {
+        if !scale[0].is_finite() || !scale[1].is_finite() || scale[0] <= 0.0 || scale[1] <= 0.0 {
+            return Err(format!("invalid OpenVR mouse scale: {scale:?}"));
+        }
+        // SAFETY: `scale` has the exact layout of `HmdVector2_t`.
+        check("SetOverlayMouseScale", unsafe {
+            ((*self.host.api).set_mouse_scale)(self.handle, &scale)
+        })
+    }
+
+    pub fn set_transform_absolute(
+        &self,
+        origin: i32,
+        transform: &HmdMatrix34,
+    ) -> Result<(), String> {
+        // SAFETY: `transform` matches `HmdMatrix34_t` and is borrowed only for this call.
+        check("SetOverlayTransformAbsolute", unsafe {
+            ((*self.host.api).set_absolute)(self.handle, origin, transform)
+        })
+    }
+
+    pub fn get_transform_absolute(&self) -> Result<(i32, HmdMatrix34), String> {
+        let mut origin = STANDING;
+        let mut transform = [[0.0f32; 4]; 3];
+        // SAFETY: Writable origin and `HmdMatrix34_t` storage for the call duration.
+        check("GetOverlayTransformAbsolute", unsafe {
+            ((*self.host.api).get_absolute)(self.handle, &mut origin, &mut transform)
+        })?;
+        Ok((origin, transform))
+    }
+
+    pub fn set_transform_tracked_device_relative(
+        &self,
+        device_index: u32,
+        transform: &HmdMatrix34,
+    ) -> Result<(), String> {
+        // SAFETY: `transform` matches `HmdMatrix34_t` and is borrowed only for this call.
+        check("SetOverlayTransformTrackedDeviceRelative", unsafe {
+            ((*self.host.api).set_relative)(self.handle, device_index, transform)
+        })
+    }
+
+    pub fn compute_intersection(&self, params: &IntersectionParams) -> Option<IntersectionResult> {
+        let mut results = IntersectionResult::default();
+        // SAFETY: `IntersectionParams` and `IntersectionResult` match OpenVR C ABI layouts.
+        let hit = unsafe {
+            ((*self.host.api).compute_intersection)(self.handle, params, &mut results)
+        };
+        hit.then_some(results)
+    }
+
+    #[cfg(windows)]
+    pub fn set_texture(&mut self, texture: ID3D11Texture2D) -> Result<(), String> {
+        let raw = Texture {
+            handle: texture.as_raw(),
+            kind: TEXTURE_DIRECTX,
+            color_space: COLOR_SPACE_GAMMA,
+        };
+        // SAFETY: Retain `texture` in `self.submitted` until replaced or cleared.
+        check("SetOverlayTexture", unsafe {
+            ((*self.host.api).set_texture)(self.handle, &raw)
+        })?;
+        self.submitted = Some(texture);
+        Ok(())
+    }
+
+    pub fn set_raw(
+        &mut self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        bytes_per_pixel: u32,
+    ) -> Result<(), String> {
+        validate_raw_buffer(pixels, width, height, bytes_per_pixel)?;
+        // SAFETY: SetOverlayRaw synchronously reads `width * height * bytes_per_pixel` bytes.
+        check("SetOverlayRaw", unsafe {
+            ((*self.host.api).set_raw)(
+                self.handle,
+                pixels.as_ptr() as *mut c_void,
+                width,
+                height,
+                bytes_per_pixel,
+            )
+        })?;
+        #[cfg(target_os = "linux")]
+        {
+            self.submitted = Some(());
+        }
+        #[cfg(windows)]
+        {
+            self.submitted = None;
+        }
+        Ok(())
+    }
+
+    pub fn set_from_file(&self, path: &Path) -> Result<(), String> {
+        let c_path = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|e| format!("overlay file path: {e}"))?;
+        // SAFETY: `c_path` is NUL-terminated and lives through the synchronous call.
+        check("SetOverlayFromFile", unsafe {
+            ((*self.host.api).set_from_file)(self.handle, c_path.as_ptr())
+        })
+    }
+
+    pub fn clear_texture(&mut self) -> Result<(), String> {
+        if self.submitted.is_none() {
+            return Ok(());
+        }
+        // SAFETY: Only release `self.submitted` once OpenVR reports ClearOverlayTexture succeeded.
+        check("ClearOverlayTexture", unsafe {
+            ((*self.host.api).clear_texture)(self.handle)
+        })?;
+        self.submitted = None;
+        Ok(())
+    }
+
+    pub fn show(&mut self) -> Result<(), String> {
+        // SAFETY: The handle is live and owned by `self`.
+        check("ShowOverlay", unsafe { ((*self.host.api).show)(self.handle) })
+    }
+
+    pub fn hide(&mut self) -> Result<(), String> {
+        // SAFETY: The handle is live and owned by `self`.
+        check("HideOverlay", unsafe { ((*self.host.api).hide)(self.handle) })
+    }
+
+    pub fn is_visible(&self) -> bool {
+        // SAFETY: The handle is live and owned by `self`.
+        unsafe { ((*self.host.api).visible)(self.handle) }
+    }
+
+    pub fn is_active_dashboard(&self) -> bool {
+        // SAFETY: The handle is live and owned by `self`.
+        unsafe { ((*self.host.api).active_dashboard)(self.handle) }
+    }
+
+    /// Poll dashboard mouse/scroll overlay events in normalized top-left coordinates.
+    pub fn poll_dashboard_input(&mut self, open: bool, scale: [f32; 2]) -> (Option<Ray>, f32) {
+        // SAFETY: `host.api` remains live through polling.
+        self.mouse
+            .poll(unsafe { &*self.host.api }, self.handle, open, scale)
+    }
+
+    /// Explicitly clear any bound texture and destroy the OpenVR overlay handle.
+    pub fn destroy(mut self) -> Result<(), String> {
+        let _ = self.clear_texture();
+        self.destroyed = true;
+        // SAFETY: `self.host` outlives the handle destruction.
+        check("DestroyOverlay", unsafe {
+            ((*self.host.api).destroy)(self.handle)
+        })
+    }
+}
+
+impl Drop for OverlaySurfaceHandle {
+    fn drop(&mut self) {
+        if self.destroyed {
+            return;
+        }
+        let _ = self.clear_texture();
+        // SAFETY: `self.host` drops after this `Drop::drop` finishes.
+        unsafe {
+            ((*self.host.api).destroy)(self.handle);
+        }
     }
 }
 
@@ -193,22 +776,8 @@ impl Overlay {
         }
         geometry.validate()?;
         // VR_ShutdownInternal invalidates every interface table in the process.
-        static OWNER: Mutex<()> = Mutex::new(());
-        let owner = match OWNER.try_lock() {
-            Ok(owner) => owner,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err("OpenVR client already in use".into()),
-        };
-        let path = std::env::current_exe()
-            .map_err(|e| format!("locate overlay executable: {e}"))?
-            .with_file_name(if cfg!(windows) {
-                "openvr_api.dll"
-            } else {
-                "libopenvr_api.so"
-            });
-        // SAFETY: Only the packaged OpenVR client is loaded, and Session retains its handle.
-        let library =
-            unsafe { Library::new(&path) }.map_err(|e| format!("load {}: {e}", path.display()))?;
+        let owner = acquire_owner()?;
+        let library = load_openvr_library(false)?;
         // SAFETY: These C exports match openvr_api_public.cpp and live until shutdown.
         let (init, shutdown, interface) = unsafe {
             (
@@ -561,5 +1130,46 @@ impl Drop for Overlay {
             }
             (api.destroy)(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_width_alpha_and_raw_buffers() {
+        assert!(validate_width(0.45).is_ok());
+        assert!(validate_width(0.0).is_err());
+        assert!(validate_width(-1.0).is_err());
+        assert!(validate_width(f32::NAN).is_err());
+        assert!(validate_width(f32::INFINITY).is_err());
+
+        assert_eq!(validate_alpha(0.5), Ok(0.5));
+        assert_eq!(validate_alpha(-0.5), Ok(0.0));
+        assert_eq!(validate_alpha(1.5), Ok(1.0));
+        assert!(validate_alpha(f32::NAN).is_err());
+
+        let buf = vec![0u8; 4 * 4 * 4];
+        assert!(validate_raw_buffer(&buf, 4, 4, 4).is_ok());
+        assert!(validate_raw_buffer(&buf[..12], 4, 4, 4).is_err());
+        assert!(validate_raw_buffer(&[], 0, 4, 4).is_err());
+        assert!(validate_raw_buffer(&buf, u32::MAX, 2, 4).is_err());
+    }
+
+    #[test]
+    fn attach_without_openvr_library_fails_cleanly_without_panicking() {
+        let result = MultiOverlayHost::attach();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn intersection_defaults_to_standing_forward_ray() {
+        let params = IntersectionParams::default();
+        assert_eq!(params.source, [0.0, 0.0, 0.0]);
+        assert_eq!(params.direction, [0.0, 0.0, -1.0]);
+        assert_eq!(params.origin, TRACKING_UNIVERSE_STANDING);
+        assert_eq!(ControllerRole::Left as i32, 1);
+        assert_eq!(ControllerRole::Right as i32, 2);
     }
 }

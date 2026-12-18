@@ -5,8 +5,8 @@ pub(crate) use paint::Layers;
 use std::{collections::HashMap, sync::Arc};
 
 use nsh_core::{
-    Bounds, ClipInset, EventMask, MountItem, NodeId, Point, PointerEvents, Points, ROOT_ID, Size,
-    TextLayout, ViewKind, ViewProps, ViewStyle, animation::AnimValues, input,
+    Bounds, ClipInset, EventKind, EventMask, MountItem, NodeId, Point, PointerEvents, Points,
+    ROOT_ID, Size, TextLayout, ViewKind, ViewProps, ViewStyle, animation::AnimValues, input,
 };
 
 use openvr_overlay::Hit;
@@ -86,6 +86,7 @@ impl Node {
 
     fn pointer_target(&self) -> bool {
         input::has_press(self.events)
+            || self.events.contains(EventKind::Touch)
             || input::hoverable(self.tracked, self.events)
             || self.tracked != 0
     }
@@ -269,6 +270,20 @@ impl Scene {
 
     pub(crate) fn hit(&self, point: [f32; 2]) -> Option<Target> {
         self.pick(point).0
+    }
+
+    pub(crate) fn touch_path(&self, mut id: NodeId) -> Vec<NodeId> {
+        let mut path = Vec::new();
+        while let Some(node) = self.node(id) {
+            if node.events.contains(EventKind::Touch) {
+                path.push(id);
+            }
+            match node.parent {
+                Some(parent) if id != ROOT_ID => id = parent,
+                _ => break,
+            }
+        }
+        path
     }
 
     fn pick(&self, point: [f32; 2]) -> (Option<Target>, Hit) {

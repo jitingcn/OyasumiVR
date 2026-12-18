@@ -261,7 +261,8 @@ impl Surface {
                     }
                     MountItem::Delete { id } | MountItem::GpuView { id, source: None } => {
                         if matches!(item, MountItem::Delete { .. }) {
-                            self.input.deleted(*id);
+                            let timestamp = self.timestamp_ms();
+                            self.input.deleted(*id, &self.control, timestamp);
                         }
                         if self.sources.remove(id).is_some() {
                             self.gpu.remove(*id);
@@ -313,7 +314,8 @@ impl Surface {
     pub fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
         if pixels != self.pixels {
             let size = logical(pixels, self.scale)?;
-            self.input.clear(&self.control);
+            let timestamp = self.timestamp_ms();
+            self.input.clear(&self.control, timestamp);
             self.scene.apply(MountItem::Frame {
                 id: ROOT_ID,
                 frame: Bounds::new(Default::default(), size),
@@ -330,7 +332,8 @@ impl Surface {
     /// Stop pumping while hidden. Keep JS state but discard the frame, GPU worker
     /// and its textures. The next render recreates views from their NSH sources.
     pub fn suspend(&mut self) {
-        self.input.clear(&self.control);
+        let timestamp = self.timestamp_ms();
+        self.input.clear(&self.control, timestamp);
         self.canvas = None;
         self.layers = None;
         #[cfg(windows)]
@@ -344,6 +347,14 @@ impl Surface {
             self.gpu = gpu_views();
         }
         self.dirty = true;
+    }
+
+    pub(crate) fn timestamp_ms(&self) -> f64 {
+        self.clock
+            .now()
+            .saturating_duration_since(self.start)
+            .as_secs_f64()
+            * 1000.0
     }
 
     fn prepare(

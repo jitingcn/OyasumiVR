@@ -1,0 +1,36 @@
+//! Services, sidecars, storage safety, debug reporting, telemetry, and external integrations.
+
+#[path = "cn_compliance.rs"]
+pub mod cn_compliance;
+#[path = "debug_report/mod.rs"]
+pub mod debug_report;
+#[path = "discord/mod.rs"]
+pub mod discord;
+#[path = "elevated_sidecar/mod.rs"]
+pub mod elevated_sidecar;
+#[path = "grpc/mod.rs"]
+pub mod grpc;
+#[path = "http/mod.rs"]
+pub mod http;
+#[path = "http_client.rs"]
+pub mod http_client;
+#[path = "image_cache/mod.rs"]
+pub mod image_cache;
+#[path = "log_utils.rs"]
+pub mod log_utils;
+#[path = "migrations/mod.rs"]
+pub mod migrations;
+#[path = "notifications.rs"]
+pub mod notifications;
+#[path = "secrets.rs"]
+pub mod secrets;
+#[path = "store_safety/mod.rs"]
+pub mod store_safety;
+#[path = "telemetry/mod.rs"]
+pub mod telemetry;
+#[path = "time_utils.rs"]
+pub mod time_utils;
+#[path = "vrc_log_parser/mod.rs"]
+pub mod vrc_log_parser;
+#[path = "vrcx/mod.rs"]
+pub mod vrcx;

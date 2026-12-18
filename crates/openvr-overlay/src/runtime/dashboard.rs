@@ -153,7 +153,12 @@ impl Dashboard {
 }
 
 #[derive(Default)]
-enum Mouse {
+pub(super) struct Mouse {
+    state: MouseState,
+}
+
+#[derive(Default)]
+enum MouseState {
     #[default]
     Away,
     Hover([f32; 2]),
@@ -162,7 +167,19 @@ enum Mouse {
 }
 
 impl Mouse {
-    fn input(
+    pub(super) fn poll(&mut self, api: &OverlayTable, handle: u64, open: bool, scale: [f32; 2]) -> (Option<Ray>, f32) {
+        let events = std::iter::from_fn(|| {
+            let mut event = Event::default();
+            // SAFETY: The event buffer matches the native VREvent_t size and alignment.
+            let ready = unsafe {
+                (api.poll_overlay_event)(handle, &mut event, size_of::<Event>() as u32)
+            };
+            ready.then_some(event)
+        });
+        self.input(open, scale, events)
+    }
+
+    pub(super) fn input(
         &mut self,
         open: bool,
         scale: [f32; 2],
@@ -189,14 +206,14 @@ impl Mouse {
         events: impl Iterator<Item = Event>,
     ) -> Option<Ray> {
         if !open {
-            *self = Self::Away;
+            self.state = MouseState::Away;
             events.for_each(drop);
             return None;
         }
         // Pointer requires a released sample before a new controller can press.
-        let fresh = matches!(self, Self::Away);
-        if let Self::PendingPress(point) = *self {
-            *self = Self::Pressed(point);
+        let fresh = matches!(self.state, MouseState::Away);
+        if let MouseState::PendingPress(point) = self.state {
+            self.state = MouseState::Pressed(point);
         } else {
             // Leave later edges in OpenVR's queue so a fast down/up spans two samples.
             for event in events {
@@ -207,37 +224,40 @@ impl Mouse {
                     | OVERLAY_HIDDEN
                     | DASHBOARD_DEACTIVATED
                     | PRIMARY_DEVICE_CHANGED => {
-                        *self = Self::Away;
+                        self.state = MouseState::Away;
                         return None;
                     }
                     SCROLL_DISCRETE => break,
                     MOUSE_MOVE => {
-                        *self = if matches!(self, Self::Pressed(_)) {
-                            Self::Pressed(point())
+                        self.state = if matches!(self.state, MouseState::Pressed(_)) {
+                            MouseState::Pressed(point())
                         } else {
-                            Self::Hover(point())
+                            MouseState::Hover(point())
                         };
                     }
                     MOUSE_DOWN if mouse.button == LEFT_BUTTON => {
-                        *self = if fresh {
-                            Self::PendingPress(point())
+                        self.state = if fresh {
+                            MouseState::PendingPress(point())
                         } else {
-                            Self::Pressed(point())
+                            MouseState::Pressed(point())
                         };
                         break;
                     }
-                    MOUSE_UP if mouse.button == LEFT_BUTTON && matches!(self, Self::Pressed(_)) => {
-                        *self = Self::Hover(point());
+                    MOUSE_UP
+                        if mouse.button == LEFT_BUTTON
+                            && matches!(self.state, MouseState::Pressed(_)) =>
+                    {
+                        self.state = MouseState::Hover(point());
                         break;
                     }
                     _ => {}
                 }
             }
         }
-        let (point, down) = match *self {
-            Self::Away => return None,
-            Self::Hover(point) | Self::PendingPress(point) => (point, false),
-            Self::Pressed(point) => (point, true),
+        let (point, down) = match self.state {
+            MouseState::Away => return None,
+            MouseState::Hover(point) | MouseState::PendingPress(point) => (point, false),
+            MouseState::Pressed(point) => (point, true),
         };
         Some(Ray {
             point: Some(point),

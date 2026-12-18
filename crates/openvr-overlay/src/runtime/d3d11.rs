@@ -50,6 +50,155 @@ fn device_on(
     ))
 }
 
+/// Reusable D3D11 RGBA8 texture uploader with a ring buffer so textures retained
+/// by active OpenVR overlay handles are never overwritten while in flight.
+pub struct D3d11Uploader {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    desc: D3D11_TEXTURE2D_DESC,
+    bytes: usize,
+    frames: Vec<ID3D11Texture2D>,
+    cursor: usize,
+}
+
+fn rgba_byte_len([width, height]: [u32; 2]) -> Result<usize, String> {
+    let bytes = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or("D3D11 RGBA texture size overflow")?;
+    if bytes == 0 || bytes as usize > isize::MAX as usize {
+        return Err("invalid D3D11 RGBA texture dimensions".into());
+    }
+    Ok(bytes as usize)
+}
+
+fn rgba_texture_desc([width, height]: [u32; 2]) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    }
+}
+
+impl D3d11Uploader {
+    /// Create a texture uploader bound to an existing D3D11 device and immediate context.
+    pub fn new(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        pixels: [u32; 2],
+    ) -> Result<Self, String> {
+        let bytes = rgba_byte_len(pixels)?;
+        Ok(Self {
+            device,
+            context,
+            desc: rgba_texture_desc(pixels),
+            bytes,
+            frames: Vec::with_capacity(3),
+            cursor: 0,
+        })
+    }
+
+    /// Create a D3D11 device on the requested SteamVR DXGI adapter and build an uploader.
+    pub fn for_adapter(adapter_index: u32, pixels: [u32; 2]) -> Result<Self, String> {
+        let (device, context) = create_d3d11_device(adapter_index)?;
+        Self::new(device, context, pixels)
+    }
+
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    pub fn pixels(&self) -> [u32; 2] {
+        [self.desc.Width, self.desc.Height]
+    }
+
+    /// Reconfigure the target dimensions, discarding previously pooled textures if changed.
+    pub fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
+        if pixels == self.pixels() {
+            return Ok(());
+        }
+        let bytes = rgba_byte_len(pixels)?;
+        self.desc = rgba_texture_desc(pixels);
+        self.bytes = bytes;
+        self.frames.clear();
+        self.cursor = 0;
+        Ok(())
+    }
+
+    /// Upload one tightly packed RGBA8 frame without overwriting any texture in `retained`.
+    pub fn upload_rgba(
+        &mut self,
+        rgba: &[u8],
+        retained: &[&ID3D11Texture2D],
+    ) -> Result<ID3D11Texture2D, String> {
+        if rgba.len() != self.bytes {
+            return Err(format!(
+                "expected {} RGBA bytes, got {}",
+                self.bytes,
+                rgba.len()
+            ));
+        }
+        let len = self.frames.len();
+        let chosen = (0..len).find_map(|offset| {
+            let idx = (self.cursor + offset) % len;
+            let candidate = &self.frames[idx];
+            (!retained.iter().any(|held| *held == candidate)).then_some(idx)
+        });
+        let index = match chosen {
+            Some(idx) => idx,
+            None => {
+                let mut created = None;
+                // SAFETY: The descriptor and output slot remain live for CreateTexture2D.
+                unsafe { self.device.CreateTexture2D(&self.desc, None, Some(&mut created)) }
+                    .map_err(|e| format!("create OpenVR RGBA texture: {e}"))?;
+                let texture = created.ok_or("D3D11 returned no RGBA texture")?;
+                self.frames.push(texture);
+                self.frames.len() - 1
+            }
+        };
+        let texture = self.frames[index].clone();
+        self.cursor = (index + 1) % self.frames.len();
+        // SAFETY: `rgba.len() == self.desc.Width * self.desc.Height * 4` was validated above.
+        unsafe {
+            self.context.UpdateSubresource(
+                &texture,
+                0,
+                None,
+                rgba.as_ptr().cast(),
+                self.desc.Width * 4,
+                0,
+            );
+            self.context.Flush();
+        }
+        Ok(texture)
+    }
+
+    /// Convenience upload for a single overlay retaining its previously submitted texture.
+    pub fn upload_rgba_single(
+        &mut self,
+        rgba: &[u8],
+        current: Option<&ID3D11Texture2D>,
+    ) -> Result<ID3D11Texture2D, String> {
+        match current {
+            Some(tex) => self.upload_rgba(rgba, &[tex]),
+            None => self.upload_rgba(rgba, &[]),
+        }
+    }
+}
+
 pub(super) struct Uploader {
     device: ID3D11Device,
     context: ID3D11DeviceContext,

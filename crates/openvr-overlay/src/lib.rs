@@ -71,7 +71,60 @@ pub struct InputConfig<'a> {
     pub haptic: Option<&'a CStr>,
 }
 
-type Matrix = [[f32; 4]; 3];
+/// Row-major 3x4 OpenVR transform matrix (`HmdMatrix34_t`).
+pub type HmdMatrix34 = [[f32; 4]; 3];
+
+/// OpenVR seated tracking universe (`TrackingUniverseSeated`).
+pub const TRACKING_UNIVERSE_SEATED: i32 = 0;
+/// OpenVR standing tracking universe (`TrackingUniverseStanding`).
+pub const TRACKING_UNIVERSE_STANDING: i32 = 1;
+/// OpenVR overlay flag for premultiplied alpha textures (`VROverlayFlags_IsPremultiplied`).
+pub const OVERLAY_FLAG_IS_PREMULTIPLIED: i32 = 1 << 21;
+/// OpenVR overlay flag for discrete wheel scroll events (`VROverlayFlags_SendVRDiscreteScrollEvents`).
+pub const OVERLAY_FLAG_SEND_DISCRETE_SCROLL: i32 = 1 << 6;
+/// OpenVR overlay input method: none (`VROverlayInputMethod_None`).
+pub const OVERLAY_INPUT_METHOD_NONE: i32 = 0;
+/// OpenVR overlay input method: mouse (`VROverlayInputMethod_Mouse`).
+pub const OVERLAY_INPUT_METHOD_MOUSE: i32 = 1;
+
+/// OpenVR tracked controller hand role (`ETrackedControllerRole`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum ControllerRole {
+    Left = 1,
+    Right = 2,
+}
+
+/// Parameters for `IVROverlay::ComputeOverlayIntersection` (`VROverlayIntersectionParams_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntersectionParams {
+    pub source: [f32; 3],
+    pub direction: [f32; 3],
+    pub origin: i32,
+}
+
+impl Default for IntersectionParams {
+    fn default() -> Self {
+        Self {
+            source: [0.0; 3],
+            direction: [0.0, 0.0, -1.0],
+            origin: TRACKING_UNIVERSE_STANDING,
+        }
+    }
+}
+
+/// Output of `IVROverlay::ComputeOverlayIntersection` (`VROverlayIntersectionResults_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IntersectionResult {
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    pub distance: f32,
+}
+
+type Matrix = HmdMatrix34;
 
 impl Geometry {
     fn validate(&self) -> Result<(), &'static str> {
@@ -123,10 +176,10 @@ fn project(pose: &Matrix, tip: &Matrix, panel: Geometry) -> Option<[f32; 2]> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-pub use runtime::Overlay;
+pub use runtime::{MultiOverlayHost, Overlay, OverlaySurfaceHandle};
 
 #[cfg(windows)]
-pub use runtime::create_d3d11_device;
+pub use runtime::{D3d11Uploader, create_d3d11_device};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod runtime;
