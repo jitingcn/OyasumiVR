@@ -601,11 +601,10 @@ mod platform {
 
 pub use platform::DesktopMirror;
 
-#[cfg(test)]
+#[cfg(all(test, not(all(windows, feature = "panel"))))]
 mod tests {
     use super::*;
 
-    #[cfg(not(all(windows, feature = "panel")))]
     #[test]
     fn non_windows_stub_reports_unavailable_cleanly() {
         assert!(DesktopMirror::open_current_process().is_err());

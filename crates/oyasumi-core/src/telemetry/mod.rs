@@ -179,7 +179,9 @@ mod tests {
         );
         assert!(SYSTEM_PROPERTIES.contains_key("__osVersion"));
         assert_eq!(
-            SYSTEM_PROPERTIES.get("webview_version").and_then(Value::as_str),
+            SYSTEM_PROPERTIES
+                .get("webview_version")
+                .and_then(Value::as_str),
             Some("")
         );
         assert_eq!(

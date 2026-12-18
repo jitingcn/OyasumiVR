@@ -167,13 +167,18 @@ enum MouseState {
 }
 
 impl Mouse {
-    pub(super) fn poll(&mut self, api: &OverlayTable, handle: u64, open: bool, scale: [f32; 2]) -> (Option<Ray>, f32) {
+    pub(super) fn poll(
+        &mut self,
+        api: &OverlayTable,
+        handle: u64,
+        open: bool,
+        scale: [f32; 2],
+    ) -> (Option<Ray>, f32) {
         let events = std::iter::from_fn(|| {
             let mut event = Event::default();
             // SAFETY: The event buffer matches the native VREvent_t size and alignment.
-            let ready = unsafe {
-                (api.poll_overlay_event)(handle, &mut event, size_of::<Event>() as u32)
-            };
+            let ready =
+                unsafe { (api.poll_overlay_event)(handle, &mut event, size_of::<Event>() as u32) };
             ready.then_some(event)
         });
         self.input(open, scale, events)

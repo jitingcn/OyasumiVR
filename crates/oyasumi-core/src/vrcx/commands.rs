@@ -1,7 +1,7 @@
 use log::debug;
 
-use super::models::VrcxNotificationSenderError;
 use super::VRCX_NOTIFICATION_SENDER;
+use super::models::VrcxNotificationSenderError;
 
 pub async fn vrcx_log(msg: String) -> bool {
     let mut sender = match VRCX_NOTIFICATION_SENDER.lock() {

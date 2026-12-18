@@ -20,6 +20,12 @@ fn set_frame_helper_version() {
 }
 
 fn configure_tonic_build() {
+    if std::env::var_os("PROTOC").is_none()
+        && let Ok(protoc) = protoc_bin_vendored::protoc_bin_path()
+    {
+        // SAFETY: Cargo build script runs single-threaded before invoking protoc.
+        unsafe { std::env::set_var("PROTOC", protoc) };
+    }
     tonic_prost_build::configure()
         .type_attribute(
             "NvmlDevice",
@@ -33,7 +39,10 @@ fn configure_tonic_build() {
             "AddNotificationResponse",
             "#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = \"camelCase\")]",
         )
-        .type_attribute("NvmlStatus", "#[derive(serde::Serialize, serde::Deserialize)]")
+        .type_attribute(
+            "NvmlStatus",
+            "#[derive(serde::Serialize, serde::Deserialize)]",
+        )
         .type_attribute(
             "NvmlSetPowerManagementLimitError",
             "#[derive(serde::Serialize, serde::Deserialize)]",

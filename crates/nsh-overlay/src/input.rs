@@ -184,7 +184,13 @@ impl Input {
             .is_some_and(|capture| capture.target == id || capture.path.contains(&id))
             && let Some(capture) = self.touch.take()
         {
-            dispatch_touch(control, &capture, TouchPhase::Cancel, capture.last_page, timestamp);
+            dispatch_touch(
+                control,
+                &capture,
+                TouchPhase::Cancel,
+                capture.last_page,
+                timestamp,
+            );
         }
         if self.hover.is_some_and(|t| t.id == id) {
             self.hover = None;
@@ -195,7 +201,13 @@ impl Input {
 
     pub(super) fn clear(&mut self, control: &EngineControl, timestamp: f64) {
         if let Some(capture) = self.touch.take() {
-            dispatch_touch(control, &capture, TouchPhase::Cancel, capture.last_page, timestamp);
+            dispatch_touch(
+                control,
+                &capture,
+                TouchPhase::Cancel,
+                capture.last_page,
+                timestamp,
+            );
         }
         self.update(control, None, false, false, self.page);
         self.focus(None, control);
@@ -279,19 +291,16 @@ impl Surface {
                     let page = ray.point.map_or(capture.last_page, to_page);
                     if page != capture.last_page {
                         capture.last_page = page;
-                        dispatch_touch(
-                            &self.control,
-                            &capture,
-                            TouchPhase::Move,
-                            page,
-                            timestamp,
-                        );
+                        dispatch_touch(&self.control, &capture, TouchPhase::Move, page, timestamp);
                     }
                     self.input.page = page;
                     dispatch_touch(&self.control, &capture, TouchPhase::End, page, timestamp);
-                    let target = ray
-                        .point
-                        .and_then(|uv| self.scene.hit([uv[0] * pixels[0] as f32 / scale, uv[1] * pixels[1] as f32 / scale]));
+                    let target = ray.point.and_then(|uv| {
+                        self.scene.hit([
+                            uv[0] * pixels[0] as f32 / scale,
+                            uv[1] * pixels[1] as f32 / scale,
+                        ])
+                    });
                     let entered =
                         self.input
                             .update(&self.control, target, false, click.is_some(), page);
@@ -461,27 +470,23 @@ mod tests {
         let value = signal(SliderValue::Single(props.initial));
         let log_change = Arc::clone(&log);
         let log_end = Arc::clone(&log);
-        view()
-            .w(px(400.0))
-            .h(px(200.0))
-            .p(px(50.0))
-            .child(
-                slider()
-                    .min(0.0)
-                    .max(100.0)
-                    .step(5.0)
-                    .value(move || value.get())
-                    .track_style(|s| s.w(px(200.0)).h(px(20.0)).justify_center())
-                    .indicator_style(|s| s.h(px(4.0)))
-                    .thumb_style(|s| s.size(px(12.0)))
-                    .on_change(move |next: &SliderValue| {
-                        value.set(*next);
-                        log_change.changes.lock().unwrap().push(next.end());
-                    })
-                    .on_change_end(move |next: &SliderValue| {
-                        log_end.ends.lock().unwrap().push(next.end());
-                    }),
-            )
+        view().w(px(400.0)).h(px(200.0)).p(px(50.0)).child(
+            slider()
+                .min(0.0)
+                .max(100.0)
+                .step(5.0)
+                .value(move || value.get())
+                .track_style(|s| s.w(px(200.0)).h(px(20.0)).justify_center())
+                .indicator_style(|s| s.h(px(4.0)))
+                .thumb_style(|s| s.size(px(12.0)))
+                .on_change(move |next: &SliderValue| {
+                    value.set(*next);
+                    log_change.changes.lock().unwrap().push(next.end());
+                })
+                .on_change_end(move |next: &SliderValue| {
+                    log_end.ends.lock().unwrap().push(next.end());
+                }),
+        )
     }
 
     fn slider_surface(initial: f64) -> (Surface, SliderLog) {

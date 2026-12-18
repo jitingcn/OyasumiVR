@@ -98,7 +98,9 @@ pub(crate) async fn dispatch(
             let action_key: String = req(&args, &["actionKey", "action_key"])?;
             ok_json(openvr::commands::openvr_get_binding_origins(set_key, action_key).await?)
         }
-        "openvr_is_dashboard_visible" => ok_json(openvr::commands::openvr_is_dashboard_visible().await),
+        "openvr_is_dashboard_visible" => {
+            ok_json(openvr::commands::openvr_is_dashboard_visible().await)
+        }
         "openvr_get_application_auto_launch" => {
             ok_json(openvr::commands::openvr_get_application_auto_launch().await?)
         }
@@ -454,9 +456,15 @@ pub(crate) async fn dispatch(
         }
 
         // --- Elevated Sidecar, NVML, Afterburner ---
-        "elevated_sidecar_started" => ok_json(elevated_sidecar::commands::elevated_sidecar_started().await),
-        "elevated_features_enable" => ok_json(elevated_sidecar::commands::elevated_features_enable().await),
-        "elevated_features_disable" => ok_json(elevated_sidecar::commands::elevated_features_disable().await),
+        "elevated_sidecar_started" => {
+            ok_json(elevated_sidecar::commands::elevated_sidecar_started().await)
+        }
+        "elevated_features_enable" => {
+            ok_json(elevated_sidecar::commands::elevated_features_enable().await)
+        }
+        "elevated_features_disable" => {
+            ok_json(elevated_sidecar::commands::elevated_features_disable().await)
+        }
         "elevated_sidecar_get_grpc_web_port" => {
             ok_json(elevated_sidecar::commands::elevated_sidecar_get_grpc_web_port().await)
         }
@@ -655,9 +663,8 @@ pub(crate) async fn dispatch(
 
         // --- In-process VR Overlays (replacing overlay-sidecar gRPC) ---
         "overlay_open_menu" => {
-            let role: ControllerRole =
-                opt(&args, &["controllerRole", "controller_role", "role"])?
-                    .unwrap_or(ControllerRole::Right);
+            let role: ControllerRole = opt(&args, &["controllerRole", "controller_role", "role"])?
+                .unwrap_or(ControllerRole::Right);
             let _ = overlay_tx.try_send(OverlayCommand::OpenDashboard { role });
             Ok(Value::Null)
         }
@@ -666,9 +673,8 @@ pub(crate) async fn dispatch(
             Ok(Value::Null)
         }
         "overlay_toggle_menu" => {
-            let role: ControllerRole =
-                opt(&args, &["controllerRole", "controller_role", "role"])?
-                    .unwrap_or(ControllerRole::Right);
+            let role: ControllerRole = opt(&args, &["controllerRole", "controller_role", "role"])?
+                .unwrap_or(ControllerRole::Right);
             let _ = overlay_tx.try_send(OverlayCommand::ToggleDashboard { role });
             Ok(Value::Null)
         }
@@ -684,8 +690,7 @@ pub(crate) async fn dispatch(
                     reply: Some(reply_tx),
                 })
                 .is_ok()
-                && let Ok(Ok(id)) =
-                    tokio::time::timeout(Duration::from_millis(250), reply_rx).await
+                && let Ok(Ok(id)) = tokio::time::timeout(Duration::from_millis(250), reply_rx).await
             {
                 return ok_json(json!({ "notificationId": id }));
             }

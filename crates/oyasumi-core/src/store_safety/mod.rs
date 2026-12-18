@@ -157,10 +157,8 @@ pub fn serialize_sorted_json(value: &Value) -> Result<Vec<u8>, String> {
 fn sort_json_value(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> = map
-                .iter()
-                .map(|(k, v)| (k, sort_json_value(v)))
-                .collect();
+            let sorted: BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, sort_json_value(v))).collect();
             let mut out = serde_json::Map::new();
             for (k, v) in sorted {
                 out.insert(k.clone(), v);
@@ -252,8 +250,13 @@ pub fn read_store_json_in(app_data_dir: &Path, store_name: &str) -> Result<Optio
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = fs::read(&path)
-        .map_err(|e| format!("Failed to read store '{}' ({}): {e}", store_name, path.display()))?;
+    let bytes = fs::read(&path).map_err(|e| {
+        format!(
+            "Failed to read store '{}' ({}): {e}",
+            store_name,
+            path.display()
+        )
+    })?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Store '{store_name}' is not valid JSON: {e}"))?;
     if !value.is_object() {
@@ -530,7 +533,10 @@ mod tests {
     #[test]
     fn sorted_json_store_write_and_read_round_trips_deterministically() {
         let (_, app_dir) = setup();
-        assert_eq!(read_store_json_in(app_dir.path(), "settings").unwrap(), None);
+        assert_eq!(
+            read_store_json_in(app_dir.path(), "settings").unwrap(),
+            None
+        );
 
         let value = serde_json::json!({
             "VRCHAT_API": { "z": 1, "a": 2 },
@@ -539,7 +545,10 @@ mod tests {
         });
         write_store_json_in(app_dir.path(), "settings", &value).unwrap();
 
-        assert_eq!(dir_entries(app_dir.path()), vec!["settings.dat".to_string()]);
+        assert_eq!(
+            dir_entries(app_dir.path()),
+            vec!["settings.dat".to_string()]
+        );
         let raw = fs::read_to_string(app_dir.path().join("settings.dat")).unwrap();
         let app_pos = raw.find("\"APP_SETTINGS\"").unwrap();
         let auto_pos = raw.find("\"AUTOMATION_CONFIGS\"").unwrap();

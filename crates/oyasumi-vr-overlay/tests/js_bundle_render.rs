@@ -58,8 +58,16 @@ fn sample_state() -> OverlayAppState {
 fn assert_has_visible_pixels(rgba: &[u8], pixels: [u32; 2], label: &str) {
     let expected_len = (pixels[0] * pixels[1] * 4) as usize;
     assert_eq!(rgba.len(), expected_len, "{label}: unexpected RGBA length");
-    let visible = rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
-    assert!(visible > 0, "{label}: rendered frame has no visible alpha pixels");
+    let visible = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
+    assert!(
+        visible > 0,
+        "{label}: rendered frame has no visible alpha pixels"
+    );
 }
 
 #[test]
@@ -68,9 +76,8 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
     let state = sample_state();
 
     // 1. Dashboard role renders visible RGBA frame.
-    let mut dashboard =
-        JsOverlayPanel::from_source(source.to_owned(), DASHBOARD_PIXELS, "en-US")
-            .expect("mount dashboard JsOverlayPanel");
+    let mut dashboard = JsOverlayPanel::from_source(source.to_owned(), DASHBOARD_PIXELS, "en-US")
+        .expect("mount dashboard JsOverlayPanel");
     dashboard
         .push_host_payload(&OverlayHostPayload::dashboard(&state))
         .expect("push dashboard payload");
@@ -118,7 +125,10 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         .snapshot(SNAPSHOT_TIMEOUT)
         .expect("snapshot dashboard after click")
         .to_vec();
-    assert_ne!(dash_frame, dash_after, "expected visual change after toggling sleep mode");
+    assert_ne!(
+        dash_frame, dash_after,
+        "expected visual change after toggling sleep mode"
+    );
 
     // 3. Notifications role renders visible RGBA frame.
     let mut notifications =

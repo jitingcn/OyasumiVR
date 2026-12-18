@@ -321,7 +321,7 @@ async fn update_device(device_index: ovr::TrackedDeviceIndex, emit: bool) {
         display_min_analog_gain,
         display_max_analog_gain,
     };
-    drop(context);
+    let _ = context;
 
     let changed = {
         let mut devices = OVR_DEVICES.lock().await;

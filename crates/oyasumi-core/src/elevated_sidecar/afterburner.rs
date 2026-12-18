@@ -1,9 +1,9 @@
 use log::error;
 
-use super::SIDECAR_GRPC_CLIENT;
 use super::super::grpc::models::elevated_sidecar::{
     SetMsiAfterburnerProfileError, SetMsiAfterburnerProfileRequest,
 };
+use super::SIDECAR_GRPC_CLIENT;
 
 pub async fn msi_afterburner_set_profile(
     executable_path: String,

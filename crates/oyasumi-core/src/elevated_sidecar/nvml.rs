@@ -1,10 +1,10 @@
 use log::error;
 
-use super::SIDECAR_GRPC_CLIENT;
 use super::super::grpc::models::elevated_sidecar::{
     Empty, NvmlDevice, NvmlPowerManagementLimitRequest, NvmlSetPowerManagementLimitError,
     NvmlStatus,
 };
+use super::SIDECAR_GRPC_CLIENT;
 
 pub async fn nvml_status() -> NvmlStatus {
     let mut client_guard = SIDECAR_GRPC_CLIENT.lock().await;

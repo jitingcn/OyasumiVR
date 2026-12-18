@@ -614,9 +614,8 @@ impl OverlaySurfaceHandle {
     pub fn compute_intersection(&self, params: &IntersectionParams) -> Option<IntersectionResult> {
         let mut results = IntersectionResult::default();
         // SAFETY: `IntersectionParams` and `IntersectionResult` match OpenVR C ABI layouts.
-        let hit = unsafe {
-            ((*self.host.api).compute_intersection)(self.handle, params, &mut results)
-        };
+        let hit =
+            unsafe { ((*self.host.api).compute_intersection)(self.handle, params, &mut results) };
         hit.then_some(results)
     }
 
@@ -687,12 +686,16 @@ impl OverlaySurfaceHandle {
 
     pub fn show(&mut self) -> Result<(), String> {
         // SAFETY: The handle is live and owned by `self`.
-        check("ShowOverlay", unsafe { ((*self.host.api).show)(self.handle) })
+        check("ShowOverlay", unsafe {
+            ((*self.host.api).show)(self.handle)
+        })
     }
 
     pub fn hide(&mut self) -> Result<(), String> {
         // SAFETY: The handle is live and owned by `self`.
-        check("HideOverlay", unsafe { ((*self.host.api).hide)(self.handle) })
+        check("HideOverlay", unsafe {
+            ((*self.host.api).hide)(self.handle)
+        })
     }
 
     pub fn is_visible(&self) -> bool {

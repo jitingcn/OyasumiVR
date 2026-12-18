@@ -77,7 +77,9 @@ pub async fn http_request(request: HttpRequest) -> Result<HttpResponse, String> 
         header_map.append(header_name, header_value);
     }
 
-    let mut builder = HTTP_CLIENT.request(method, &request.url).headers(header_map);
+    let mut builder = HTTP_CLIENT
+        .request(method, &request.url)
+        .headers(header_map);
     if let Some(timeout_ms) = request.timeout_ms {
         builder = builder.timeout(Duration::from_millis(timeout_ms));
     }
@@ -179,10 +181,7 @@ mod tests {
             .collect();
         assert_eq!(
             cookies,
-            vec![
-                "auth=auth_val; Path=/",
-                "twoFactorAuth=2fa_val; Path=/",
-            ]
+            vec!["auth=auth_val; Path=/", "twoFactorAuth=2fa_val; Path=/",]
         );
     }
 

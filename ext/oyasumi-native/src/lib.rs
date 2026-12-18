@@ -4,12 +4,16 @@
 mod commands;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use nsh_core::JsonValue;
 use nsh_core::element::{CallCx, Callback, JsObject, Stop, module, native_module};
-use oyasumi_vr_overlay::{OverlayAppState, OverlayCommand, command_channel, state_channel};
+use oyasumi_vr_overlay::{
+    OverlayAppState, OverlayCommand, OverlayRuntime, OverlayRuntimeConfig, command_channel,
+    state_channel,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
@@ -53,6 +57,62 @@ pub struct AppRuntimeInfo {
     pub os: String,
 }
 
+fn discover_overlay_bundle_path() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("overlay.js"));
+        candidates.push(dir.join("overlay-ui").join("bundle.js"));
+        candidates.push(dir.join("resources").join("overlay.js"));
+    }
+    candidates.push(PathBuf::from("target/overlay-ui/bundle.js"));
+    candidates.push(PathBuf::from("overlay.js"));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn discover_dashboard_icon() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("resources").join("icon.png"));
+        candidates.push(dir.join("icon.png"));
+    }
+    candidates.push(PathBuf::from("assets/icon.png"));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn start_overlay_runtime_once() {
+    if std::env::var_os("OYASUMI_DISABLE_VR_OVERLAY").is_some() {
+        return;
+    }
+    let Some(cmd_rx) = OVERLAY_CHANNELS
+        ._command_rx
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+    else {
+        return;
+    };
+    let state_rx = OVERLAY_CHANNELS._state_rx.clone();
+    let config = OverlayRuntimeConfig {
+        desktop_mirror_pid: Some(std::process::id()),
+        dashboard_icon: discover_dashboard_icon(),
+        overlay_bundle_path: discover_overlay_bundle_path(),
+        action_sink: Some(Arc::new(|payload| {
+            oyasumi_core::emit_event("overlay:action", &payload);
+        })),
+        ..OverlayRuntimeConfig::default()
+    };
+    let _ = std::thread::Builder::new()
+        .name("oyasumi-vr-overlay".into())
+        .spawn(move || {
+            let mut runtime = OverlayRuntime::new(config, state_rx, cmd_rx);
+            runtime.run_blocking();
+        });
+}
+
 /// Primary NSH native module for OyasumiVR commands, event streaming, and overlay sync.
 #[derive(Debug)]
 #[module]
@@ -75,11 +135,12 @@ impl OyasumiNative {
         }
     }
 
-    /// Starts background `oyasumi-core` services (idempotent).
+    /// Starts background `oyasumi-core` services and the in-process VR overlay loop (idempotent).
     pub async fn init_core() -> Result<(), String> {
         RUNTIME
             .spawn(async {
                 oyasumi_core::init_core_runtime().await;
+                start_overlay_runtime_once();
             })
             .await
             .map_err(|e| format!("init_core join error: {e}"))

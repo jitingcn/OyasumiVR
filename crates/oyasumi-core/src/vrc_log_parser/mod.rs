@@ -26,7 +26,9 @@ const LOG_AGE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 async fn is_vrchat_running() -> bool {
     let mut sys = PROCESS_SYSINFO.lock().await;
     sys.refresh_processes(ProcessesToUpdate::All, true);
-    sys.processes_by_exact_name(OsStr::new("VRChat.exe")).count() > 0
+    sys.processes_by_exact_name(OsStr::new("VRChat.exe"))
+        .count()
+        > 0
 }
 
 #[cfg(windows)]
@@ -458,7 +460,11 @@ mod tests {
             format!("{ts}[Behaviour] Joining friend: usr_friend"),
             format!("{ts}[Behaviour] Unrelated log entry"),
         ] {
-            assert_eq!(parse_log_line(&ignored, false), None, "should ignore {ignored}");
+            assert_eq!(
+                parse_log_line(&ignored, false),
+                None,
+                "should ignore {ignored}"
+            );
         }
     }
 

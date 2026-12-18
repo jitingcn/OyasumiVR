@@ -151,8 +151,7 @@ fn mask_public_ipv6(text: &str) -> String {
                 .flat_map(|start| ends.map(|end| (start, end)))
                 .find(|&(start, end)| {
                     let before = &text.as_bytes()[..found.start() + start];
-                    let starts_inside_word =
-                        matches!(before, [.., c] if c.is_ascii_alphanumeric());
+                    let starts_inside_word = matches!(before, [.., c] if c.is_ascii_alphanumeric());
                     let is_public = matched
                         .get(start..end)
                         .and_then(|candidate| candidate.parse::<Ipv6Addr>().ok())

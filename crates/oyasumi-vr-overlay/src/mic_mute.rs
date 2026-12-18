@@ -184,7 +184,12 @@ impl MicMuteIndicatorState {
         };
 
         // Opacity curve matching MicMuteIndicatorOverlay.cs lines 164-181.
-        let effective_max = self.max_opacity * if self.muted { 1.0 } else { UNMUTED_OPACITY_FACTOR };
+        let effective_max = self.max_opacity
+            * if self.muted {
+                1.0
+            } else {
+                UNMUTED_OPACITY_FACTOR
+            };
         let alpha = if self.mic_active && !self.muted {
             (self.max_opacity / 100.0) as f32
         } else if self.fadeout {
@@ -265,7 +270,10 @@ mod tests {
         let t0 = Instant::now();
         let mut mic = MicMuteIndicatorState::new();
         assert!(mic.evaluate(t0).is_none());
-        assert_eq!(mic.apply_app_state(&app_state(true, true, 80.0, false), t0), Some(true));
+        assert_eq!(
+            mic.apply_app_state(&app_state(true, true, 80.0, false), t0),
+            Some(true)
+        );
         let frame = mic.evaluate(t0).unwrap();
         assert_eq!(frame.icon, MicIcon::Muted);
         assert!(frame.icon_changed);
@@ -301,12 +309,16 @@ mod tests {
         // Rising edge on IndicatePresence restores full opacity.
         let t_presence = t0 + Duration::from_millis(7000);
         mic.update_presence_devices(&[1], t_presence);
-        let f_back = mic.evaluate(t_presence + Duration::from_millis(100)).unwrap();
+        let f_back = mic
+            .evaluate(t_presence + Duration::from_millis(100))
+            .unwrap();
         assert!(approx(f_back.alpha, 1.0));
 
         // Holding the same device ID must NOT retrigger presence pulse.
         mic.update_presence_devices(&[1], t_presence + Duration::from_millis(5000));
-        let f_still_fading = mic.evaluate(t_presence + Duration::from_millis(6000)).unwrap();
+        let f_still_fading = mic
+            .evaluate(t_presence + Duration::from_millis(6000))
+            .unwrap();
         assert!(approx(f_still_fading.alpha, 0.0));
     }
 
@@ -319,13 +331,19 @@ mod tests {
 
         // Within 0..200ms: peak scale = 1.25 * 0.088 = 0.11m.
         let peak = mic.evaluate(t0 + Duration::from_millis(100)).unwrap();
-        assert!(approx(peak.width_meters.unwrap(), 1.25 * MIC_MUTE_BASE_SCALE));
+        assert!(approx(
+            peak.width_meters.unwrap(),
+            1.25 * MIC_MUTE_BASE_SCALE
+        ));
         // Unmuted idle opacity is 10% of max_opacity.
         assert!(approx(peak.alpha, 0.1));
 
         // At 275ms (midpoint of 200..350ms): InQuad(0.5) = 0.25 -> scale = (0.75 * 0.25 + 1) * 0.088.
         let mid = mic.evaluate(t0 + Duration::from_millis(275)).unwrap();
-        assert!(approx(mid.width_meters.unwrap(), (0.75 * 0.25 + 1.0) * MIC_MUTE_BASE_SCALE));
+        assert!(approx(
+            mid.width_meters.unwrap(),
+            (0.75 * 0.25 + 1.0) * MIC_MUTE_BASE_SCALE
+        ));
 
         // At 350ms: back to base scale 0.088m.
         let done = mic.evaluate(t0 + Duration::from_millis(350)).unwrap();
@@ -353,7 +371,10 @@ mod tests {
         // At 100ms+: peak speaking scale = 1.25 * 0.088m and full opacity even with fadeout enabled.
         let f_100 = mic.evaluate(t_talk + Duration::from_millis(100)).unwrap();
         assert!(approx(f_100.alpha, 0.9));
-        assert!(approx(f_100.width_meters.unwrap(), 1.25 * MIC_MUTE_BASE_SCALE));
+        assert!(approx(
+            f_100.width_meters.unwrap(),
+            1.25 * MIC_MUTE_BASE_SCALE
+        ));
 
         // Stopping speech returns immediately to base scale and unmuted 0.1x opacity.
         let t_quiet = t_talk + Duration::from_millis(500);

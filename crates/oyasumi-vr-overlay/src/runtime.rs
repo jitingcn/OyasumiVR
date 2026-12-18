@@ -21,11 +21,11 @@ use crate::math::{
     HmdMatrix34, Mat4, dashboard_target_transform, lerp_rigid, splash_target_transform,
     tooltip_transform, tooltip_width_meters,
 };
+use crate::mic_mute::MicMuteIndicatorState;
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 use crate::mic_mute::{
     MIC_MUTE_INITIAL_WIDTH, MIC_MUTE_OVERLAY_KEY, MIC_MUTE_OVERLAY_NAME, MicIcon,
 };
-use crate::mic_mute::MicMuteIndicatorState;
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 use crate::notifications::{
     NOTIFICATION_OVERLAY_KEY, NOTIFICATION_OVERLAY_NAME, NOTIFICATION_SORT_ORDER,
@@ -307,7 +307,10 @@ impl fmt::Debug for OverlayRuntimeConfig {
             .field("desktop_mirror_pid", &self.desktop_mirror_pid)
             .field("dashboard_icon", &self.dashboard_icon)
             .field("overlay_bundle_path", &self.overlay_bundle_path)
-            .field("action_sink", &self.action_sink.as_ref().map(|_| "<callback>"))
+            .field(
+                "action_sink",
+                &self.action_sink.as_ref().map(|_| "<callback>"),
+            )
             .field("attach_existing_openvr", &self.attach_existing_openvr)
             .field("allow_standalone_openvr", &self.allow_standalone_openvr)
             .field("show_startup_splash", &self.show_startup_splash)
@@ -922,16 +925,12 @@ mod surfaces {
                 label.set(payload.text.unwrap_or_default());
             }
         });
-        view()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .child(
-                view()
-                    .bg(rgba(0x0f172ae6))
-                    .p(px(12.0))
-                    .child(text(move || label.get()).text_color(rgb(0xf8fafc))),
-            )
+        view().flex_1().items_center().justify_center().child(
+            view()
+                .bg(rgba(0x0f172ae6))
+                .p(px(12.0))
+                .child(text(move || label.get()).text_color(rgb(0xf8fafc))),
+        )
     }
 
     #[component]
@@ -947,15 +946,17 @@ mod surfaces {
             .justify_end()
             .p(px(24.0))
             .gap(px(8.0))
-            .child(text(move || {
-                items
-                    .get()
-                    .into_iter()
-                    .map(|n| n.message)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .text_color(rgb(0xf8fafc)))
+            .child(
+                text(move || {
+                    items
+                        .get()
+                        .into_iter()
+                        .map(|n| n.message)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .text_color(rgb(0xf8fafc)),
+            )
     }
 
     #[component]
@@ -1618,7 +1619,8 @@ impl OverlayRuntime {
                     surface.push_dashboard(&self.latest_state);
                 }
                 if let Some(surface) = &session.tooltip_surface {
-                    surface.push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
+                    surface
+                        .push_tooltip(&self.latest_state, self.tooltip.text().map(str::to_owned));
                 }
                 if let Some(surface) = &session.notification_surface {
                     surface.push_notifications(
@@ -1749,9 +1751,7 @@ impl OverlayRuntime {
         let dashboard_closed = self.dashboard.tick(now);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr {
-            if dashboard_closed
-                && let Some(handle) = &mut session.dashboard
-            {
+            if dashboard_closed && let Some(handle) = &mut session.dashboard {
                 let _ = handle.hide();
                 let _ = handle.clear_texture();
             }
@@ -1791,10 +1791,10 @@ impl OverlayRuntime {
                 drained_actions.extend(surface.drain_actions());
             }
             for action in drained_actions {
-                if action.get("type").and_then(|v| v.as_str()) == Some("closeDashboard") {
-                    if self.dashboard.close(now) {
-                        self.tooltip.set_text(None, now);
-                    }
+                if action.get("type").and_then(|v| v.as_str()) == Some("closeDashboard")
+                    && self.dashboard.close(now)
+                {
+                    self.tooltip.set_text(None, now);
                 }
                 if let Some(sink) = &self.config.action_sink {
                     sink(action);
@@ -1868,10 +1868,8 @@ impl OverlayRuntime {
             if notif_update.changed
                 && let Some(surface) = &session.notification_surface
             {
-                surface.push_notifications(
-                    &self.latest_state,
-                    &self.notifications.queue().active(),
-                );
+                surface
+                    .push_notifications(&self.latest_state, &self.notifications.queue().active());
             }
             if let Some(handle) = &mut session.notifications {
                 if let Some(transform) = notif_update.transform {
@@ -1943,9 +1941,9 @@ impl OverlayRuntime {
         #[cfg(not(all(feature = "panel", any(windows, target_os = "linux"))))]
         let live_splash_transform: Option<HmdMatrix34> = None;
 
-        let splash_update =
-            self.splash
-                .tick(head.as_ref(), live_splash_transform.as_ref(), now);
+        let splash_update = self
+            .splash
+            .tick(head.as_ref(), live_splash_transform.as_ref(), now);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         if let Some(session) = &mut self.openvr
             && let Some(handle) = &mut session.splash
@@ -1959,10 +1957,8 @@ impl OverlayRuntime {
                 };
             }
             if let Some(transform) = splash_update.transform {
-                let _ = handle.set_transform_absolute(
-                    openvr_overlay::TRACKING_UNIVERSE_STANDING,
-                    &transform,
-                );
+                let _ = handle
+                    .set_transform_absolute(openvr_overlay::TRACKING_UNIVERSE_STANDING, &transform);
             }
             if self.splash.is_active()
                 && let Some(surface) = &mut session.splash_surface
@@ -2043,7 +2039,10 @@ impl OverlayRuntimeHandle {
         self.command_tx.clone()
     }
 
-    pub fn try_send(&self, cmd: OverlayCommand) -> Result<(), mpsc::error::TrySendError<OverlayCommand>> {
+    pub fn try_send(
+        &self,
+        cmd: OverlayCommand,
+    ) -> Result<(), mpsc::error::TrySendError<OverlayCommand>> {
         self.command_tx.try_send(cmd)
     }
 
@@ -2101,7 +2100,9 @@ mod tests {
             ..Default::default()
         };
         state_tx.send(next_state).unwrap();
-        cmd_tx.try_send(OverlayCommand::SetMicrophoneActive(true)).unwrap();
+        cmd_tx
+            .try_send(OverlayCommand::SetMicrophoneActive(true))
+            .unwrap();
         cmd_tx
             .try_send(OverlayCommand::IndicatePresence {
                 device_ids: vec![2],

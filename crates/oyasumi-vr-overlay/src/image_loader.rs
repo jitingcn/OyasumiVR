@@ -232,9 +232,8 @@ fn decode_auto(bytes: &[u8], hint_svg: bool) -> Result<tiny_skia::Pixmap, String
     if hint_svg || looks_like_svg(bytes) {
         return decode_svg(bytes);
     }
-    decode_png(bytes).or_else(|png_err| {
-        decode_svg(bytes).map_err(|svg_err| format!("{png_err}; {svg_err}"))
-    })
+    decode_png(bytes)
+        .or_else(|png_err| decode_svg(bytes).map_err(|svg_err| format!("{png_err}; {svg_err}")))
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
@@ -305,18 +304,27 @@ mod tests {
         assert!(mute.data().iter().any(|&b| b != 0));
 
         let unmute = load_image("oyasumi:/mic_unmute.png").unwrap();
-        assert_eq!((unmute.width(), unmute.height()), (mute.width(), mute.height()));
+        assert_eq!(
+            (unmute.width(), unmute.height()),
+            (mute.width(), mute.height())
+        );
 
         let svg_uri = "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%23ff0000%22%2F%3E%3C%2Fsvg%3E";
         let svg_pix = load_image(svg_uri).unwrap();
         assert_eq!((svg_pix.width(), svg_pix.height()), (128, 128));
         let center = svg_pix.pixel(64, 64).unwrap();
-        assert_eq!((center.red(), center.green(), center.blue(), center.alpha()), (255, 0, 0, 255));
+        assert_eq!(
+            (center.red(), center.green(), center.blue(), center.alpha()),
+            (255, 0, 0, 255)
+        );
 
         let svg_b64 = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjgiIGZpbGw9IiMwMGZmMDAiLz48L3N2Zz4=";
         let circle = load_image(svg_b64).unwrap();
         let px = circle.pixel(64, 64).unwrap();
-        assert_eq!((px.red(), px.green(), px.blue(), px.alpha()), (0, 255, 0, 255));
+        assert_eq!(
+            (px.red(), px.green(), px.blue(), px.alpha()),
+            (0, 255, 0, 255)
+        );
 
         let repo_svg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/bed.svg");
         if repo_svg.exists() {

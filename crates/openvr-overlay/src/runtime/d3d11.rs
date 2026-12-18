@@ -162,8 +162,11 @@ impl D3d11Uploader {
             None => {
                 let mut created = None;
                 // SAFETY: The descriptor and output slot remain live for CreateTexture2D.
-                unsafe { self.device.CreateTexture2D(&self.desc, None, Some(&mut created)) }
-                    .map_err(|e| format!("create OpenVR RGBA texture: {e}"))?;
+                unsafe {
+                    self.device
+                        .CreateTexture2D(&self.desc, None, Some(&mut created))
+                }
+                .map_err(|e| format!("create OpenVR RGBA texture: {e}"))?;
                 let texture = created.ok_or("D3D11 returned no RGBA texture")?;
                 self.frames.push(texture);
                 self.frames.len() - 1

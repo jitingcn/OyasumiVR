@@ -470,10 +470,10 @@ pub async fn handle_elevated_sidecar_start(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::grpc::models::elevated_sidecar::{
         NvmlSetPowerManagementLimitError, NvmlStatus, SetMsiAfterburnerProfileError,
     };
+    use super::*;
 
     #[tokio::test]
     async fn nvml_and_afterburner_report_unavailable_when_sidecar_stopped() {

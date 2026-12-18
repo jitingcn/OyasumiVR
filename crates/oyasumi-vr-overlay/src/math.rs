@@ -201,7 +201,10 @@ impl Quat {
         } else {
             let omega = dot.clamp(-1.0, 1.0).acos();
             let inv_sin = 1.0 / omega.sin();
-            (((1.0 - t) * omega).sin() * inv_sin, (t * omega).sin() * inv_sin)
+            (
+                ((1.0 - t) * omega).sin() * inv_sin,
+                (t * omega).sin() * inv_sin,
+            )
         };
         Self::new(
             s0 * a.x + s1 * b.x,
@@ -437,8 +440,8 @@ pub fn dashboard_target_transform(
 /// (matches `NotificationOverlay.cs::UpdatePosition`).
 pub fn notification_target_transform(head: &HmdMatrix34) -> HmdMatrix34 {
     let head_mat = Mat4::from_hmd_matrix34(head);
-    let offset = Mat4::from_rotation_x((-15.0f32).to_radians())
-        * Mat4::from_translation(0.0, -0.125, -0.55);
+    let offset =
+        Mat4::from_rotation_x((-15.0f32).to_radians()) * Mat4::from_translation(0.0, -0.125, -0.55);
     (offset * head_mat).to_hmd_matrix34()
 }
 
@@ -660,6 +663,9 @@ mod tests {
         assert!(approx(mic_pos.x, -0.56));
         assert!(approx(mic_pos.y, -0.405));
         assert!(approx(mic_pos.z, -1.15));
-        assert_mat34_approx(&mic, &Mat4::from_translation(-0.56, -0.405, -1.15).to_hmd_matrix34());
+        assert_mat34_approx(
+            &mic,
+            &Mat4::from_translation(-0.56, -0.405, -1.15).to_hmd_matrix34(),
+        );
     }
 }

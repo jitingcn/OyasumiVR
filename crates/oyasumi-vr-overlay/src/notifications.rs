@@ -279,7 +279,10 @@ mod tests {
         assert_eq!(a.len(), 36);
         let parts: Vec<&str> = a.split('-').collect();
         assert_eq!(parts.len(), 5);
-        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
         assert!(parts[2].starts_with('4'));
         assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
     }
@@ -291,7 +294,10 @@ mod tests {
         let id1 = queue.add_notification("Sleep Mode Enabled", None, t0);
         let id2 = queue.add_notification("Brightness 40%", Some(Duration::from_millis(5000)), t0);
         assert_eq!(queue.len(), 2);
-        assert_eq!(queue.next_expiration(), Some(t0 + DEFAULT_NOTIFICATION_DURATION));
+        assert_eq!(
+            queue.next_expiration(),
+            Some(t0 + DEFAULT_NOTIFICATION_DURATION)
+        );
 
         assert!(queue.expire(t0 + Duration::from_millis(2999)).is_empty());
         let expired = queue.expire(t0 + Duration::from_millis(3000));

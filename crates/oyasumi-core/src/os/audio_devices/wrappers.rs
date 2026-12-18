@@ -4,6 +4,7 @@ use windows::Win32::Media::Audio::Endpoints::{
 use windows::Win32::Media::Audio::{IMMDevice, IMMDeviceEnumerator, IMMNotificationClient};
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub struct AudioDeviceIMMDevice(pub IMMDevice);
 
 // SAFETY: COM interfaces are initialized with `COINIT_MULTITHREADED` and synchronized via `Mutex`.
@@ -28,6 +29,7 @@ pub struct AudioDeviceManagerIMMDeviceEnumerator(pub IMMDeviceEnumerator);
 unsafe impl Send for AudioDeviceManagerIMMDeviceEnumerator {}
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub struct AudioDeviceManagerIMMNotificationClient(pub IMMNotificationClient);
 
 // SAFETY: COM interfaces are initialized with `COINIT_MULTITHREADED` and synchronized via `Mutex`.

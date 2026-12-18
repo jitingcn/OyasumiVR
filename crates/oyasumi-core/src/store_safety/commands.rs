@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 use log::info;
 use serde_json::Value;
 
-use super::{
-    CheckpointMetadata, SnapshotData, base_dir, default_app_data_dir, store_file_path,
-};
+use super::{CheckpointMetadata, SnapshotData, base_dir, default_app_data_dir, store_file_path};
 
 pub async fn read_store_json(store_name: String) -> Result<Option<Value>, String> {
     super::read_store_json(store_name).await

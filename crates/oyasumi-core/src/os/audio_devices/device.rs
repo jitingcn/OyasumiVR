@@ -115,6 +115,7 @@ impl AudioDeviceState {
 }
 
 #[cfg(windows)]
+#[allow(non_upper_case_globals)]
 impl From<EDataFlow> for AudioDeviceType {
     fn from(value: EDataFlow) -> Self {
         match value {

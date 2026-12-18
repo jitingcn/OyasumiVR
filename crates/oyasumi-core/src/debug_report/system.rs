@@ -8,9 +8,9 @@ pub async fn collect() -> Value {
         .await
         .ok()
         .and_then(|state| serde_json::to_value(state).ok());
-    let last_launcher_result = launcher::last_launcher_result().map(|code| {
-        json!({ "code": code, "description": launcher::describe_launcher_result(code) })
-    });
+    let last_launcher_result = launcher::last_launcher_result().map(
+        |code| json!({ "code": code, "description": launcher::describe_launcher_result(code) }),
+    );
 
     let devices = crate::vr_devices_mod::openvr::devices::get_devices().await;
 
