@@ -1,2 +1,0 @@
-OpenVR SDK Version: 2.15.6
-0924064316de3effbcd1acf1e309182a2deb1c05

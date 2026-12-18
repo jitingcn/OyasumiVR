@@ -1,0 +1,122 @@
+[package]
+name = "oyasumi-core"
+description = "Core Rust runtime, OpenVR, hardware, OSC, store safety, and sidecar client for OyasumiVR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+byteorder = "1.5.0"
+bytes = "1.12.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "7.0.0"
+futures-util = "0.3.33"
+hickory-proto = { version = "=0.26.1", features = ["mdns"] }
+http-body-util = "0.1.5"
+hyper = { version = "1.11.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.20", features = ["tokio"] }
+if-addrs = "0.14"
+libm = "0.2.16"
+log = { version = "0.4.34", features = ["release_max_level_info"] }
+md5 = "0.8.1"
+mime = "0.3.17"
+mime_guess = "2.0.5"
+nalgebra = "0.35.0"
+prost = "0.14.4"
+rand = "0.10.2"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "json", "rustls-no-provider", "system-proxy"] }
+rosc = "0.11.4"
+russh = { version = "0.55.0", default-features = false, features = ["ring", "rsa"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.10.9"
+socket2 = "0.6"
+strum = "0.28.0"
+strum_macros = "0.28.0"
+suncalc = "0.4.0"
+sysinfo = "0.39.6"
+system_shutdown = "4.1.0"
+tempfile = "3.27.0"
+time = "0.3.55"
+tokio = { version = "1.53.1", features = ["full"] }
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring"] }
+tokio-stream = { version = "0.1.19", features = ["full"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+tokio-util = "0.7.19"
+tonic = "0.14.6"
+tonic-prost = "0.14.6"
+url = "2.5.8"
+urlencoding = "2.1.3"
+uuid = { version = "1.26.1", features = ["v4"] }
+zip = { version = "9.4.0", default-features = false, features = ["deflate-flate2"] }
+
+[dependencies.oyasumivr_oscquery]
+git = "https://github.com/Raphiiko/oyasumivr_oscquery.git"
+rev = "9fe5ae00331ceb39b359bddef87b9a882de0e8cd"
+
+[target.'cfg(windows)'.dependencies]
+btleplug = "0.13.5"
+discord-sdk = "0.4.0"
+hidapi = "2.6.7"
+named_pipe = "0.4.1"
+oyasumivr-shared = { path = "../../src-shared-rust" }
+rodio = "0.22.2"
+steamlocate = "2.1.1"
+steamworks = { version = "0.13.1", features = ["raw-bindings"] }
+widestring = "1.2.1"
+windows-core = { version = "0.62.2", default-features = false }
+windows-version = "0.1.7"
+windows = { version = "0.62.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Ole",
+    "Win32_System_Rpc",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Dxgi_Common",
+    "Devices_Enumeration",
+    "Devices_Radios",
+] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+winreg = "0.56.0"
+
+[target.'cfg(windows)'.dependencies.raphii-openvr-rs]
+git = "https://github.com/Raphiiko/raphii-openvr-rs"
+rev = "e47f01430cda459653549d7dd35699463871a94a"
+
+[build-dependencies]
+tonic-prost-build = "0.14.6"
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["test-util"] }

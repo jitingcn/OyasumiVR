@@ -1,0 +1,19 @@
+{
+  "name": "OyasumiVR",
+  "id": "co.raphii.oyasumi",
+  "version": "26.12.0-beta.8",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "singleInstance": true,
+  "appearance": "dark",
+  "theme": "theme.json",
+  "window": {
+    "restoreBounds": true
+  },
+  "dependencies": {
+    "oyasumi-native": {
+      "path": "ext/oyasumi-native",
+      "version": "=26.12.0-beta.8"
+    }
+  }
+}

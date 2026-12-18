@@ -56,6 +56,13 @@ src-ui/assets/splashscreen/splash-blurhash.css
 # Local environment
 .env.local
 
+# NSH & Rust build outputs
+.nsh/
+/target/
+crates/*/target/
+ext/*/target/
+.audit/
+
 # AI Tools
 .cursorrules
 .cursorignore
