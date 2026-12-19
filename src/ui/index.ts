@@ -149,6 +149,7 @@ export {
   type TooltipProps,
 } from "./Overlays";
 export {
+  animateLayoutChange,
   backdrop,
   buttonSize,
   controlMotion,

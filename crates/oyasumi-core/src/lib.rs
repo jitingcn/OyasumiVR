@@ -26,6 +26,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Frame helper version embedded at build time from `src-frame-helper/Cargo.toml`.
 pub const FRAME_HELPER_VERSION: &str = env!("FRAME_HELPER_VERSION");
 
+/// Short build revision embedded at build time (`OYASUMI_BUILD_ID` or `git rev-parse --short HEAD`).
+pub const BUILD_ID: &str = env!("OYASUMI_BUILD_ID");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BuildFlavour {
     Dev,

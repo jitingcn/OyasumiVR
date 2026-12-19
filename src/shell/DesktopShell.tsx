@@ -1,4 +1,19 @@
-import { Clipboard, computed, Image, linkedSignal, Scroll, signal, Text, View, type JSX } from "nsh";
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  createAnimatedValue,
+  createMotion,
+  effect,
+  Image,
+  linkedSignal,
+  reduceMotion,
+  Scroll,
+  signal,
+  Text,
+  View,
+  type JSX,
+} from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Window } from "nsh/desktop";
 import icon150 from "../../assets/images/icon_150x150.png";
@@ -45,6 +60,7 @@ import {
   vrchatUser,
 } from "../services";
 import {
+  animateLayoutChange,
   BrightnessSlider,
   ColorTempSlider,
   Icon,
@@ -366,10 +382,150 @@ function vrchatDotKind(): StatusDotKind {
   }
 }
 
+const navItemMotion =
+  "transition-[color,background-color,border-color,opacity,transform] duration-200 ease-out motion-reduce:transition-none";
+const versionTextMotion = "transition-[color,opacity] duration-500 motion-reduce:transition-none";
+const versionEaseStyle = { transitionTimingFunction: "ease" } as const;
+
+function FadeInView(props: { duration?: number; class?: string; testID?: string; children?: JSX.Element }) {
+  const motion = createMotion({
+    enter: {
+      keyframes: { opacity: [0, 1] },
+      duration: props.duration ?? 150,
+      easing: "ease",
+    },
+  });
+  return (
+    <View testID={props.testID} class={props.class} style={motion.style}>
+      {props.children}
+    </View>
+  );
+}
+
+function MenuSlideView(props: { fromX: number; animate?: boolean; class?: string; children?: JSX.Element }) {
+  const motion = createMotion(
+    props.animate === false
+      ? undefined
+      : {
+          enter: {
+            keyframes: {
+              translateX: [props.fromX, 0],
+              opacity: [0, 1],
+            },
+            duration: 200,
+            easing: "ease",
+          },
+        }
+  );
+  return (
+    <View class={props.class} style={motion.style}>
+      {props.children}
+    </View>
+  );
+}
+
+function MessageCenterGlow() {
+  const opacity = createAnimatedValue(0.06);
+  effect(() => {
+    if (reduceMotion()) {
+      opacity.set(0.06);
+      return;
+    }
+    void opacity.keyframes(
+      [
+        { offset: 0, value: 0.06 },
+        { offset: 0.25, value: 0.4 },
+        { offset: 0.38, value: 0.4 },
+        { offset: 0.7, value: 0.06 },
+        { offset: 1, value: 0.06 },
+      ],
+      { duration: 6000, easing: "easeInOut", iterations: "infinite" }
+    );
+    cleanup(() => {
+      void opacity.stop();
+    });
+  });
+  return (
+    <View
+      accessibilityElementsHidden
+      class="absolute inset-y-1 inset-x-0 rounded-[5px] bg-attention"
+      style={{ opacity, filter: "blur(6px)", pointerEvents: "none" }}
+    />
+  );
+}
+
+function BreathingPillBorder() {
+  const opacity = createAnimatedValue(0.4);
+  effect(() => {
+    if (reduceMotion()) {
+      opacity.set(1);
+      return;
+    }
+    void opacity.keyframes(
+      [
+        { offset: 0, value: 0.4 },
+        { offset: 0.25, value: 1 },
+        { offset: 0.6, value: 0.4 },
+        { offset: 1, value: 0.4 },
+      ],
+      { duration: 3000, easing: "easeOut", iterations: "infinite" }
+    );
+    cleanup(() => {
+      void opacity.stop();
+    });
+  });
+  return (
+    <View
+      accessibilityElementsHidden
+      class="absolute inset-0 rounded-[3px] border border-primary"
+      style={{ opacity, pointerEvents: "none" }}
+    />
+  );
+}
+
+function HeartbeatIcon(props: { bpm: number }) {
+  const scale = createAnimatedValue(1);
+  effect(() => {
+    const bpm = props.bpm;
+    if (reduceMotion() || bpm <= 0) {
+      scale.set(1);
+      return;
+    }
+    const clampedBpm = Math.min(240, Math.max(30, bpm));
+    void scale.keyframes(
+      [
+        { offset: 0, value: 0.8 },
+        { offset: 0.05, value: 0.9 },
+        { offset: 0.1, value: 1.1 },
+        { offset: 0.5, value: 1 },
+        { offset: 0.7, value: 0.9 },
+        { offset: 1, value: 0.8 },
+      ],
+      {
+        duration: Math.round(60000 / clampedBpm),
+        easing: [0.68, -0.55, 0.27, 1.55],
+        iterations: "infinite",
+      }
+    );
+    cleanup(() => {
+      void scale.stop();
+    });
+  });
+  return (
+    <View style={{ transform: [{ scale }] }}>
+      <Icon name="heart-pulse" size={15} mono tone="heart" />
+    </View>
+  );
+}
+
 /** Main OyasumiVR desktop shell with frameless titlebar, 2-level drill-down sidebar, floating pane, and status bar. */
 export function DesktopShell(props: DesktopShellProps) {
   const info = runtimeInfo();
+  const versionExtra = `-${info.flavour.toUpperCase()}${info.buildId ? ` (${info.buildId})` : ""}`;
+  const fullVersionText = `v${info.version}${versionExtra}`;
   const activeSubMenu = linkedSignal<SubMenuId>(() => submenuForRoute(props.route.id));
+  const hasSwitchedMenu = signal(false);
+  const versionHovered = signal(false);
   const brightnessPopoverOpen = signal(false);
   const cctPopoverOpen = signal(false);
   const sleepPillHovered = signal(false);
@@ -380,21 +536,30 @@ export function DesktopShell(props: DesktopShellProps) {
   const steamvrPillHovered = signal(false);
   const vrchatPillHovered = signal(false);
 
+  const setPillHovered = (target: { set: (value: boolean) => void }, hovered: boolean) => {
+    animateLayoutChange(180);
+    target.set(hovered);
+  };
+
+  const openSubMenu = (next: SubMenuId) => {
+    hasSwitchedMenu.set(true);
+    activeSubMenu.set(next);
+  };
+
   const activeSubMenuItems = computed<readonly SubMenuNavItem[]>(() => {
     const sub = activeSubMenu();
     return sub === "GENERAL" ? [] : SUBMENU_ITEMS[sub];
   });
 
   const handleCopyVersion = async () => {
-    const versionText = `v${info.version}-${info.flavour}`;
     try {
-      const result = await Clipboard.writeText(versionText);
+      const result = await Clipboard.writeText(fullVersionText);
       if (result === "failed") {
         showToast(t("toasts.clipboard.failed"), { tone: "destructive" });
         return;
       }
       showToast(t("toasts.clipboard.copied"), {
-        description: `${versionText} — ${t("toasts.clipboard.version")}`,
+        description: `${fullVersionText} — ${t("toasts.clipboard.version")}`,
         tone: "success",
         timeout: 3000,
       });
@@ -456,7 +621,7 @@ export function DesktopShell(props: DesktopShellProps) {
         class="h-8 shrink-0 bg-surface-0 flex-row items-center justify-between"
         desktop={{ windowDrag: true }}
       >
-        <View class="ps-2.5 flex-row items-center gap-1.5">
+        <View class="ps-2.5 flex-row items-center gap-1">
           <View class="flex-row items-baseline">
             <Text class="text-xs font-light text-text-3">Oyasumi</Text>
             <Text class="text-xs font-medium text-text-3">VR</Text>
@@ -464,24 +629,43 @@ export function DesktopShell(props: DesktopShellProps) {
           <BaseButton
             testID="shell-version-btn"
             desktop={{ windowDrag: false }}
-            class={`group rounded-sm px-1 py-0.5 text-xs text-surface-4 hover:text-surface-5 active:opacity-70 ${focusRing} ${controlMotion}`}
-            accessibilityLabel={`v${info.version}-${info.flavour}`}
+            class={`rounded-sm px-0.5 py-0.5 flex-row items-center active:opacity-70 active:duration-0 ${focusRing} ${versionTextMotion}`}
+            style={versionEaseStyle}
+            accessibilityLabel={fullVersionText}
+            onMouseEnter={() => versionHovered.set(true)}
+            onMouseLeave={() => versionHovered.set(false)}
             onPress={() => {
               void handleCopyVersion();
             }}
           >
-            <Text class="text-xs text-surface-4 group-hover:text-surface-5">{`v${info.version}`}</Text>
+            <Text
+              testID="shell-version-text"
+              class={`text-xs ${versionHovered() ? "text-surface-5" : "text-surface-4"} ${versionTextMotion}`}
+              style={versionEaseStyle}
+            >
+              {`v${info.version}`}
+            </Text>
+            <Text
+              testID="shell-version-extra"
+              class={`text-xs text-surface-5 ${versionHovered() ? "opacity-100" : "opacity-0"} ${versionTextMotion}`}
+              style={versionEaseStyle}
+            >
+              {versionExtra}
+            </Text>
           </BaseButton>
         </View>
 
         <View class="flex-row items-stretch h-full" desktop={{ windowDrag: false }}>
           <BaseButton
             testID="shell-message-center-btn"
-            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 relative ${focusRing} ${controlMotion}`}
+            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 relative overflow-hidden ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("message-center.tooltip")}
             tooltip={<Tooltip placement="bottom" label={t("message-center.tooltip")} />}
             onPress={() => openModal("messageCenter")}
           >
+            <If when={unreadMessageCount() > 0}>
+              <MessageCenterGlow />
+            </If>
             <Icon
               name="comment"
               size={14}
@@ -489,12 +673,12 @@ export function DesktopShell(props: DesktopShellProps) {
               tone={unreadMessageCount() > 0 ? "attention" : "muted-foreground"}
             />
             <If when={unreadMessageCount() > 0}>
-              <View
+              <FadeInView
                 testID="shell-unread-dot"
                 class="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-surface-0 items-center justify-center"
               >
                 <View class="size-1.5 rounded-full bg-attention" />
-              </View>
+              </FadeInView>
             </If>
           </BaseButton>
 
@@ -551,127 +735,135 @@ export function DesktopShell(props: DesktopShellProps) {
           </View>
 
           {/* Rounded menu container with 2-level drill-down */}
-          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2.5 flex-col">
+          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2.5 flex-col overflow-hidden">
             <If
               when={activeSubMenu() === "GENERAL"}
               else={
-                <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
-                  <BaseButton
-                    testID="nav-submenu-back"
-                    class={`w-full bg-surface-0 hover:bg-surface-2 active:opacity-80 rounded-(--radius) px-2.5 py-2 mb-1.5 flex-row items-center gap-2 ${focusRing} ${controlMotion}`}
-                    accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
-                    onPress={() => activeSubMenu.set("GENERAL")}
-                  >
-                    <Icon name="chevron-left" size={13} mono tone="muted-foreground" class="opacity-70" />
-                    <Text
-                      style={{ numberOfLines: 1, textAlignVertical: "center" }}
-                      class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
+                <MenuSlideView fromX={48} class="flex-1 min-h-0 flex-col">
+                  <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
+                    <BaseButton
+                      testID="nav-submenu-back"
+                      class={`w-full bg-surface-0 hover:bg-surface-2 active:opacity-80 rounded-(--radius) px-2.5 py-2 mb-1.5 flex-row items-center gap-2 ${focusRing} ${controlMotion}`}
+                      accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
+                      onPress={() => openSubMenu("GENERAL")}
                     >
-                      {t(submenuTitleKey(activeSubMenu()))}
-                    </Text>
-                  </BaseButton>
+                      <Icon name="chevron-left" size={13} mono tone="muted-foreground" class="opacity-70" />
+                      <Text
+                        style={{ numberOfLines: 1, textAlignVertical: "center" }}
+                        class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
+                      >
+                        {t(submenuTitleKey(activeSubMenu()))}
+                      </Text>
+                    </BaseButton>
 
-                  <Each of={activeSubMenuItems()} key={(item) => item.id}>
-                    {(item) => {
-                      const isSelected = () => matchesNavRoute(props.route.id, item().id);
-                      const label = () => t(item().labelKey);
+                    <Each of={activeSubMenuItems()} key={(item) => item.id}>
+                      {(item) => {
+                        const isSelected = () => matchesNavRoute(props.route.id, item().id);
+                        const label = () => t(item().labelKey);
+                        return (
+                          <BaseButton
+                            testID={`nav-${item().id}`}
+                            selected={isSelected()}
+                            class={`group w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
+                              isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
+                            } hover:translate-x-[2px] active:opacity-85 ${focusRing} ${navItemMotion}`}
+                            accessibilityLabel={label()}
+                            onPress={() => props.onNavigate(item().id)}
+                          >
+                            <View class="w-6 shrink-0 items-center justify-center">
+                              <Icon name={item().icon} size={21} />
+                            </View>
+                            <Text
+                              style={{ numberOfLines: 2, textAlignVertical: "center" }}
+                              class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug transition-[color] duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground ${
+                                isSelected() ? "font-medium text-foreground" : "font-normal text-text-2"
+                              }`}
+                            >
+                              {label()}
+                            </Text>
+                            <If when={item().id === "settingsUpdates" && availableUpdate() !== null}>
+                              <FadeInView>
+                                <Icon name="warning" size={16} tone="warning" />
+                              </FadeInView>
+                            </If>
+                          </BaseButton>
+                        );
+                      }}
+                    </Each>
+                  </Scroll>
+                </MenuSlideView>
+              }
+            >
+              <MenuSlideView fromX={-32} animate={hasSwitchedMenu()} class="flex-1 min-h-0 flex-col">
+                <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
+                  <Each of={ROOT_NAV_ENTRIES} key={(entry) => entry.key}>
+                    {(entry) => {
+                      const isSelected = () => {
+                        const e = entry();
+                        return e.kind === "route"
+                          ? matchesNavRoute(props.route.id, e.id)
+                          : submenuForRoute(props.route.id) === e.target;
+                      };
+                      const label = () => t(entry().labelKey);
+                      const testID = () => {
+                        const e = entry();
+                        return e.kind === "route" ? `nav-${e.id}` : e.testID;
+                      };
                       return (
                         <BaseButton
-                          testID={`nav-${item().id}`}
+                          testID={testID()}
                           selected={isSelected()}
-                          class={`w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
+                          class={`group w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
                             isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
-                          } active:opacity-85 ${focusRing} ${controlMotion}`}
+                          } hover:translate-x-[2px] active:opacity-85 ${focusRing} ${navItemMotion}`}
                           accessibilityLabel={label()}
-                          onPress={() => props.onNavigate(item().id)}
+                          onPress={() => {
+                            const e = entry();
+                            if (e.kind === "route") {
+                              props.onNavigate(e.id);
+                            } else {
+                              openSubMenu(e.target);
+                            }
+                          }}
                         >
                           <View class="w-6 shrink-0 items-center justify-center">
-                            <Icon name={item().icon} size={21} />
+                            <Icon name={entry().icon} size={21} />
                           </View>
                           <Text
                             style={{ numberOfLines: 2, textAlignVertical: "center" }}
-                            class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
+                            class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug transition-[color] duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground ${
                               isSelected() ? "font-medium text-foreground" : "font-normal text-text-2"
                             }`}
                           >
                             {label()}
                           </Text>
-                          <If when={item().id === "settingsUpdates" && availableUpdate() !== null}>
-                            <Icon name="warning" size={16} tone="warning" />
+                          <If
+                            when={
+                              entry().kind === "submenu" &&
+                              (entry() as Extract<RootNavEntry, { kind: "submenu" }>).target ===
+                                "SETTINGS" &&
+                              availableUpdate() !== null
+                            }
+                          >
+                            <FadeInView>
+                              <Icon name="warning" size={16} tone="warning" />
+                            </FadeInView>
+                          </If>
+                          <If when={entry().kind === "submenu"}>
+                            <Icon
+                              name="chevron-right"
+                              size={12}
+                              mono
+                              tone="muted-foreground"
+                              class="opacity-65 transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none group-hover:translate-x-[1px] group-hover:opacity-100"
+                            />
                           </If>
                         </BaseButton>
                       );
                     }}
                   </Each>
                 </Scroll>
-              }
-            >
-              <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
-                <Each of={ROOT_NAV_ENTRIES} key={(entry) => entry.key}>
-                  {(entry) => {
-                    const isSelected = () => {
-                      const e = entry();
-                      return e.kind === "route"
-                        ? matchesNavRoute(props.route.id, e.id)
-                        : submenuForRoute(props.route.id) === e.target;
-                    };
-                    const label = () => t(entry().labelKey);
-                    const testID = () => {
-                      const e = entry();
-                      return e.kind === "route" ? `nav-${e.id}` : e.testID;
-                    };
-                    return (
-                      <BaseButton
-                        testID={testID()}
-                        selected={isSelected()}
-                        class={`w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
-                          isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
-                        } active:opacity-85 ${focusRing} ${controlMotion}`}
-                        accessibilityLabel={label()}
-                        onPress={() => {
-                          const e = entry();
-                          if (e.kind === "route") {
-                            props.onNavigate(e.id);
-                          } else {
-                            activeSubMenu.set(e.target);
-                          }
-                        }}
-                      >
-                        <View class="w-6 shrink-0 items-center justify-center">
-                          <Icon name={entry().icon} size={21} />
-                        </View>
-                        <Text
-                          style={{ numberOfLines: 2, textAlignVertical: "center" }}
-                          class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
-                            isSelected() ? "font-medium text-foreground" : "font-normal text-text-2"
-                          }`}
-                        >
-                          {label()}
-                        </Text>
-                        <If
-                          when={
-                            entry().kind === "submenu" &&
-                            (entry() as Extract<RootNavEntry, { kind: "submenu" }>).target ===
-                              "SETTINGS" &&
-                            availableUpdate() !== null
-                          }
-                        >
-                          <Icon name="warning" size={16} tone="warning" />
-                        </If>
-                        <If when={entry().kind === "submenu"}>
-                          <Icon
-                            name="chevron-right"
-                            size={12}
-                            mono
-                            tone="muted-foreground"
-                            class="opacity-65"
-                          />
-                        </If>
-                      </BaseButton>
-                    );
-                  }}
-                </Each>
-              </Scroll>
+              </MenuSlideView>
             </If>
           </View>
         </View>
@@ -697,8 +889,8 @@ export function DesktopShell(props: DesktopShellProps) {
             accessibilityLabel={t("comp.main-status-bar.sleepMode.tooltip")}
             accessibilityState={{ pressed: sleepMode() }}
             tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.sleepMode.tooltip")} />}
-            onMouseEnter={() => sleepPillHovered.set(true)}
-            onMouseLeave={() => sleepPillHovered.set(false)}
+            onMouseEnter={() => setPillHovered(sleepPillHovered, true)}
+            onMouseLeave={() => setPillHovered(sleepPillHovered, false)}
             onPress={() => toggleSleepMode({ type: "MANUAL" })}
           >
             <Icon name="sleep" size={15} />
@@ -728,8 +920,8 @@ export function DesktopShell(props: DesktopShellProps) {
                   label={t("comp.main-status-bar.systemMicMuted.tooltip.TOGGLE_MUTE")}
                 />
               }
-              onMouseEnter={() => micPillHovered.set(true)}
-              onMouseLeave={() => micPillHovered.set(false)}
+              onMouseEnter={() => setPillHovered(micPillHovered, true)}
+              onMouseLeave={() => setPillHovered(micPillHovered, false)}
               onPress={() => {
                 void toggleSystemMicMute();
               }}
@@ -748,10 +940,10 @@ export function DesktopShell(props: DesktopShellProps) {
               testID="status-pill-heartrate"
               class="h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5"
               tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.heartrate")} />}
-              onMouseEnter={() => heartPillHovered.set(true)}
-              onMouseLeave={() => heartPillHovered.set(false)}
+              onMouseEnter={() => setPillHovered(heartPillHovered, true)}
+              onMouseLeave={() => setPillHovered(heartPillHovered, false)}
             >
-              <Icon name="heart-pulse" size={15} mono tone="heart" />
+              <HeartbeatIcon bpm={pulsoidHeartRate() ?? 0} />
               <If when={heartPillHovered()}>
                 <Text class="text-xs text-foreground/50">
                   {`${t("comp.main-status-bar.heartrate")}:`}
@@ -774,16 +966,17 @@ export function DesktopShell(props: DesktopShellProps) {
               trigger={
                 <BaseButton
                   testID="status-pill-cct"
-                  class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 border ${
-                    anyCctTransitionActive() ? "border-attention" : "border-transparent"
-                  } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+                  class={`relative h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
                   accessibilityLabel={t("comp.main-status-bar.cctControl.tooltip")}
                   tooltip={
                     <Tooltip placement="top" label={t("comp.main-status-bar.cctControl.tooltip")} />
                   }
-                  onMouseEnter={() => cctPillHovered.set(true)}
-                  onMouseLeave={() => cctPillHovered.set(false)}
+                  onMouseEnter={() => setPillHovered(cctPillHovered, true)}
+                  onMouseLeave={() => setPillHovered(cctPillHovered, false)}
                 >
+                  <If when={anyCctTransitionActive()}>
+                    <BreathingPillBorder />
+                  </If>
                   <Icon
                     name="brightness-cct"
                     size={15}
@@ -843,16 +1036,17 @@ export function DesktopShell(props: DesktopShellProps) {
             trigger={
               <BaseButton
                 testID="status-pill-brightness"
-                class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 border ${
-                  anyBrightnessTransitionActive() ? "border-attention" : "border-transparent"
-                } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+                class={`relative h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
                 accessibilityLabel={t("comp.main-status-bar.brightness.tooltip")}
                 tooltip={
                   <Tooltip placement="top" label={t("comp.main-status-bar.brightness.tooltip")} />
                 }
-                onMouseEnter={() => brightnessPillHovered.set(true)}
-                onMouseLeave={() => brightnessPillHovered.set(false)}
+                onMouseEnter={() => setPillHovered(brightnessPillHovered, true)}
+                onMouseLeave={() => setPillHovered(brightnessPillHovered, false)}
               >
+                <If when={anyBrightnessTransitionActive()}>
+                  <BreathingPillBorder />
+                </If>
                 <If
                   when={!brightnessAdvancedMode()}
                   else={
@@ -962,14 +1156,20 @@ export function DesktopShell(props: DesktopShellProps) {
                 label={`SteamVR: ${t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}`}
               />
             }
-            onMouseEnter={() => steamvrPillHovered.set(true)}
-            onMouseLeave={() => steamvrPillHovered.set(false)}
+            onMouseEnter={() => setPillHovered(steamvrPillHovered, true)}
+            onMouseLeave={() => setPillHovered(steamvrPillHovered, false)}
           >
             <If
               when={openvrStatus() === "INITIALIZING"}
-              else={<Icon name="headset" size={15} />}
+              else={
+                <FadeInView>
+                  <Icon name="headset" size={15} />
+                </FadeInView>
+              }
             >
-              <Spinner size={12} />
+              <FadeInView>
+                <Spinner size={12} />
+              </FadeInView>
             </If>
             <If when={steamvrPillHovered()}>
               <Text class="text-xs text-foreground/50">SteamVR:</Text>
@@ -984,10 +1184,10 @@ export function DesktopShell(props: DesktopShellProps) {
             class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("comp.main-status-bar.vrchat.tooltip")}
             tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.vrchat.tooltip")} />}
-            onMouseEnter={() => vrchatPillHovered.set(true)}
-            onMouseLeave={() => vrchatPillHovered.set(false)}
+            onMouseEnter={() => setPillHovered(vrchatPillHovered, true)}
+            onMouseLeave={() => setPillHovered(vrchatPillHovered, false)}
             onPress={() => {
-              activeSubMenu.set("SETTINGS");
+              openSubMenu("SETTINGS");
               props.onNavigate("settingsIntegrations");
             }}
           >
@@ -997,9 +1197,15 @@ export function DesktopShell(props: DesktopShellProps) {
                 vrchatUser() !== null &&
                 vrchatUser()!.status !== UserStatus.Offline
               }
-              else={<Icon name="vrchat" size={15} />}
+              else={
+                <FadeInView>
+                  <Icon name="vrchat" size={15} />
+                </FadeInView>
+              }
             >
-              <StatusDot status={vrchatDotKind()} size="sm" />
+              <FadeInView>
+                <StatusDot status={vrchatDotKind()} size="sm" />
+              </FadeInView>
             </If>
             <If when={vrchatPillHovered()}>
               <Text class="text-xs text-foreground/50">VRChat:</Text>

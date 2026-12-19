@@ -1,4 +1,15 @@
-import { computed, Image, Scroll, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  computed,
+  createAnimatedValue,
+  effect,
+  Image,
+  reduceMotion,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import illustrationAwakeHover from "../../../assets/images/illustration_awake-hover.png";
 import illustrationAwake from "../../../assets/images/illustration_awake.png";
@@ -41,6 +52,7 @@ import {
   visibleEventLogEntries,
 } from "../../services";
 import {
+  animateLayoutChange,
   Icon,
   IconButton,
   Popover,
@@ -58,6 +70,13 @@ export interface OverviewPageProps {
 }
 
 const OVR_CATEGORY_ORDER: readonly OVRDeviceClass[] = ["HMD", "Controller", "GenericTracker"];
+
+const ILLUSTRATION_VARIANTS = [
+  { key: "sleep", src: illustrationSleep },
+  { key: "peek", src: illustrationPeek },
+  { key: "awake", src: illustrationAwake },
+  { key: "awake-hover", src: illustrationAwakeHover },
+] as const;
 const LOW_BATTERY_PERCENTAGE = 15;
 
 interface EventFilterCategory {
@@ -775,12 +794,44 @@ export function OverviewPage(props: OverviewPageProps) {
     computeSleepPreparationAvailable(automationConfigs())
   );
 
-  const illustrationSrc = computed(() => {
+  const illustrationVariant = computed(() => {
     if (sleepMode()) {
-      return illustrationHovered() ? illustrationPeek : illustrationSleep;
+      return illustrationHovered() ? "peek" : "sleep";
     }
-    return illustrationHovered() ? illustrationAwakeHover : illustrationAwake;
+    return illustrationHovered() ? "awake-hover" : "awake";
   });
+
+  const illustrationScale = createAnimatedValue(1);
+  let lastSleepMode: boolean | null = null;
+  effect(() => {
+    const active = sleepMode();
+    if (lastSleepMode === null) {
+      lastSleepMode = active;
+      return;
+    }
+    if (lastSleepMode === active) return;
+    lastSleepMode = active;
+    if (reduceMotion()) {
+      illustrationScale.set(1);
+      return;
+    }
+    void illustrationScale.keyframes(
+      [
+        { offset: 0, value: 1 },
+        { offset: 0.5, value: 1.1 },
+        { offset: 1, value: 1 },
+      ],
+      { duration: 150, easing: "easeInOut" }
+    );
+  });
+  cleanup(() => {
+    void illustrationScale.stop();
+  });
+
+  const setButtonHover = (target: { set: (value: boolean) => void }, hovered: boolean) => {
+    animateLayoutChange(180);
+    target.set(hovered);
+  };
 
   const hiddenEventTypes = computed(() => new Set(appSettings().eventLogTypesHidden));
 
@@ -919,7 +970,7 @@ export function OverviewPage(props: OverviewPageProps) {
 
           <View
             testID="overview-sleep-actions"
-            class={`rounded-(--radius) px-3 py-3 pr-[185px] flex-row items-center gap-3 ${
+            class={`rounded-(--radius) px-3 py-3 pr-[185px] flex-row items-center gap-3 transition-[background-color] duration-150 ease-out motion-reduce:transition-none ${
               sleepMode() ? "bg-primary/60" : "bg-surface-0"
             }`}
           >
@@ -982,17 +1033,29 @@ export function OverviewPage(props: OverviewPageProps) {
                 ? t("overview.sleep-mode.deactivate")
                 : t("overview.sleep-mode.activate")
             }
-            class="absolute inset-y-0 right-0 py-1.5 px-3 items-center justify-center cursor-pointer active:opacity-80"
+            class="absolute inset-y-0 right-0 w-[186px] py-1.5 px-3 items-center justify-center cursor-pointer active:opacity-80 transition-[opacity] duration-150 ease-in-out motion-reduce:transition-none"
+            style={{ transformOrigin: "75% 50%", transform: [{ scale: illustrationScale }] }}
             onMouseEnter={() => illustrationHovered.set(true)}
             onMouseLeave={() => illustrationHovered.set(false)}
             onPress={() => toggleSleepMode({ type: "MANUAL" })}
           >
-            <Image
-              testID="overview-sleep-illustration-img"
-              src={illustrationSrc()}
-              class="w-[162px] h-[148px]"
-              style={{ objectFit: "contain" }}
-            />
+            <Each of={ILLUSTRATION_VARIANTS} key={(item) => item.key}>
+              {(item) => (
+                <View
+                  style={{ pointerEvents: "none" }}
+                  class={`absolute inset-0 items-center justify-center transition-[opacity] duration-150 ease-in-out motion-reduce:transition-none ${
+                    illustrationVariant() === item().key ? "opacity-100" : "opacity-0"
+                  }`}
+                >
+                  <Image
+                    testID={`overview-sleep-illustration-${item().key}`}
+                    src={item().src}
+                    class="w-[162px] h-[148px]"
+                    style={{ objectFit: "contain" }}
+                  />
+                </View>
+              )}
+            </Each>
           </View>
         </View>
 
@@ -1026,8 +1089,8 @@ export function OverviewPage(props: OverviewPageProps) {
                         : "border-transparent"
                     } flex-row items-center justify-center gap-1.5 ${focusRing} ${controlMotion}`}
                     accessibilityLabel={t("comp.event-log.openFilters")}
-                    onMouseEnter={() => filterHover.set(true)}
-                    onMouseLeave={() => filterHover.set(false)}
+                    onMouseEnter={() => setButtonHover(filterHover, true)}
+                    onMouseLeave={() => setButtonHover(filterHover, false)}
                   >
                     <Icon name="filter" size={13} />
                     <If
@@ -1115,13 +1178,15 @@ export function OverviewPage(props: OverviewPageProps) {
                                       </Text>
                                     </If>
                                     <View
-                                      class={`w-7 h-4 rounded-full p-0.5 flex-row items-center ${
-                                        hidden()
-                                          ? "bg-surface-4 justify-start"
-                                          : "bg-primary justify-end"
+                                      class={`w-7 h-4 rounded-full p-0.5 flex-row items-center transition-[background-color] duration-150 ease-out motion-reduce:transition-none ${
+                                        hidden() ? "bg-surface-4" : "bg-primary"
                                       }`}
                                     >
-                                      <View class="size-3 rounded-full bg-primary-foreground" />
+                                      <View
+                                        class={`size-3 rounded-full bg-primary-foreground transition-[transform] duration-150 ease-out motion-reduce:transition-none ${
+                                          hidden() ? "translate-x-0" : "translate-x-3"
+                                        }`}
+                                      />
                                     </View>
                                   </View>
                                 </BaseButton>
@@ -1158,8 +1223,8 @@ export function OverviewPage(props: OverviewPageProps) {
                 disabled={visibleEventLogEntries().length === 0}
                 class={`h-7 px-2.5 rounded-(--radius) bg-surface-0 hover:bg-surface-1 active:opacity-80 disabled:opacity-40 border border-transparent flex-row items-center justify-center gap-1.5 ${focusRing} ${controlMotion}`}
                 accessibilityLabel={t("comp.event-log.clearLog")}
-                onMouseEnter={() => clearHover.set(true)}
-                onMouseLeave={() => clearHover.set(false)}
+                onMouseEnter={() => setButtonHover(clearHover, true)}
+                onMouseLeave={() => setButtonHover(clearHover, false)}
                 onPress={() => clearEventLog()}
               >
                 <Icon name="close" size={12} />
@@ -1407,7 +1472,9 @@ export function OverviewPage(props: OverviewPageProps) {
                             <View class="bg-surface-3">
                               <View class="h-[3px] w-full bg-surface-1 overflow-hidden">
                                 <View
-                                  class={`h-full ${isLow() ? "bg-destructive" : "bg-primary"}`}
+                                  class={`h-full transition-[background-color] duration-150 ease-out motion-reduce:transition-none ${
+                                    isLow() ? "bg-destructive" : "bg-primary"
+                                  }`}
                                   style={{ width: `${pct()}%` }}
                                 />
                               </View>

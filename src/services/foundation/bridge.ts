@@ -74,6 +74,7 @@ export function runtimeInfo(): AppRuntimeInfo {
     return {
       version: "26.12.0-beta.8",
       flavour: "Dev",
+      buildId: "dev",
       frameHelperVersion: "0.1.0",
       os: "linux",
     };

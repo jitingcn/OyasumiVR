@@ -1,3 +1,5 @@
+import { LayoutAnimation, reduceMotion } from "nsh";
+
 export type ControlSize = "sm" | "md" | "lg";
 
 export const controlSize = {
@@ -31,9 +33,18 @@ export const iconSize = {
 } satisfies Record<ControlSize, number>;
 
 export const focusRing = "focus-visible:ring-2 focus-visible:ring-ring";
-export const controlMotion = "transition-[color,opacity,transform,filter] duration-120 ease-out motion-reduce:transition-none";
+export const controlMotion =
+  "transition-[color,background-color,border-color,opacity,transform,filter] duration-150 ease-out motion-reduce:transition-none";
 export const pressScale = "motion-safe:active:scale-(--press-scale)";
 export const revealSpring = { damping: 22, stiffness: 260 } as const;
+
+/** Smoothly animates layout and opacity changes for the next commit unless reduced motion is enabled. */
+export function animateLayoutChange(duration = 180): void {
+  if (reduceMotion()) return;
+  LayoutAnimation.configureNext(
+    LayoutAnimation.create(duration, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity)
+  );
+}
 
 export const fieldSurface =
   "rounded-(--radius) border border-surface-3 bg-surface-0 text-foreground focus:border-primary aria-invalid:border-destructive";

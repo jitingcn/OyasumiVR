@@ -53,6 +53,8 @@ pub struct AppRuntimeInfo {
     pub version: String,
     /// Build flavour (`Dev`, `Standalone`, or `Steam`).
     pub flavour: String,
+    /// Short build revision identifier (git SHA).
+    pub build_id: String,
     /// Bundled Steam Frame helper crate version.
     pub frame_helper_version: String,
     /// Operating system identifier (`windows` or `linux`).
@@ -239,6 +241,7 @@ impl OyasumiNative {
         AppRuntimeInfo {
             version: oyasumi_core::APP_VERSION.to_string(),
             flavour: flavour.to_string(),
+            build_id: oyasumi_core::BUILD_ID.to_string(),
             frame_helper_version: oyasumi_core::FRAME_HELPER_VERSION.to_string(),
             os: std::env::consts::OS.to_string(),
         }
@@ -318,6 +321,7 @@ mod tests {
         let info = OyasumiNative::runtime_info();
         assert_eq!(info.version, oyasumi_core::APP_VERSION);
         assert_eq!(info.flavour, "Dev");
+        assert!(!info.build_id.is_empty());
     }
 
     #[test]

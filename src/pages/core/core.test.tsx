@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { runtimeInfo } from "../../services";
 
 const openCoreHarness = (options?: { clock?: { time?: Date | number } }) =>
   open("./core.fixture.tsx", {
@@ -14,6 +15,19 @@ test("DesktopShell supports 2-level sidebar drill-down, route navigation, and st
 
   await app.waitFor("id:desktop-shell");
   await app.waitFor("id:overview-page");
+
+  // Titlebar version shows semantic version plus hover-reveal flavour/buildId metadata.
+  const info = runtimeInfo();
+  const expectedExtra = `-${info.flavour.toUpperCase()}${info.buildId ? ` (${info.buildId})` : ""}`;
+  await app.waitFor(`id:shell-version-btn >> text:v${info.version}`);
+  await app.waitFor(`id:shell-version-btn >> text:${expectedExtra}`);
+  const versionColorRest = app.spanStyle(`id:shell-version-btn >> text:v${info.version}`).color;
+  const extraStyleRest = app.viewStyle("id:shell-version-extra");
+  expect(extraStyleRest?.opacity).toBe(0);
+  await app.hover("id:shell-version-btn");
+  await app.waitUntil(() => app.viewStyle("id:shell-version-extra")?.opacity === 1);
+  const versionColorHover = app.spanStyle(`id:shell-version-btn >> text:v${info.version}`).color;
+  expect(versionColorHover).not.toBe(versionColorRest);
 
   const sidebarBox = app.layout("id:shell-sidebar");
   expect(sidebarBox).not.toBeNull();

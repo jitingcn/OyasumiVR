@@ -91,7 +91,7 @@ function TabsOnAxis<T extends string>(props: TabsProps<T> & { orientation: "hori
               />
             </If>
             <Text
-              class={`text-(length:--type-sm) ${
+              class={`text-(length:--type-sm) transition-[color,opacity] duration-150 ease-out motion-reduce:transition-none ${
                 own.value === option().value
                   ? "font-medium text-foreground"
                   : "font-normal text-muted-foreground"
@@ -106,23 +106,27 @@ function TabsOnAxis<T extends string>(props: TabsProps<T> & { orientation: "hori
                 </Text>
               </View>
             </If>
-            <If when={own.value === option().value}>
+            <View
+              style={{ pointerEvents: "none" }}
+              class={
+                vertical
+                  ? "absolute inset-y-0 left-0 justify-center"
+                  : "absolute inset-x-0 bottom-0 items-center"
+              }
+            >
               <View
-                class={
-                  vertical
-                    ? "absolute inset-y-0 left-0 justify-center"
-                    : "absolute inset-x-0 bottom-0 items-center"
-                }
-              >
-                <View
-                  class={
-                    vertical
-                      ? "h-6 w-[3px] rounded-full bg-primary"
-                      : "w-6 h-[3px] rounded-full bg-primary"
-                  }
-                />
-              </View>
-            </If>
+                style={{ transformOrigin: vertical ? "left center" : "center bottom" }}
+                class={`${
+                  vertical ? "h-6 w-[3px]" : "w-6 h-[3px]"
+                } rounded-full bg-primary transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none ${
+                  own.value === option().value
+                    ? "opacity-100 scale-100"
+                    : vertical
+                      ? "opacity-0 scale-x-0"
+                      : "opacity-0 scale-y-0"
+                }`}
+              />
+            </View>
           </BaseTab>
         )}
       </Each>

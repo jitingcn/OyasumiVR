@@ -12,7 +12,7 @@ const cardVariants = {
   muted: "rounded-(--radius) bg-surface-0 text-foreground",
   inset: "rounded-(--radius) bg-surface-0 text-foreground",
   interactive:
-    "rounded-(--radius) bg-surface-1 text-card-foreground hover:bg-surface-2 transition-[color,opacity,transform] duration-120 ease-out motion-reduce:transition-none",
+    "rounded-(--radius) bg-surface-1 text-card-foreground hover:bg-surface-2 transition-[color,background-color,border-color,opacity,transform] duration-150 ease-out motion-reduce:transition-none",
   overlay: "rounded-(--radius) bg-overlay-card text-card-foreground",
 } satisfies Record<CardVariant, string>;
 
