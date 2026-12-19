@@ -5,15 +5,12 @@ import {
   onSleepModeChange,
   sleepMode,
 } from "../foundation";
+import { onHmdConnect } from "./hmd-connection";
 import {
-  onOpenvrDevicesChange,
-  openvrDevices,
   openvrStatus,
   setSupersampleScale,
 } from "./openvr";
 
-let hmdConnectTimer: ReturnType<typeof setTimeout> | null = null;
-let lastHmdIndex: number | null = null;
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 
@@ -47,39 +44,24 @@ export async function applyRenderResolutionForSleepMode(
   return failure === undefined;
 }
 
-export function initRenderResolutionAutomationService(): void {
+export function initRenderResolutionAutomationService(options?: { debounceMs?: number }): void {
   if (initialized) return;
   initialized = true;
-  lastHmdIndex = openvrDevices().find((d) => d.class === "HMD")?.index ?? null;
 
   unsubscribers = [
     onSleepModeChange((transition) => {
       void applyRenderResolutionForSleepMode(transition.enabled, true);
     }),
-    onOpenvrDevicesChange((devices) => {
-      const currentHmd = devices.find((d) => d.class === "HMD")?.index ?? null;
-      const connected = lastHmdIndex === null && currentHmd !== null;
-      lastHmdIndex = currentHmd;
-      if (connected) {
-        if (hmdConnectTimer !== null) clearTimeout(hmdConnectTimer);
-        hmdConnectTimer = setTimeout(() => {
-          hmdConnectTimer = null;
-          void applyRenderResolutionForSleepMode(sleepMode(), false);
-        }, 3000);
-      }
-    }),
+    onHmdConnect(() => {
+      void applyRenderResolutionForSleepMode(sleepMode(), false);
+    }, options?.debounceMs),
   ];
 }
 
 export function resetRenderResolutionAutomationForTest(): void {
   initialized = false;
-  if (hmdConnectTimer !== null) {
-    clearTimeout(hmdConnectTimer);
-    hmdConnectTimer = null;
-  }
   for (const unsub of unsubscribers) {
     unsub();
   }
   unsubscribers = [];
-  lastHmdIndex = null;
 }

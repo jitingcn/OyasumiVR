@@ -14,10 +14,9 @@ import {
   onSleepPreparation,
   sleepMode,
 } from "../foundation";
+import { onHmdConnect } from "./hmd-connection";
 import {
   getAppFrameLimit,
-  onOpenvrDevicesChange,
-  openvrDevices,
   openvrStatus,
   setAppFrameLimit,
 } from "./openvr";
@@ -29,8 +28,6 @@ export const activeFrameLimits = signal<Record<number, FrameLimitConfigOption | 
 
 let pollingEnabled = true;
 let refreshRevision = 0;
-let hmdConnectTimer: ReturnType<typeof setTimeout> | null = null;
-let lastHmdIndex: number | null = null;
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 
@@ -171,10 +168,9 @@ async function applyForSleepPreparation(): Promise<void> {
   }
 }
 
-export function initFrameLimiterService(options?: { poll?: boolean }): void {
+export function initFrameLimiterService(options?: { poll?: boolean; debounceMs?: number }): void {
   if (initialized) return;
   initialized = true;
-  lastHmdIndex = openvrDevices().find((d) => d.class === "HMD")?.index ?? null;
 
   unsubscribers = [
     onSleepModeChange((transition) => {
@@ -186,18 +182,9 @@ export function initFrameLimiterService(options?: { poll?: boolean }): void {
     onSleepPreparation(() => {
       void applyForSleepPreparation();
     }),
-    onOpenvrDevicesChange((devices) => {
-      const currentHmd = devices.find((d) => d.class === "HMD")?.index ?? null;
-      const connected = lastHmdIndex === null && currentHmd !== null;
-      lastHmdIndex = currentHmd;
-      if (connected) {
-        if (hmdConnectTimer !== null) clearTimeout(hmdConnectTimer);
-        hmdConnectTimer = setTimeout(() => {
-          hmdConnectTimer = null;
-          void applyForSleepState(sleepMode());
-        }, 3000);
-      }
-    }),
+    onHmdConnect(() => {
+      void applyForSleepState(sleepMode());
+    }, options?.debounceMs),
   ];
 
   pollingEnabled = options?.poll !== false;
@@ -207,14 +194,9 @@ export function resetFrameLimiterForTest(): void {
   initialized = false;
   refreshRevision++;
   pollingEnabled = true;
-  if (hmdConnectTimer !== null) {
-    clearTimeout(hmdConnectTimer);
-    hmdConnectTimer = null;
-  }
   for (const unsub of unsubscribers) {
     unsub();
   }
   unsubscribers = [];
-  lastHmdIndex = null;
   activeFrameLimits.set({});
 }
