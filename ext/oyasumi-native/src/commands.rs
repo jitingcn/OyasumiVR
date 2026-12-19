@@ -496,7 +496,9 @@ pub(crate) async fn dispatch(
         // --- Store Safety & Persistence ---
         "read_store_json" => {
             let store_name: String = req(&args, &["storeName", "store_name"])?;
-            ok_json(store_safety::commands::read_store_json(store_name).await?)
+            Ok(store_safety::commands::read_store_json(store_name)
+                .await?
+                .unwrap_or(Value::Null))
         }
         "write_store_json" => {
             let store_name: String = req(&args, &["storeName", "store_name"])?;

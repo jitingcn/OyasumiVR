@@ -225,7 +225,7 @@ async function prepareStore(storeName: StoreName): Promise<{ data: StoreData; co
 export async function initStores(): Promise<void> {
   beginStoreHydration();
   storesLoaded.set(false);
-  const names = Object.keys(STORE_FILE_NAMES) as StoreName[];
+  const names: StoreName[] = ["settings", "event_log"];
   const loaded = await Promise.all(names.map(prepareStore));
   await Promise.all(loaded.map((entry) => entry.commit?.()));
   names.forEach((name, i) => stores.set(name, { data: loaded[i].data, dirty: false, edits: new Map() }));
@@ -405,7 +405,10 @@ function replaceData(name: StoreName, replacement: StoreData | null, keys?: stri
     } else if (keys) {
       for (const key of keys) delete state.data[key];
     }
-    if (name === "cache") return;
+    if (name === "cache") {
+      if (replacement === null) await invokeCore("store_safety_clear_history", { storeName: name, keys: [] });
+      return;
+    }
     const contents = JSON.stringify(data);
     if (replacement !== null) {
       await saveSnapshot(name, contents);
