@@ -150,6 +150,7 @@ const seriesToneClasses = {
 
 export interface LineChartSeries<T> {
   key: string;
+  data?: T[];
   y: Extract<keyof T, string> | ((d: T, index: number) => number);
   tone?: ChartSeriesTone;
   area?: boolean;
@@ -246,6 +247,8 @@ export function LineChart<T = Record<string, number>>(props: LineChartProps<T>) 
               <>
                 <If when={seriesItem().area}>
                   <Area
+                    data={seriesItem().data}
+                    x={props.x}
                     y1={seriesItem().y}
                     curve={curve()}
                     hoverDotClass="hidden"
@@ -253,6 +256,8 @@ export function LineChart<T = Record<string, number>>(props: LineChartProps<T>) 
                   />
                 </If>
                 <Line
+                  data={seriesItem().data}
+                  x={props.x}
                   y={seriesItem().y}
                   curve={curve()}
                   dot={seriesItem().dot}

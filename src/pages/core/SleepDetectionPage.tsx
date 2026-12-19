@@ -20,7 +20,8 @@ import {
   openvrStatus,
   pulsoidConnected,
   pulsoidHeartRate,
-  pulsoidHeartRateHistory,
+  pulsoidHeartRateChart,
+  type PulsoidHeartRateSample,
   sleepDetectorState,
   sleepingPose,
   updateAutomationConfig,
@@ -167,12 +168,6 @@ function vrcStatusDotKind(status: UserStatus): StatusDotKind {
     default:
       return "offline";
   }
-}
-
-interface HeartRateChartPoint {
-  t: number;
-  bpm: number;
-  timestamp: number;
 }
 
 function formatChartTime(timestamp: number): string {
@@ -336,13 +331,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
   const visibleFriends = computed(() => filteredFriends().slice(0, MAX_RENDERED_FRIENDS));
   const hasMoreFriends = computed(() => filteredFriends().length > MAX_RENDERED_FRIENDS);
 
-  const hrChartData = computed<HeartRateChartPoint[]>(() =>
-    pulsoidHeartRateHistory().map((sample, index) => ({
-      t: index,
-      bpm: sample.bpm,
-      timestamp: sample.timestamp,
-    }))
-  );
+  const hrChart = computed(() => {
+    if (!showHrHistory() || activeTab() !== "enable" || !enableHrCalm().enabled) return null;
+    const segments = pulsoidHeartRateChart();
+    if (!segments.length || (segments.length === 1 && segments[0].length < 2)) return null;
+    if (segments.length === 1) return { data: segments[0], series: undefined };
+    return {
+      data: segments.flat(),
+      series: segments.map((data, index) => ({
+        key: String(index),
+        data,
+        y: "bpm" as const,
+        area: data.length > 1,
+        dot: data.length === 1,
+      })),
+    };
+  });
 
   const isCalibrationOpen = computed(
     () => calibrationModalOpen() || isModalOpen("sleepDetectorCalibration")
@@ -1385,7 +1389,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       <If when={showHrHistory()}>
                         <View testID="sleep-detection-telemetry-card" class="pt-1">
                           <If
-                            when={hrChartData().length >= 2}
+                            when={hrChart() !== null}
                             else={
                               <EmptyState
                                 testID="sleep-detection-hr-empty"
@@ -1399,18 +1403,17 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                               />
                             }
                           >
-                            <LineChart<HeartRateChartPoint>
+                            <LineChart<PulsoidHeartRateSample>
                               testID="sleep-detection-hr-chart"
-                              data={hrChartData()}
-                              x="t"
+                              data={hrChart()?.data ?? []}
+                              series={hrChart()?.series}
+                              x="timestamp"
+                              xScale={{ type: "linear" }}
                               y="bpm"
+                              curve="linear"
                               area
                               tone="primary"
-                              xFormat={(value) => {
-                                const idx = Math.round(value);
-                                const point = hrChartData()[idx];
-                                return point ? formatChartTime(point.timestamp) : "";
-                              }}
+                              xFormat={formatChartTime}
                               yFormat={(value) => `${Math.round(value)}`}
                               accessibilityLabel={t(
                                 "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title"

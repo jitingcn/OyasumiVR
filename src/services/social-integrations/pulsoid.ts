@@ -14,6 +14,7 @@ import {
   setStoreKey,
   showToast,
 } from "../foundation";
+import { PulsoidHistory } from "./pulsoid-history";
 import type { NativeHttpResponse } from "./vrchat-api/vrchat-auth";
 
 export const SETTINGS_KEY_PULSOID_API = "PULSOID_API";
@@ -22,7 +23,6 @@ export const PULSOID_REDIRECT_URI = "oyasumivr://integration/pulsoid/v1/redirect
 
 const PULSOID_PROFILE_URL = "https://dev.pulsoid.net/api/v1/profile";
 const PULSOID_REALTIME_WS_URL = "wss://dev.pulsoid.net/api/v1/data/real_time";
-const HISTORY_LENGTH_MS = 12 * 60 * 60 * 1000; // 12 hours
 const DEFAULT_STALE_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_INTERVAL_MS = 10_000;
 const CSRF_TTL_MS = 60 * 60 * 1000;
@@ -36,6 +36,7 @@ interface PendingLogin {
 export interface PulsoidHeartRateSample {
   timestamp: number;
   bpm: number;
+  gapBefore?: boolean;
 }
 
 export interface PulsoidProfile {
@@ -74,7 +75,8 @@ interface PulsoidMessage {
 const accessTokenSignal = signal<string | null>(null);
 export const pulsoidSettings = signal<PulsoidApiSettings>(deepClone(PULSOID_API_SETTINGS_DEFAULT));
 export const pulsoidHeartRate = signal<number | null>(null);
-export const pulsoidHeartRateHistory = signal<PulsoidHeartRateSample[]>([]);
+let history = new PulsoidHistory();
+const historyRevision = signal(0);
 export const pulsoidConnected = signal<boolean>(false);
 export const pulsoidLastReportedAt = signal<number | null>(null);
 
@@ -196,27 +198,36 @@ function scheduleStaleTimeout(): void {
 }
 
 function pruneHistory(nowMs: number): void {
-  const cutoff = nowMs - HISTORY_LENGTH_MS;
-  const current = pulsoidHeartRateHistory();
-  if (current.length === 0 || current[0].timestamp >= cutoff) return;
-  pulsoidHeartRateHistory.set(current.filter((entry) => entry.timestamp >= cutoff));
+  if (history.prune(nowMs)) historyRevision.update((value) => value + 1);
+}
+
+export function pulsoidHeartRateHistory(): PulsoidHeartRateSample[] {
+  historyRevision();
+  return history.snapshot(Date.now());
+}
+
+export function pulsoidHeartRateChart(): PulsoidHeartRateSample[][] {
+  historyRevision();
+  return history.chart(Date.now());
 }
 
 function recordHeartRateSample(bpm: number, timestamp: number): void {
   if (!Number.isFinite(bpm) || bpm <= 0) return;
   const normalizedBpm = Math.round(bpm);
   const sample: PulsoidHeartRateSample = { timestamp, bpm: normalizedBpm };
+  const previous = pulsoidLastReportedAt();
+  const staleMs = configuredStaleTimeoutMs > 0 ? configuredStaleTimeoutMs : DEFAULT_STALE_TIMEOUT_MS;
+  if (
+    previous !== null &&
+    (pulsoidHeartRate() === null || timestamp < previous || timestamp - previous >= staleMs)
+  ) {
+    sample.gapBefore = true;
+  }
   pulsoidLastReportedAt.set(timestamp);
   pulsoidHeartRate.set(normalizedBpm);
 
-  const cutoff = timestamp - HISTORY_LENGTH_MS;
-  pulsoidHeartRateHistory.update((prev) => {
-    const next = prev.length > 0 && prev[0].timestamp < cutoff
-      ? prev.filter((entry) => entry.timestamp >= cutoff)
-      : [...prev];
-    next.push(sample);
-    return next;
-  });
+  history.append(sample);
+  historyRevision.update((value) => value + 1);
 
   scheduleStaleTimeout();
 
@@ -550,7 +561,8 @@ export function resetPulsoidForTest(): void {
   stopDeepLink = null;
   customSocketFactory = null;
   heartRateSampleListeners.clear();
-  pulsoidHeartRateHistory.set([]);
+  history = new PulsoidHistory();
+  historyRevision.update((value) => value + 1);
   pulsoidConnected.set(false);
   pulsoidLastReportedAt.set(null);
   configuredStaleTimeoutMs = DEFAULT_STALE_TIMEOUT_MS;
