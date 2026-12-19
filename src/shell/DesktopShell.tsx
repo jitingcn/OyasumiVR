@@ -6,6 +6,7 @@ import {
   createMotion,
   effect,
   Image,
+  lifecycle,
   linkedSignal,
   reduceMotion,
   Scroll,
@@ -15,7 +16,7 @@ import {
   type JSX,
 } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { Window } from "nsh/desktop";
+import { Window, windowState } from "nsh/desktop";
 import aboutBg from "../../assets/images/about_bg.jpg";
 import hassLogoMono from "../../assets/images/hass_logo_mono.png";
 import icon150 from "../../assets/images/icon_150x150.png";
@@ -67,6 +68,7 @@ import {
   toggleSleepMode,
   toggleSystemMicMute,
   unreadMessageCount,
+  updateAppSettings,
   vrchatStatus,
   vrchatUser,
 } from "../services";
@@ -88,6 +90,7 @@ import {
 } from "../ui";
 import { FirstRunOnboardingModal } from "./FirstRunOnboardingModal";
 import { MessageCenterDrawer } from "./MessageCenterDrawer";
+import { createHolidaySeason, HolidaySeason, Snowfall } from "./Seasonal";
 import { ShutdownSequenceModal } from "./ShutdownSequenceModal";
 import { UpdateAvailableModal } from "./UpdateAvailableModal";
 import { VrchatLoginModal } from "./VrchatLoginModal";
@@ -544,6 +547,17 @@ export function DesktopShell(props: DesktopShellProps) {
   const cctPopoverOpen = signal(false);
   const bsbFanPopoverOpen = signal(false);
   const sleepPillHovered = signal(false);
+  const holidays = createHolidaySeason();
+  const snowLabel = computed(() =>
+    t(appSettings().hideSnowverlay ? "comp.main-status-bar.showSnow" : "comp.main-status-bar.hideSnow")
+  );
+  const showSnow = computed(() => {
+    if (!holidays() || appSettings().hideSnowverlay || reduceMotion() || lifecycle() === "background") {
+      return false;
+    }
+    const state = windowState();
+    return !!state?.visible && !state.minimized;
+  });
   const micPillHovered = signal(false);
   const bsbPillHovered = signal(false);
   const mqttPillHovered = signal(false);
@@ -941,7 +955,7 @@ export function DesktopShell(props: DesktopShellProps) {
 
         {/* Right Content Host */}
         <View testID="shell-content" class="flex-1 min-w-0 min-h-0 flex-col">
-          {props.children}
+          <HolidaySeason.Provider value={holidays()}>{props.children}</HolidaySeason.Provider>
         </View>
       </View>
 
@@ -978,6 +992,23 @@ export function DesktopShell(props: DesktopShellProps) {
                 : t("comp.main-status-bar.inactive")}
             </Text>
           </BaseButton>
+          <If when={holidays()}>
+            <BaseButton
+              testID="status-snow-toggle"
+              class={`h-6 px-2 rounded-[3px] bg-surface-0 items-center justify-center hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+              accessibilityLabel={snowLabel()}
+              accessibilityState={{ pressed: !appSettings().hideSnowverlay }}
+              tooltip={<Tooltip placement="top" label={snowLabel()} />}
+              onPress={() => updateAppSettings({ hideSnowverlay: !appSettings().hideSnowverlay })}
+            >
+              <Icon
+                name="snowflake"
+                size={15}
+                mono
+                tone={appSettings().hideSnowverlay ? "muted-foreground" : "foreground"}
+              />
+            </BaseButton>
+          </If>
         </View>
 
         {/* Right: Mic mute, BSB fan, MQTT, Heartrate, CCT popover, Brightness popover, SteamVR, VRChat */}
@@ -1428,6 +1459,10 @@ export function DesktopShell(props: DesktopShellProps) {
           </BaseButton>
         </View>
       </View>
+
+      <If when={showSnow()}>
+        <Snowfall />
+      </If>
 
       {/* Global modal hosts */}
       <MessageCenterDrawer />

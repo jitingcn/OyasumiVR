@@ -13,6 +13,10 @@ import {
 import { Button as BaseButton } from "nsh/base";
 import illustrationAwakeHover from "../../../assets/images/illustration_awake-hover.png";
 import illustrationAwake from "../../../assets/images/illustration_awake.png";
+import holidaysAwakeHover from "../../../assets/images/illustration_holidays_awake-hover.png";
+import holidaysAwake from "../../../assets/images/illustration_holidays_awake.png";
+import holidaysPeek from "../../../assets/images/illustration_holidays_peek.png";
+import holidaysSleep from "../../../assets/images/illustration_holidays_sleep.png";
 import illustrationPeek from "../../../assets/images/illustration_peek.png";
 import illustrationSleep from "../../../assets/images/illustration_sleep.png";
 import type { RouteId } from "../../contracts/routes";
@@ -52,6 +56,7 @@ import {
   updateAppSettings,
   visibleEventLogEntries,
 } from "../../services";
+import { HolidaySeason } from "../../shell/Seasonal";
 import {
   AlertDialog,
   animateLayoutChange,
@@ -76,10 +81,10 @@ export interface OverviewPageProps {
 const OVR_CATEGORY_ORDER: readonly OVRDeviceClass[] = ["HMD", "Controller", "GenericTracker"];
 
 const ILLUSTRATION_VARIANTS = [
-  { key: "sleep", src: illustrationSleep },
-  { key: "peek", src: illustrationPeek },
-  { key: "awake", src: illustrationAwake },
-  { key: "awake-hover", src: illustrationAwakeHover },
+  { key: "sleep", src: illustrationSleep, holiday: holidaysSleep },
+  { key: "peek", src: illustrationPeek, holiday: holidaysPeek },
+  { key: "awake", src: illustrationAwake, holiday: holidaysAwake },
+  { key: "awake-hover", src: illustrationAwakeHover, holiday: holidaysAwakeHover },
 ] as const;
 const LOW_BATTERY_PERCENTAGE = 15;
 
@@ -1057,7 +1062,7 @@ export function OverviewPage(props: OverviewPageProps) {
                 >
                   <Image
                     testID={`overview-sleep-illustration-${item().key}`}
-                    src={item().src}
+                    src={HolidaySeason() ? item().holiday : item().src}
                     class="w-[162px] h-[148px]"
                     style={{ objectFit: "contain" }}
                   />
