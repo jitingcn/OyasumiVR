@@ -7,6 +7,7 @@ import type {
   SetBrightnessOrCCTReason,
 } from "../../models";
 import type { CancellableTask } from "../../utils/cancellable-task";
+import { clamp } from "../../utils/number-utils";
 import {
   automationConfigs,
   invokeCore,
@@ -23,7 +24,10 @@ import {
 import {
   activeHardwareBrightnessDriver,
   activeHardwareBrightnessTransition,
+  bigscreenBeyondHardwareBrightnessDriver,
   cancelHardwareBrightnessTransition,
+  hardwareBrightness,
+  hardwareBrightnessBounds,
   setHardwareBrightness,
   transitionHardwareBrightness,
 } from "./hardware-brightness";
@@ -36,6 +40,8 @@ import {
   activeSimpleBrightnessTransition,
   cancelSimpleBrightnessTransition,
   setSimpleBrightness,
+  simpleBrightness,
+  splitSimpleBrightness,
   transitionSimpleBrightness,
 } from "./simple-brightness";
 import { onSleepModeChange, sleepMode } from "./sleep";
@@ -358,7 +364,9 @@ export async function triggerBrightnessCctAutomation(
     cancelSoftwareBrightnessTransition();
 
     const advancedMode = automationConfigs().BRIGHTNESS_AUTOMATIONS.advancedMode;
-    const usesHardwareBrightness = advancedMode && activeHardwareBrightnessDriver() !== null;
+    const driver = activeHardwareBrightnessDriver();
+    const usesHardwareBrightness = advancedMode && driver !== null;
+    let brightnessTask: CancellableTask | undefined;
 
     if (!forceInstant && config.transition) {
       const tasks: CancellableTask[] = advancedMode
@@ -379,6 +387,7 @@ export async function triggerBrightnessCctAutomation(
               logReason,
             }),
           ];
+      brightnessTask = tasks[tasks.length - 1];
       lastActivatedBrightnessTransition.set({ tasks, automation: automationType });
     } else if (advancedMode) {
       await setSoftwareBrightness(config.softwareBrightness, { logReason });
@@ -398,23 +407,34 @@ export async function triggerBrightnessCctAutomation(
           transition: config.transition,
           transitionTime: config.transitionTime,
         });
-        if (usesHardwareBrightness) {
-          logEvent({
-            type: "hardwareBrightnessChanged",
-            reason: eventLogReason,
-            value: config.hardwareBrightness,
-            transition: config.transition,
-            transitionTime: config.transitionTime,
-          });
+        if (!usesHardwareBrightness) return;
+      }
+      const beyond = driver === bigscreenBeyondHardwareBrightnessDriver;
+      const logBrightness = () => {
+        let value = advancedMode ? config.hardwareBrightness : config.brightness;
+        if (beyond) {
+          if (activeHardwareBrightnessDriver() !== driver) return;
+          const bounds = hardwareBrightnessBounds();
+          if (advancedMode) value = clamp(value, bounds[0], bounds[1]);
+          else if (simpleBrightness() !== value) return;
+          const expected = advancedMode ? value : splitSimpleBrightness(value, bounds).hardware;
+          if (hardwareBrightness() !== expected) return;
         }
-      } else {
         logEvent({
-          type: "simpleBrightnessChanged",
+          type: advancedMode ? "hardwareBrightnessChanged" : "simpleBrightnessChanged",
           reason: eventLogReason,
-          value: config.brightness,
+          value,
           transition: config.transition,
           transitionTime: config.transitionTime,
         });
+      };
+      if (beyond && brightnessTask) {
+        const task = brightnessTask;
+        task.onComplete.subscribe(() => {
+          if (task.isComplete()) logBrightness();
+        });
+      } else {
+        logBrightness();
       }
     }
   }

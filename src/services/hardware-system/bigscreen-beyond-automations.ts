@@ -1,10 +1,10 @@
-import { effect, signal, untracked } from "nsh";
+import { batch, effect, signal, untracked } from "nsh";
 import type {
   BigscreenBeyondFanControlAutomationsConfig,
   EventLogBSBFanSpeedChanged,
   EventLogBSBLedChanged,
 } from "../../models";
-import { CancellableTask } from "../../utils/cancellable-task";
+import { AsyncQueue, sleep } from "../../utils/promise-utils";
 import { clamp, smoothLerp } from "../../utils/number-utils";
 import {
   appSettings,
@@ -33,8 +33,8 @@ export const bsbFanSafetyActive = signal<boolean>(false);
 
 let fanSpeedRestoreValue = 50;
 let currentHardwareBrightness = 100;
-let ledTransitionTask: CancellableTask | null = null;
-let lastLedColor: [number, number, number] = [0, 0, 0];
+const coolingQueue = new AsyncQueue();
+let ledRevision = 0;
 
 let pollInterval: number | undefined;
 const connectionListeners = new Set<(connected: boolean) => void>();
@@ -76,6 +76,14 @@ function raiseUnsafeAutomationSpeeds(): void {
 function publishConnection(connected: boolean): void {
   if (connected === bsbConnected()) return;
   connectionRevision++;
+  if (!connected) {
+    ledRevision++;
+    fanSpeedRestoreValue = 50;
+    currentHardwareBrightness = 100;
+    bsbFanSafetyActive.set(false);
+    bsbFanSpeed.set(50);
+    bsbLedColor.set([0, 0, 0]);
+  }
   bsbConnected.set(connected);
   connectionPreferences = null;
   bsbSavedPreferences.set(null);
@@ -154,128 +162,113 @@ export async function refreshBsbSavedPreferences(): Promise<BsbSavedPreferences 
   }
 }
 
+function needsCooling(brightness: number): boolean {
+  return brightness > 100 && appSettings().bigscreenBeyondBrightnessFanSafety;
+}
+
+async function writeFan(revision: number, speed: number, safety: boolean): Promise<boolean> {
+  if (revision !== connectionRevision) return false;
+  try {
+    await invokeCore("bigscreen_beyond_set_fan_speed", { speed });
+  } catch {
+    return false;
+  }
+  if (revision !== connectionRevision) return false;
+  batch(() => {
+    bsbFanSpeed.set(speed);
+    bsbFanSafetyActive.set(safety);
+  });
+  return true;
+}
+
 export async function setBsbFanSpeed(
   speed: number,
   options?: { saveAsRestore?: boolean; reason?: EventLogBSBFanSpeedChanged["reason"] }
 ): Promise<number | null> {
   if (!bsbConnected()) return null;
-  const requested = speed;
-  let effective = clampBsbFanSpeed(speed);
-  if (options?.saveAsRestore !== false) {
-    fanSpeedRestoreValue = effective;
-  }
-  if (
-    appSettings().bigscreenBeyondBrightnessFanSafety &&
-    currentHardwareBrightness > 100 &&
-    effective < 100
-  ) {
-    effective = 100;
-  }
-
-  bsbFanSpeed.set(effective);
-  try {
-    await invokeCore("bigscreen_beyond_set_fan_speed", { speed: effective });
-  } catch {
-    return null;
-  }
-
-  if (options?.reason) {
-    logEvent({
-      type: "bsbFanSpeedChanged",
-      reason: options.reason,
-      speed: requested,
-      effectiveSpeed: effective,
-    });
-  }
-  return effective;
-}
-
-async function sendBsbLedColor([r, g, b]: [number, number, number]): Promise<boolean> {
-  const clamped: [number, number, number] = [
-    Math.round(clamp(r, 0, 255)),
-    Math.round(clamp(g, 0, 255)),
-    Math.round(clamp(b, 0, 255)),
-  ];
-  try {
-    await invokeCore("bigscreen_beyond_set_led_color", {
-      r: clamped[0],
-      g: clamped[1],
-      b: clamped[2],
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  const revision = connectionRevision;
+  return coolingQueue.enqueue(async () => {
+    const requested = clampBsbFanSpeed(speed);
+    const safety = needsCooling(currentHardwareBrightness);
+    const effective = safety ? 100 : requested;
+    if (!(await writeFan(revision, effective, safety))) return null;
+    if (options?.saveAsRestore !== false) fanSpeedRestoreValue = requested;
+    if (options?.reason) {
+      logEvent({ type: "bsbFanSpeedChanged", reason: options.reason, speed, effectiveSpeed: effective });
+    }
+    return effective;
+  });
 }
 
 export async function setBsbLedColor(
   targetColor: [number, number, number],
   options?: { transition?: boolean; reason?: EventLogBSBLedChanged["reason"] }
 ): Promise<boolean> {
-  ledTransitionTask?.cancel();
-  ledTransitionTask = null;
   if (!bsbConnected()) return false;
-
+  const revision = ++ledRevision;
   const clamped: [number, number, number] = [
     Math.round(clamp(targetColor[0], 0, 255)),
     Math.round(clamp(targetColor[1], 0, 255)),
     Math.round(clamp(targetColor[2], 0, 255)),
   ];
-  bsbLedColor.set(clamped);
-
-  if (options?.transition) {
-    const startColor: [number, number, number] = [...lastLedColor];
-    ledTransitionTask = new CancellableTask(async (task) => {
-      const duration = 1000;
-      const frequency = 30;
-      const startTime = Date.now();
-      while (Date.now() <= startTime + duration && bsbConnected()) {
-        await new Promise((resolve) => setTimeout(resolve, 1000 / frequency));
-        if (task.isCancelled()) return;
-        const progress = clamp((Date.now() - startTime) / duration, 0, 1);
-        const stepColor: [number, number, number] = [
-          Math.round(smoothLerp(startColor[0], clamped[0], progress)),
-          Math.round(smoothLerp(startColor[1], clamped[1], progress)),
-          Math.round(smoothLerp(startColor[2], clamped[2], progress)),
-        ];
-        if (bsbConnected()) {
-          await sendBsbLedColor(stepColor);
-          lastLedColor = [...stepColor];
-        }
-      }
-      if (bsbConnected() && !task.isCancelled()) {
-        await sendBsbLedColor(clamped);
-        lastLedColor = [...clamped];
-        bsbLedColor.set(lastLedColor);
-      }
-    });
-    await ledTransitionTask.start();
-    if (options?.reason) {
-      logEvent({ type: "bsbLedChanged", reason: options.reason, color: clamped });
+  const start = bsbLedColor();
+  const startTime = Date.now();
+  let progress = 1;
+  do {
+    if (options?.transition) {
+      await sleep(1000 / 30);
+      if (revision !== ledRevision) return false;
+      progress = clamp((Date.now() - startTime) / 1000, 0, 1);
     }
-    return true;
-  }
+    const color: [number, number, number] = progress === 1 ? clamped : [
+      Math.round(smoothLerp(start[0], clamped[0], progress)),
+      Math.round(smoothLerp(start[1], clamped[1], progress)),
+      Math.round(smoothLerp(start[2], clamped[2], progress)),
+    ];
+    try {
+      await invokeCore("bigscreen_beyond_set_led_color", { r: color[0], g: color[1], b: color[2] });
+    } catch {
+      return false;
+    }
+    if (revision !== ledRevision) return false;
+    bsbLedColor.set(color);
+  } while (progress < 1);
 
-  const applied = await sendBsbLedColor(clamped);
-  if (!applied) return false;
-  lastLedColor = [...clamped];
-  bsbLedColor.set(lastLedColor);
   if (options?.reason) {
     logEvent({ type: "bsbLedChanged", reason: options.reason, color: clamped });
   }
   return true;
 }
 
-export function setBsbHardwareBrightnessForSafety(brightness: number): void {
-  currentHardwareBrightness = brightness;
-  const fanSafety = appSettings().bigscreenBeyondBrightnessFanSafety;
-  if (fanSafety && brightness > 100 && !bsbFanSafetyActive()) {
-    bsbFanSafetyActive.set(true);
-    void setBsbFanSpeed(100, { saveAsRestore: false });
-  } else if (bsbFanSafetyActive() && (!fanSafety || brightness <= 100)) {
-    bsbFanSafetyActive.set(false);
-    void setBsbFanSpeed(clampBsbFanSpeed(fanSpeedRestoreValue), { saveAsRestore: false });
-  }
+async function reconcileCooling(revision: number): Promise<void> {
+  const safety = needsCooling(currentHardwareBrightness);
+  if (safety === bsbFanSafetyActive()) return;
+  await writeFan(revision, safety ? 100 : clampBsbFanSpeed(fanSpeedRestoreValue), safety);
+}
+
+export function bsbCoolingPending(): boolean {
+  return coolingQueue.activeCount > 0 || needsCooling(currentHardwareBrightness) !== bsbFanSafetyActive();
+}
+
+export async function writeBsbBrightness(percentage: number, brightness: number): Promise<boolean> {
+  if (!bsbConnected()) return false;
+  const revision = connectionRevision;
+  return coolingQueue.enqueue(async () => {
+    if (revision !== connectionRevision) return false;
+    if (needsCooling(percentage) && !bsbFanSafetyActive()) {
+      if (!(await writeFan(revision, 100, true)) || revision !== connectionRevision) return false;
+    }
+    try {
+      await invokeCore("bigscreen_beyond_set_brightness", { brightness });
+    } catch {
+      await reconcileCooling(revision);
+      return false;
+    }
+    if (revision !== connectionRevision) return false;
+    currentHardwareBrightness = percentage;
+    await reconcileCooling(revision);
+    return revision === connectionRevision;
+  });
 }
 
 async function handleHmdConnected(): Promise<void> {
@@ -306,10 +299,6 @@ async function handleHmdConnected(): Promise<void> {
 }
 
 function handleBsbConnectionChange(connected: boolean): void {
-  if (!connected) {
-    currentHardwareBrightness = 100;
-    bsbFanSafetyActive.set(false);
-  }
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;
@@ -383,7 +372,9 @@ function ensureSafetyEffect(): void {
     if (lastSafety !== safety) {
       lastSafety = safety;
       queueMicrotask(() => {
-        if (initialized && bsbConnected()) setBsbHardwareBrightnessForSafety(currentHardwareBrightness);
+        if (!initialized || !bsbConnected()) return;
+        const revision = connectionRevision;
+        void coolingQueue.enqueue(() => reconcileCooling(revision));
       });
     }
     void appSettings().bigscreenBeyondAllowUnsafeFanSpeed;
@@ -416,8 +407,7 @@ export async function initBigscreenBeyondService(options?: { poll?: boolean }): 
 export function resetBigscreenBeyondForTest(): void {
   activeEpoch.set(0);
   initialized = false;
-  ledTransitionTask?.cancel();
-  ledTransitionTask = null;
+  ledRevision++;
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;
@@ -428,7 +418,6 @@ export function resetBigscreenBeyondForTest(): void {
   unsubscribers = [];
   fanSpeedRestoreValue = 50;
   currentHardwareBrightness = 100;
-  lastLedColor = [0, 0, 0];
   if (!connectionListeners.size) publishConnection(false);
   bsbFanSpeed.set(50);
   bsbLedColor.set([0, 0, 0]);

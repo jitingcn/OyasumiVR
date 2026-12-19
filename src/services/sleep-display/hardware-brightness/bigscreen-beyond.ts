@@ -3,11 +3,11 @@ import type { DMKnownDevice } from "../../../models";
 import { knownDeviceIdForOpenVR } from "../../../utils/device-manager-utils";
 import { ownDeviceSettings } from "../../../utils/device-settings-utils";
 import { clamp } from "../../../utils/number-utils";
-import { appSettings, invokeCore } from "../../foundation";
+import { appSettings } from "../../foundation";
 import {
   bsbPreferencesOnConnect,
   onBsbConnectionChange,
-  setBsbHardwareBrightnessForSafety,
+  writeBsbBrightness,
 } from "../../hardware-system/bigscreen-beyond-automations";
 import { knownDevices, onOpenVrDevicesChange, openVrDevices } from "../runtime-state";
 import {
@@ -72,6 +72,7 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
     if (prev === nextConnected) return;
     if (prev && !nextConnected) {
       this.hmdId = null;
+      this.lastSetBrightnessPercentage = 100;
     }
     this.revision++;
     this.connected.set(nextConnected);
@@ -118,8 +119,8 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
     return this.lastSetBrightnessPercentage;
   }
 
-  async setBrightness(percentage: number): Promise<void> {
-    if (!this.connected()) return;
+  async setBrightness(percentage: number): Promise<boolean> {
+    if (!this.connected()) return false;
     const bounds = this.getBrightnessBounds();
     const clampedSw = clamp(percentage, bounds[0], bounds[1]);
     const hwPercentage = mapSoftwarePercentageToHardware(
@@ -128,15 +129,11 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
       bounds
     );
     this.revision++;
-    this.restoring = null;
-    this.lastSetBrightnessPercentage = clampedSw;
-    setBsbHardwareBrightnessForSafety(clampedSw);
-    const hwValue = bigscreenBeyondSwToHwValue(hwPercentage);
-    try {
-      await invokeCore("bigscreen_beyond_set_brightness", { brightness: hwValue });
-    } catch {
-      // Ignore write failures when USB device disconnects.
-    }
+    const applied = writeBsbBrightness(clampedSw, bigscreenBeyondSwToHwValue(hwPercentage));
+    this.restoring = applied.then((success) => {
+      if (success && this.connected()) this.lastSetBrightnessPercentage = clampedSw;
+    });
+    return applied;
   }
 
   private async loadSavedDriverBrightness(revision: number): Promise<void> {

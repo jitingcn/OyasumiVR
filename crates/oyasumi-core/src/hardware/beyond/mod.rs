@@ -96,14 +96,16 @@ async fn on_bsb_unplugged() {
 }
 
 #[cfg(windows)]
+fn send_report(device: &HidDevice, report: &[u8]) -> Result<(), String> {
+    device.send_feature_report(report).map_err(|e| {
+        error!("[Core][Beyond] Could not send data to Bigscreen Beyond: {e}");
+        e.to_string()
+    })
+}
+
+#[cfg(windows)]
 pub fn set_led_color(device: &HidDevice, r: u8, g: u8, b: u8) -> Result<(), String> {
-    match device.send_feature_report(&[0, 0x4c, r, g, b]) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            error!("[Core][Beyond] Could not send data to Bigscreen Beyond: {e}");
-            Ok(())
-        }
-    }
+    send_report(device, &[0, 0x4c, r, g, b])
 }
 
 #[cfg(windows)]
@@ -114,13 +116,7 @@ pub fn set_fan_speed(device: &HidDevice, speed: u8) -> Result<(), String> {
         );
         return Err("OUT_OF_BOUNDS".to_string());
     }
-    match device.send_feature_report(&[0, 0x46, speed]) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            error!("[Core][Beyond] Could not send data to Bigscreen Beyond: {e}");
-            Ok(())
-        }
-    }
+    send_report(device, &[0, 0x46, speed])
 }
 
 #[cfg(windows)]
@@ -131,16 +127,6 @@ pub fn set_brightness(device: &HidDevice, brightness: u16) -> Result<(), String>
         );
         return Err("OUT_OF_BOUNDS".to_string());
     }
-    match device.send_feature_report(&[
-        0,
-        0x49,
-        ((brightness >> 8) & 0xff) as u8,
-        (brightness & 0xff) as u8,
-    ]) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            error!("[Core][Beyond] Could not send data to Bigscreen Beyond: {e}");
-            Ok(())
-        }
-    }
+    let [high, low] = brightness.to_be_bytes();
+    send_report(device, &[0, 0x49, high, low])
 }

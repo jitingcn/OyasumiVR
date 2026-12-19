@@ -35,7 +35,7 @@ export interface HardwareBrightnessDriver {
   getBrightnessConfiguration(): HardwareBrightnessDriverBounds;
   getBrightnessBounds(known?: DMKnownDevice[]): [number, number];
   getBrightness(): Promise<number>;
-  setBrightness(percentage: number): Promise<void>;
+  setBrightness(percentage: number): Promise<void | boolean>;
   fade?(options: HardwareBrightnessFadeOptions): HardwareBrightnessFade | null;
   onBrightnessUpdate?(listener: (percentage: number) => void): () => void;
   resetForTest?(): void;

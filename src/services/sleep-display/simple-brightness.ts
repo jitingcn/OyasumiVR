@@ -10,6 +10,7 @@ import { automationConfigs, onCoreEvent, updateAutomationConfig } from "../found
 import { BrightnessTransitionTask, createTransitionTracker } from "./brightness-transition";
 import {
   activeHardwareBrightnessDriver,
+  bigscreenBeyondHardwareBrightnessDriver,
   cancelHardwareBrightnessTransition,
   getLastAdoptedHardwareBrightness,
   hardwareBrightness,
@@ -213,11 +214,13 @@ async function applySimpleBrightness(
   if (opt.cancelActiveTransition) {
     cancelSimpleBrightnessTransition();
   }
-  simpleBrightness.set(clamped);
+  const driver = activeHardwareBrightnessDriver();
+  const beyond = driver === bigscreenBeyondHardwareBrightnessDriver;
+  if (!beyond) simpleBrightness.set(clamped);
 
   let softwareTarget = clamped;
   let hardwareTarget = 100;
-  const usesHardware = activeHardwareBrightnessDriver() !== null;
+  const usesHardware = driver !== null;
   if (usesHardware) {
     const bounds = hardwareBrightnessBounds();
     ({ software: softwareTarget, hardware: hardwareTarget } = splitSimpleBrightness(
@@ -227,6 +230,12 @@ async function applySimpleBrightness(
   }
 
   if (currentModeGen !== modeGeneration) return;
+  if (beyond) {
+    await setHardwareBrightness(hardwareTarget, { cancelActiveTransition: true, logReason: null });
+    if (currentModeGen !== modeGeneration || currentWriteGen !== writeGeneration ||
+        activeHardwareBrightnessDriver() !== driver || hardwareBrightness() !== hardwareTarget) return;
+    simpleBrightness.set(clamped);
+  }
   await setSoftwareBrightness(softwareTarget, {
     cancelActiveTransition: true,
     logReason: null,
@@ -234,7 +243,7 @@ async function applySimpleBrightness(
 
   if (currentModeGen !== modeGeneration) return;
   if (currentWriteGen !== writeGeneration) return;
-  if (usesHardware) {
+  if (usesHardware && !beyond) {
     await setHardwareBrightness(hardwareTarget, {
       cancelActiveTransition: true,
       logReason: null,
@@ -269,7 +278,8 @@ export function transitionSimpleBrightness(
 
   if (simpleBrightness() === target) {
     cancelSimpleBrightnessTransition();
-    const write = activeHardwareBrightnessDriver()?.pushesBrightnessChanges
+    const driver = activeHardwareBrightnessDriver();
+    const write = driver?.pushesBrightnessChanges || driver === bigscreenBeyondHardwareBrightnessDriver
       ? () =>
           setSimpleBrightness(target, {
             cancelActiveTransition: true,

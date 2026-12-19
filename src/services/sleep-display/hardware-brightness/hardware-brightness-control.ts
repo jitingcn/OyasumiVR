@@ -6,6 +6,7 @@ import {
 import { CancellableTask } from "../../../utils/cancellable-task";
 import { clamp } from "../../../utils/number-utils";
 import { appSettings, onCoreEvent } from "../../foundation";
+import { bsbCoolingPending } from "../../hardware-system/bigscreen-beyond-automations";
 import {
   BrightnessTransitionTask,
   createTransitionTracker,
@@ -204,9 +205,14 @@ async function readBrightness(driver: HardwareBrightnessDriver): Promise<number 
 
 async function writeBrightness(driver: HardwareBrightnessDriver, percentage: number): Promise<void> {
   readRevision++;
+  const beyond = driver === bigscreenBeyondHardwareBrightnessDriver;
+  if (beyond) {
+    const applied = await driver.setBrightness(percentage);
+    if (!applied || activeHardwareBrightnessDriver() !== driver) return;
+  }
   hasDeviceValue = true;
   hardwareBrightness.set(percentage);
-  await driver.setBrightness(percentage);
+  if (!beyond) await driver.setBrightness(percentage);
 }
 
 export async function setHardwareBrightness(
@@ -222,7 +228,8 @@ export async function setHardwareBrightness(
   }
   const [min, max] = driver.getBrightnessBounds(knownDevices());
   const clamped = clamp(percentage, min, max);
-  if (!force && hasDeviceValue && clamped === hardwareBrightness() && !driver.pushesBrightnessChanges) {
+  if (!force && hasDeviceValue && clamped === hardwareBrightness() && !driver.pushesBrightnessChanges &&
+      !(driver === bigscreenBeyondHardwareBrightnessDriver && bsbCoolingPending())) {
     return;
   }
   await writeBrightness(driver, clamped);
@@ -239,7 +246,7 @@ export function transitionHardwareBrightness(
   const target = clamp(percentage, bounds[0], bounds[1]);
 
   if (hardwareBrightness() === target) {
-    const write = driver?.pushesBrightnessChanges
+    const write = driver?.pushesBrightnessChanges || driver === bigscreenBeyondHardwareBrightnessDriver
       ? () =>
           setHardwareBrightness(target, {
             cancelActiveTransition: true,
