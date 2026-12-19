@@ -87,6 +87,8 @@ test("OSC resolves avatar aliases on discovery and switch without restarting on 
   prepare();
   let starts = 0;
   const whitelists: string[][] = [];
+  const registered: string[] = [];
+  const updates: string[] = [];
   const sent: string[] = [];
   let id = "avtr_a";
   setTestCommandHandler((cmd, args) => {
@@ -96,6 +98,13 @@ test("OSC resolves avatar aliases on discovery and switch without restarting on 
     }
     if (cmd === "get_vrchat_osc_address") return "127.0.0.1:9000";
     if (cmd === "set_osc_receive_address_whitelist") whitelists.push(args?.whitelist as string[]);
+    if (cmd === "add_osc_method") {
+      const method = args?.method;
+      if (method && typeof method === "object" && "address" in method) {
+        registered.push(String(method.address));
+      }
+    }
+    if (cmd === "set_osc_method_value") updates.push(`${args?.address}:${args?.value}`);
     if (cmd === "osc_send_command") sent.push(`${args?.oscAddr}:${args?.values}`);
     if (cmd === "http_request") {
       const name = id === "avtr_a" ? "VF42_OyasumiVR/SleepMode" : "Pose$$Internal_7";
@@ -114,6 +123,9 @@ test("OSC resolves avatar aliases on discovery and switch without restarting on 
     await sleep(0);
     expect(starts).toBe(1);
     expect(whitelists.length).toBe(1);
+    expect(registered).toContain("/OyasumiVR/SleepMode");
+    expect(whitelists[0]).toContain("/Oyasumi/SleepMode");
+    expect(whitelists[0]).toContain("/OyasumiVR/SleepMode");
     expect(whitelists[0].includes("/Oyasumi/ShutdownSequence")).toBe(false);
     emitTestCoreEvent("vrc-osc-query-address-changed-event", "127.0.0.1:9003");
     await sleep(0);
@@ -122,6 +134,7 @@ test("OSC resolves avatar aliases on discovery and switch without restarting on 
     emitTestCoreEvent("osc-message-received-event", { address: alias, values: [{ kind: "bool", value: "true" }] });
     await sleep(0);
     expect(sleepMode()).toBe(true);
+    expect(updates).toContain("/OyasumiVR/SleepMode:true");
     expect(sent).toContain(`${alias}:true`);
     expect(sent).toContain("/avatar/parameters/Oyasumi/SleepMode:true");
     id = "avtr_b";

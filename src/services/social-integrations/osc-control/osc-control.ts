@@ -63,13 +63,13 @@ export interface OscControlMethodDefinition {
 export const OYASUMI_OSC_CONTROL_METHODS: readonly OscControlMethodDefinition[] = [
   {
     method: {
-      address: "/Oyasumi/SleepMode",
+      address: "/OyasumiVR/SleepMode",
       adType: "ReadWrite",
       valueType: "Bool",
       value: "false",
       description: "Enable or disable OyasumiVR Sleep Mode",
     },
-    aliases: ["/OyasumiVR/SleepMode"],
+    aliases: ["/Oyasumi/SleepMode"],
     isVRCAvatarParameter: true,
   },
   {
@@ -307,7 +307,7 @@ const automationParameters = Object.entries({
 async function syncBoolean(name: string, enabled: boolean): Promise<void> {
   const address = `/OyasumiVR/${name}`;
   await Promise.all([
-    setOscMethodValue(name === "SleepMode" ? "/Oyasumi/SleepMode" : address, String(enabled)),
+    setOscMethodValue(address, String(enabled)),
     sendOscBool(address, enabled),
     sendOscBool(`/avatar/parameters${address}`, enabled),
     sendOscBool(`/avatar/parameters/Oyasumi/${name}`, enabled),
