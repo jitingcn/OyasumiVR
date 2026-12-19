@@ -90,11 +90,13 @@ export function isInActivationWindow(
   return isTimeInWindow(start, end, now);
 }
 
-export function getSleepDetectorThresholdValues(): Array<{
+export interface SleepDetectorThreshold {
   sensitivity: SleepDetectorSensitivity;
   threshold: number;
   active: boolean;
-}> {
+}
+
+export function getSleepDetectorThresholdValues(): SleepDetectorThreshold[] {
   const config = automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR;
   return (
     Object.entries(SLEEP_DETECTOR_CALIBRATION_FACTORS) as Array<

@@ -17,6 +17,7 @@ import {
 } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Window, windowState } from "nsh/desktop";
+import { DeveloperDebugModal } from "./DeveloperDebugModal";
 import aboutBg from "../../assets/images/about_bg.jpg";
 import hassLogoMono from "../../assets/images/hass_logo_mono.png";
 import icon150 from "../../assets/images/icon_150x150.png";
@@ -536,6 +537,8 @@ function HeartbeatIcon(props: { bpm: number }) {
 
 /** Main OyasumiVR desktop shell with frameless titlebar, 2-level drill-down sidebar, floating pane, and status bar. */
 export function DesktopShell(props: DesktopShellProps) {
+  const debugOpen = signal(false);
+  let logoClicks = 0;
   const info = runtimeInfo();
   const versionExtra = `-${info.flavour.toUpperCase()}${info.buildId ? ` (${info.buildId})` : ""}`;
   const fullVersionText = `v${info.version}${versionExtra}`;
@@ -799,7 +802,16 @@ export function DesktopShell(props: DesktopShellProps) {
         {/* Left Sidebar */}
         <View testID="shell-sidebar" class="w-[225px] shrink-0 min-h-0 flex-col">
           {/* Logo header */}
-          <View testID="shell-logo" class="py-6 px-3 flex-row items-center gap-3 shrink-0">
+          <BaseButton
+            testID="shell-logo"
+            accessibilityLabel="OyasumiVR"
+            class={`py-6 px-3 flex-row items-center gap-3 shrink-0 ${focusRing}`}
+            onPress={() => {
+              if (++logoClicks < 3) return;
+              logoClicks = 0;
+              debugOpen.set(true);
+            }}
+          >
             <Image src={icon150} class="size-[42px] shrink-0" />
             <View class="min-w-0 flex-1 flex-col">
               <View class="flex-row items-baseline">
@@ -808,7 +820,7 @@ export function DesktopShell(props: DesktopShellProps) {
               </View>
               <Text class="text-xs text-text-4 truncate">{t("shared.logo.tagline")}</Text>
             </View>
-          </View>
+          </BaseButton>
 
           {/* Rounded menu container with 2-level drill-down */}
           <View
@@ -1470,6 +1482,9 @@ export function DesktopShell(props: DesktopShellProps) {
       <ShutdownSequenceModal />
       <FirstRunOnboardingModal />
       <UpdateAvailableModal />
+      <If when={debugOpen()}>
+        <DeveloperDebugModal onClose={() => debugOpen.set(false)} />
+      </If>
       <ToastHost />
     </View>
   );

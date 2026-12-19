@@ -63,6 +63,37 @@ test("An unreadable event log blocks the shell and lets the user restart or quit
   expect(writes).toEqual([]);
 });
 
+test("developer tools open on the third click and stop pose streaming when leaving the tab", async () => {
+  const live: unknown[] = [];
+  const previews: unknown[] = [];
+  const app = await openApp((command, args) => {
+    if (command === "sleeping_pose_set_debug") live.push(args?.enabled);
+    if (command === "sleeping_pose_debug_preview") previews.push(args?.quaternion);
+    return null;
+  });
+  await app.waitFor("id:first-run-onboarding-modal");
+  await app.press("id:onboarding-lang-en");
+  await app.waitFor("id:overview-page");
+  await app.press("id:shell-logo");
+  await app.press("id:shell-logo");
+  expect(app.shows("id:developer-debug")).toBe(false);
+  await app.press("id:shell-logo");
+  await app.waitFor("id:debug-record");
+  await app.press("id:debug-record");
+  await app.waitFor("text:Stop recording");
+  await app.press("id:debug-record");
+  await app.press("text:Sleeping pose");
+  await app.waitFor("id:debug-source");
+  expect(live).toEqual([true]);
+  expect(previews).toEqual([[0, 0, 0, 1]]);
+  await app.press("text:Toasts");
+  await app.waitFor("text:Test countdown");
+  expect(live).toEqual([true, false]);
+  await app.press("text:Test countdown");
+  await app.press("text:Cancel");
+  expect(app.shows("text:Countdown · 10 s")).toBe(false);
+});
+
 test("OyasumiVR mounts DesktopShell, navigates across all route groups, and toggles Sleep Mode", async () => {
   const app = await openApp();
   await app.waitFor("id:desktop-shell");
