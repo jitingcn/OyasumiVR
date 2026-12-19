@@ -236,6 +236,30 @@ if ($IsccCmd) {
 }
 
 $IssPath = Join-Path $ResolvedStageRoot "OyasumiVR.iss"
+if (-not $SkipSidecars) {
+    if (-not (Select-String -LiteralPath $IssPath -Pattern '^PrivilegesRequired=lowest$' -Quiet)) {
+        throw "Sidecar cleanup requires a per-user Inno Setup installer."
+    }
+    Add-Content -LiteralPath $IssPath -Encoding UTF8 -Value @'
+
+[Code]
+<event('CurUninstallStepChanged')>
+procedure CleanupPrivilegedLauncher(Step: TUninstallStep);
+var
+  I, ExitCode: Integer;
+  Sidecar: String;
+begin
+  if Step <> usUninstall then Exit;
+  for I := 1 to ParamCount do
+    if (CompareText(ParamStr(I), '/UPDATE') = 0) or
+       (CompareText(ParamStr(I), '/REINSTALL') = 0) then Exit;
+  Sidecar := ExpandConstant('{app}\resources\elevated-sidecar\oyasumivr-elevated-sidecar.exe');
+  if not Exec(Sidecar, '--uninstall', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+     (ExitCode <> 0) then
+    Log(Format('Privileged launcher cleanup failed (%d)', [ExitCode]));
+end;
+'@
+}
 if ($IsccExe) {
     if (-not (Test-Path -LiteralPath $IssPath -PathType Leaf)) {
         throw "Expected Inno Setup script at $IssPath"
