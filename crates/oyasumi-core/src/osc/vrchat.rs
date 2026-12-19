@@ -11,10 +11,7 @@ static VOICE_ACTIVE: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false))
 static VOICE_LAST_VALUE: LazyLock<Mutex<f32>> = LazyLock::new(|| Mutex::new(0.0));
 static VOICE_LAST_ACTIVE: LazyLock<Mutex<DateTime<Utc>>> = LazyLock::new(|| Mutex::new(Utc::now()));
 
-async fn process_voice_parameter(value: Option<f32>) {
-    let Some(value) = value else {
-        return;
-    };
+async fn process_voice_parameter(value: f32) {
     let mut voice_active = VOICE_ACTIVE.lock().await;
     let mut voice_last_value = VOICE_LAST_VALUE.lock().await;
     let mut voice_last_active = VOICE_LAST_ACTIVE.lock().await;
@@ -41,11 +38,11 @@ async fn process_voice_parameter(value: Option<f32>) {
     }
 }
 
-pub async fn process_event(msg: rosc::OscMessage) {
-    if msg.addr.as_str() == "/avatar/parameters/Voice"
-        && let Some(value) = msg.args.first().cloned()
+pub async fn process_event(msg: &rosc::OscMessage) {
+    if msg.addr == "/avatar/parameters/Voice"
+        && let Some(rosc::OscType::Float(value)) = msg.args.first()
     {
-        process_voice_parameter(value.float()).await;
+        process_voice_parameter(*value).await;
     }
 }
 

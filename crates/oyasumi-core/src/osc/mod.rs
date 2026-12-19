@@ -4,7 +4,6 @@ pub mod models;
 mod vrchat;
 
 use std::{
-    io,
     net::{Ipv4Addr, UdpSocket},
     sync::LazyLock,
 };
@@ -14,10 +13,8 @@ use log::{error, info, warn};
 use models::{OSCMessage, OSCValue};
 use rosc::{OscPacket, OscType};
 use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
 
 pub static OSC_SEND_SOCKET: LazyLock<Mutex<Option<UdpSocket>>> = LazyLock::new(Default::default);
-pub static OSC_RECEIVE_SOCKET: LazyLock<Mutex<Option<UdpSocket>>> = LazyLock::new(Default::default);
 pub static OSC_RECEIVE_ADDRESS_WHITELIST: LazyLock<Mutex<Vec<String>>> =
     LazyLock::new(Default::default);
 pub static VRC_OSC_ADDRESS: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
@@ -59,82 +56,63 @@ async fn spawn_oscquery_client_task() {
     });
 }
 
-async fn spawn_receiver_task() -> CancellationToken {
-    info!("[Core] Starting OSC receiver task");
-    let cancellation_token = CancellationToken::new();
-    let cancellation_token_internal = cancellation_token.clone();
-    tokio::spawn(async move {
-        'outer: while !cancellation_token_internal.is_cancelled() {
-            tokio::time::sleep(tokio::time::Duration::from_millis(16)).await;
-            let socket_guard = OSC_RECEIVE_SOCKET.lock().await;
-            let Some(socket) = socket_guard.as_ref() else {
-                continue;
-            };
-            loop {
-                let mut buf = [0u8; rosc::decoder::MTU];
-                match socket.recv(&mut buf) {
-                    Ok(size) => {
-                        let result = match rosc::decoder::decode_udp(&buf[..size]) {
-                            Ok((_, packet)) => Some(packet),
-                            Err(err) => {
-                                warn!(
-                                    "[Core] Expected OSC packet, but UDP packet was malformed: {err}"
-                                );
-                                None
-                            }
-                        };
-                        if let Some(OscPacket::Message(msg)) = result {
-                            vrchat::process_event(msg.clone()).await;
-                            let address_whitelist =
-                                OSC_RECEIVE_ADDRESS_WHITELIST.lock().await.clone();
-                            if address_whitelist.contains(&msg.addr) {
-                                OscMessageReceivedEvent(OSCMessage {
-                                    address: msg.addr,
-                                    values: msg
-                                        .args
-                                        .iter()
-                                        .map(|value| match value {
-                                            OscType::Int(v) => OSCValue {
-                                                kind: "int".into(),
-                                                value: Some(v.to_string()),
-                                            },
-                                            OscType::Float(v) => OSCValue {
-                                                kind: "float".into(),
-                                                value: Some(v.to_string()),
-                                            },
-                                            OscType::String(v) => OSCValue {
-                                                kind: "string".into(),
-                                                value: Some(v.clone()),
-                                            },
-                                            OscType::Bool(v) => OSCValue {
-                                                kind: "bool".into(),
-                                                value: Some(v.to_string()),
-                                            },
-                                            _ => OSCValue {
-                                                kind: "unsupported".into(),
-                                                value: None,
-                                            },
-                                        })
-                                        .collect(),
-                                })
-                                .emit();
-                            }
-                        }
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        break;
-                    }
-                    Err(e) => {
-                        error!("[Core] Error receiving on OSC socket: {e}");
-                        error!("[Core] Terminated OSC receiver task.");
-                        break 'outer;
-                    }
-                }
+async fn receive_packets(socket: tokio::net::UdpSocket) {
+    let mut buf = [0u8; rosc::decoder::MTU];
+    loop {
+        let size = match socket.recv(&mut buf).await {
+            Ok(size) => size,
+            Err(err) => {
+                error!("[Core] Error receiving on OSC socket: {err}");
+                return;
             }
+        };
+        let msg = match rosc::decoder::decode_udp(&buf[..size]) {
+            Ok((_, OscPacket::Message(msg))) => msg,
+            Ok((_, OscPacket::Bundle(_))) => continue,
+            Err(err) => {
+                warn!("[Core] Expected OSC packet, but UDP packet was malformed: {err}");
+                continue;
+            }
+        };
+        vrchat::process_event(&msg).await;
+        if !OSC_RECEIVE_ADDRESS_WHITELIST
+            .lock()
+            .await
+            .contains(&msg.addr)
+        {
+            continue;
         }
-        info!("[Core] Terminated OSC receiver task");
-    });
-    cancellation_token
+        OscMessageReceivedEvent(OSCMessage {
+            address: msg.addr,
+            values: msg
+                .args
+                .into_iter()
+                .map(|value| match value {
+                    OscType::Int(v) => OSCValue {
+                        kind: "int".into(),
+                        value: Some(v.to_string()),
+                    },
+                    OscType::Float(v) => OSCValue {
+                        kind: "float".into(),
+                        value: Some(v.to_string()),
+                    },
+                    OscType::String(v) => OSCValue {
+                        kind: "string".into(),
+                        value: Some(v),
+                    },
+                    OscType::Bool(v) => OSCValue {
+                        kind: "bool".into(),
+                        value: Some(v.to_string()),
+                    },
+                    _ => OSCValue {
+                        kind: "unsupported".into(),
+                        value: None,
+                    },
+                })
+                .collect(),
+        })
+        .emit();
+    }
 }
 
 pub async fn set_vr_chat_osc_query_address(addr: Option<(String, u16)>) {

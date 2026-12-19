@@ -1,17 +1,14 @@
 use std::{
-    net::{SocketAddr, SocketAddrV4, UdpSocket},
-    str::FromStr,
-    sync::LazyLock,
+    net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
 
 use log::{debug, error, info};
 use rosc::{OscMessage, OscPacket, OscType, encoder};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
+use tokio::{net::UdpSocket, sync::Mutex, task::JoinHandle};
 
-use super::{OSC_RECEIVE_SOCKET, OSC_SEND_SOCKET};
+use super::OSC_SEND_SOCKET;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupportedOscType {
@@ -68,8 +65,7 @@ impl From<OSCMethod> for oyasumivr_oscquery::OSCMethod {
     }
 }
 
-static CANCELLATION_TOKEN: LazyLock<Mutex<Option<CancellationToken>>> =
-    LazyLock::new(Default::default);
+static RECEIVER: Mutex<Option<JoinHandle<()>>> = Mutex::const_new(None);
 
 pub async fn get_vrchat_osc_address() -> Option<String> {
     super::VRC_OSC_ADDRESS.lock().await.clone()
@@ -80,11 +76,23 @@ pub async fn get_vrchat_oscquery_address() -> Option<String> {
 }
 
 pub async fn stop_osc_server() {
-    let mut cancellation_token = CANCELLATION_TOKEN.lock().await;
-    if let Some(token) = cancellation_token.as_ref() {
+    let mut receiver = RECEIVER.lock().await;
+    stop_server(&mut receiver).await;
+}
+
+async fn stop_receiver(task: JoinHandle<()>) {
+    task.abort();
+    if let Err(err) = task.await
+        && !err.is_cancelled()
+    {
+        error!("[Core] OSC receiver failed: {err}");
+    }
+}
+
+async fn stop_server(receiver: &mut Option<JoinHandle<()>>) {
+    if let Some(task) = receiver.take() {
         info!("[Core] Stopping OSC server");
-        token.cancel();
-        *cancellation_token = None;
+        stop_receiver(task).await;
         if let Err(err) = oyasumivr_oscquery::server::deinit().await {
             error!("[Core] Could not terminate OSCQuery server: {err:#?}");
         }
@@ -92,20 +100,13 @@ pub async fn stop_osc_server() {
             error!("[Core] Could not terminate OSCQuery client: {err:#?}");
         }
     }
-    *OSC_RECEIVE_SOCKET.lock().await = None;
 }
 
 pub async fn start_osc_server() -> Option<(String, String)> {
     info!("[Core] Starting OSC server");
-    stop_osc_server().await;
-    let receive_addr = match SocketAddrV4::from_str("0.0.0.0:0") {
-        Ok(addr) => addr,
-        Err(err) => {
-            error!("[Core] Could not initialize receive socket for OSC module (addr init): {err}");
-            return None;
-        }
-    };
-    let receive_socket = match UdpSocket::bind(receive_addr) {
+    let mut receiver = RECEIVER.lock().await;
+    stop_server(&mut receiver).await;
+    let receive_socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
         Ok(s) => s,
         Err(err) => {
             error!(
@@ -114,10 +115,6 @@ pub async fn start_osc_server() -> Option<(String, String)> {
             return None;
         }
     };
-    if let Err(err) = receive_socket.set_nonblocking(true) {
-        error!("[Core] Could not configure nonblocking OSC receive socket: {err}");
-        return None;
-    }
     let local_addr = match receive_socket.local_addr() {
         Ok(addr) => addr,
         Err(err) => {
@@ -128,9 +125,7 @@ pub async fn start_osc_server() -> Option<(String, String)> {
     let osc_addr_string = local_addr.to_string();
     let osc_addr_port = local_addr.port();
     info!("[Core] OSC server listening on {osc_addr_string}");
-    *OSC_RECEIVE_SOCKET.lock().await = Some(receive_socket);
-    let cancellation_token = super::spawn_receiver_task().await;
-    *CANCELLATION_TOKEN.lock().await = Some(cancellation_token);
+    *receiver = Some(tokio::spawn(super::receive_packets(receive_socket)));
 
     let osc_query_addr_string =
         match oyasumivr_oscquery::server::init("OyasumiVR", osc_addr_port).await {
@@ -140,15 +135,14 @@ pub async fn start_osc_server() -> Option<(String, String)> {
             }
             Err(e) => {
                 error!("[Core] Failed to start OSCQuery server: {e:#?}");
-                stop_osc_server().await;
+                stop_server(&mut receiver).await;
                 return None;
             }
         };
     oyasumivr_oscquery::server::receive_vrchat_avatar_parameters().await;
     if let Err(e) = oyasumivr_oscquery::server::advertise().await {
         error!("[Core] Failed to advertise OSCQuery server: {e:#?}");
-        stop_osc_server().await;
-        let _ = oyasumivr_oscquery::server::deinit().await;
+        stop_server(&mut receiver).await;
         return None;
     }
     match oyasumivr_oscquery::client::init().await {
@@ -157,9 +151,7 @@ pub async fn start_osc_server() -> Option<(String, String)> {
         }
         Err(e) => {
             error!("[Core] Failed to initialize OSCQuery client: {e:#?}");
-            stop_osc_server().await;
-            let _ = oyasumivr_oscquery::client::deinit().await;
-            let _ = oyasumivr_oscquery::server::deinit().await;
+            stop_server(&mut receiver).await;
             return None;
         }
     }
@@ -272,6 +264,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiver_filters_packets_and_releases_idle_port_on_stop() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut events = crate::events::subscribe_events();
+        set_osc_receive_address_whitelist(vec!["/allowed".into()]).await;
+        let task = tokio::spawn(super::super::receive_packets(socket));
+        sender.send_to(b"invalid", addr).await.unwrap();
+        for path in ["/ignored", "/allowed"] {
+            let packet = OscPacket::Message(OscMessage {
+                addr: path.into(),
+                args: vec![OscType::String("hello".into()), OscType::Bool(true)],
+            });
+            let bytes = encoder::encode(&packet).unwrap();
+            sender.send_to(&bytes, addr).await.unwrap();
+        }
+        let received = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.name == "osc-message-received-event" {
+                    break event.payload;
+                }
+            }
+        })
+        .await;
+        set_osc_receive_address_whitelist(vec![]).await;
+        tokio::time::timeout(Duration::from_secs(2), stop_receiver(task))
+            .await
+            .expect("an idle receive must not block shutdown");
+        let _rebound = UdpSocket::bind(addr).await.unwrap();
+        assert_eq!(
+            received.unwrap(),
+            serde_json::json!({
+                "address": "/allowed",
+                "values": [
+                    {"kind": "string", "value": "hello"},
+                    {"kind": "bool", "value": "true"}
+                ]
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn sends_a_loopback_packet_with_a_bounded_timeout() {
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let receiver_port = receiver.local_addr().unwrap().port();
@@ -280,7 +315,7 @@ mod tests {
             let (size, _) = receiver.recv_from(&mut buffer).await.unwrap();
             buffer[..size].to_vec()
         });
-        *OSC_SEND_SOCKET.lock().await = Some(UdpSocket::bind("127.0.0.1:0").unwrap());
+        *OSC_SEND_SOCKET.lock().await = Some(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
         let result = osc_send(
             format!("127.0.0.1:{receiver_port}"),
             "/oyasumi/test".into(),
