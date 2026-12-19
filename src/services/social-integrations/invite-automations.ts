@@ -154,7 +154,7 @@ async function performAcceptInviteRequest(
       return null;
     }
     const failure = vrchatFailure(err);
-    if (!failure) throw err;
+    if (!failure) return null;
     logEvent({
       type: "failedInviteRequest",
       displayName: notification.senderUsername ?? "",
@@ -205,23 +205,22 @@ async function handleInvite(notification: VRChatNotification): Promise<void> {
 
   const message = getInviteDeclineMessage(config, isSleeping);
   if (message) {
-    let reply: string | undefined;
+    let declined: { reply?: string } | undefined;
     let failure: EventLogFailure | undefined;
     try {
-      const res = await declineInvite(notification.id, undefined, message);
-      reply = res.reply;
+      declined = await declineInvite(notification.id, undefined, message);
     } catch (err) {
       failure = vrchatFailure(err);
     }
-    if (!failure || reply !== undefined || failure) {
+    if (declined || failure) {
       logEvent({
         type: "declinedInvite",
         displayName: senderName,
         reason: "SLEEP_MODE_ENABLED",
-        message: reply,
+        message: declined?.reply,
         failure,
       });
-      if (!failure) {
+      if (declined) {
         void notifyInviteAutomation("autoDeclinedInvite", senderName);
       }
     }
