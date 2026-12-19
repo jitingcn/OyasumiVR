@@ -278,9 +278,7 @@ export function PlayerListSection(props: PlayerListSectionProps) {
   const openFriendPicker = () => {
     searchQuery.set("");
     pickerOpen.set(true);
-    if (vrchatStatus() === "LOGGED_IN" && vrchatFriends().length === 0) {
-      void refreshFriends(false);
-    }
+    void refreshFriends(false);
   };
 
   const togglePlayerId = (id: string, checked: boolean) => {

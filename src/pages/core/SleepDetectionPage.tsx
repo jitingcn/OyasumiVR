@@ -468,9 +468,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
     friendSearchQuery.set("");
     friendLoadError.set(null);
     friendPickerOpen.set(true);
-    if (vrchatStatus() === "LOGGED_IN" && vrchatFriends().length === 0) {
-      void refreshFriends(false);
-    }
+    void refreshFriends(false);
   };
 
   const togglePlayerId = (playerId: string, checked: boolean) => {

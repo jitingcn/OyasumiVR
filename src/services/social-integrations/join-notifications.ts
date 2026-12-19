@@ -171,9 +171,6 @@ export function initJoinNotifications(options: JoinNotificationsOptions = {}): v
       if (!activeSignal()) return;
       const world = vrchatWorld();
       const vrcActive = vrchatProcessActive();
-      const cfg = automationConfigs().JOIN_NOTIFICATIONS;
-      const user = vrchatUser();
-
       if (!vrcActive || world.instanceId !== lastInstanceId || world.loaded !== lastWorldLoaded) {
         lastInstanceId = world.instanceId;
         lastWorldLoaded = world.loaded;
@@ -184,17 +181,23 @@ export function initJoinNotifications(options: JoinNotificationsOptions = {}): v
         notAloneSince = Date.now();
       }
       wasAlone = nowAlone;
+    });
 
+    effect(() => {
+      if (!activeSignal()) return;
+      const user = vrchatUser();
+      if (!user) return;
+      const cfg = automationConfigs().JOIN_NOTIFICATIONS;
       const needsFriends = [
         cfg.joinNotification,
         cfg.leaveNotification,
         cfg.joinSoundMode,
         cfg.leaveSoundMode,
       ].some((mode) => joinModeNeedsFriends(mode, cfg.playerIds));
-      if (user && needsFriends && vrchatFriends().length === 0) {
+      if (needsFriends) {
         queueMicrotask(() => {
           if (activeSignal() && user.id === vrchatUser()?.id) {
-            void listFriends().catch(() => undefined);
+            void listFriends(false).catch(() => undefined);
           }
         });
       }
