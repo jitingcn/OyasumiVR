@@ -43,7 +43,6 @@ import {
   initNvmlService,
   resetNvmlForTest,
 } from "./nvml";
-import { resetOpenhouseForTest } from "./openhouse";
 import {
   initOpenvrService,
   resetOpenvrForTest,
@@ -164,7 +163,6 @@ export function resetHardwareSystemForTest(): void {
   resetBigscreenBeyondForTest();
   resetDeviceManagerForTest();
   resetSteamFrameForTest();
-  resetOpenhouseForTest();
   resetLighthouseConsoleForTest();
   resetLighthouseForTest();
   resetOpenvrInputForTest();

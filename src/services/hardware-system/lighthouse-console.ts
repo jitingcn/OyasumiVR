@@ -12,7 +12,7 @@ import {
   showToast,
   updateAppSettings,
 } from "../foundation";
-import { openvrDevices, setOpenvrDeviceTurningOff } from "./openvr";
+import { dispatchOpenvrPowerOff, openvrDevices } from "./openvr";
 
 export const LIGHTHOUSE_CONSOLE_ERROR_STATUSES: ExecutableReferenceStatus[] = [
   "NOT_FOUND",
@@ -97,30 +97,39 @@ export function getLighthouseConsolePowerOffFailure(): EventLogFailure {
 
 async function powerOffSingleDevice(
   device: OVRDevice,
-  lighthouseConsolePath: string
+  lighthouseConsolePath: string,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const dongleId = device.dongleId;
   if (!dongleId) return false;
-  setOpenvrDeviceTurningOff(device.index, true);
-  try {
+  return dispatchOpenvrPowerOff(device, async () => {
     const result = await invokeCore<Output>("run_command", {
       command: lighthouseConsolePath,
       args: ["/serial", dongleId, "poweroff"],
     });
     return result?.status === 0;
-  } catch {
-    return false;
-  }
+  }, signal);
 }
 
-async function runTurnOffDevices(deviceSerialNumbers: string[]): Promise<OVRDevice[]> {
+async function runTurnOffDevices(deviceSerialNumbers: string[], signal?: AbortSignal): Promise<OVRDevice[]> {
+  if (signal?.aborted) return [];
   const settings = appSettings();
   const consolePath = settings.lighthouseConsolePath;
   if (lighthouseConsoleStatus() === "UNKNOWN") {
-    await setLighthouseConsolePath(consolePath, false);
+    const validation = setLighthouseConsolePath(consolePath, false);
+    const validating = validationGeneration;
+    const cancelValidation = () => {
+      if (validating === validationGeneration && lighthouseConsoleStatus() === "CHECKING") {
+        validationGeneration++;
+        lighthouseConsoleStatus.set("UNKNOWN");
+      }
+    };
+    signal?.addEventListener("abort", cancelValidation);
+    await validation;
+    signal?.removeEventListener("abort", cancelValidation);
   }
   const generation = validationGeneration;
-  if (lighthouseConsoleStatus() !== "SUCCESS" || validatedPath !== consolePath) {
+  if (signal?.aborted || lighthouseConsoleStatus() !== "SUCCESS" || validatedPath !== consolePath) {
     return [];
   }
 
@@ -140,30 +149,44 @@ async function runTurnOffDevices(deviceSerialNumbers: string[]): Promise<OVRDevi
   if (!settings.lighthousePowerOffDelay) {
     if (generation !== validationGeneration) return [];
     const results = await Promise.all(
-      candidates.map((device) => powerOffSingleDevice(device, consolePath))
+      candidates.map((device) => powerOffSingleDevice(device, consolePath, signal))
     );
     return candidates.filter((_, index) => results[index]);
   }
 
   const dispatched: OVRDevice[] = [];
   for (let i = 0; i < candidates.length; i += 1) {
-    if (generation !== validationGeneration) break;
-    if (await powerOffSingleDevice(candidates[i], consolePath)) {
+    if (signal?.aborted || generation !== validationGeneration) break;
+    if (await powerOffSingleDevice(candidates[i], consolePath, signal)) {
       dispatched.push(candidates[i]);
     }
-    if (i < candidates.length - 1) {
+    if (!signal?.aborted && i < candidates.length - 1) {
       await sleep(100);
     }
   }
   return dispatched;
 }
 
-export function turnOffLighthouseConsoleDevices(ovrDevices: OVRDevice[]): Promise<OVRDevice[]> {
+export function turnOffLighthouseConsoleDevices(ovrDevices: OVRDevice[], signal?: AbortSignal): Promise<OVRDevice[]> {
   const serials = ovrDevices
+    .filter((device) => device.powerMethod === "Lighthouse")
     .map((device) => device.serialNumber)
     .filter((serial): serial is string => Boolean(serial));
   if (serials.length === 0) return Promise.resolve([]);
-  const batch = powerOffQueue.then(() => runTurnOffDevices(serials));
+  const batch = powerOffQueue.then(async () => {
+    if (!signal) return runTurnOffDevices(serials);
+    if (signal.aborted) return [];
+    let abort: () => void;
+    const cancelled = new Promise<OVRDevice[]>((resolve) => {
+      abort = () => resolve([]);
+      signal.addEventListener("abort", abort);
+    });
+    try {
+      return await Promise.race([runTurnOffDevices(serials, signal), cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort!);
+    }
+  });
   powerOffQueue = batch.then(
     () => undefined,
     () => undefined

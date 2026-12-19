@@ -23,6 +23,10 @@ export const openvrDashboardVisible = signal<boolean>(false);
 let reportedDevices: OVRDevice[] = [];
 let deviceOverrides: Record<string, Partial<OVRDevice>> = {};
 const powerControlledSerials = new Set<string>();
+const pendingPowerOffs = new Map<number, {
+  serial: string;
+  finish: (disconnected: boolean) => void;
+}>();
 
 const statusListeners = new Set<(status: OpenVRStatus, previous: OpenVRStatus) => void>();
 const deviceListeners = new Set<(devices: OVRDevice[]) => void>();
@@ -86,15 +90,16 @@ function publishDevices(): void {
       ...reported,
       ...(reported.serialNumber ? deviceOverrides[reported.serialNumber] : undefined),
     };
-    if (!merged.isConnected) {
-      reported.isTurningOff = false;
-      merged.isTurningOff = false;
-    }
+    merged.isTurningOff = merged.isConnected && Boolean(merged.serialNumber) &&
+      pendingPowerOffs.get(merged.index)?.serial === merged.serialNumber;
     if (merged.canPowerOff && merged.serialNumber) {
       powerControlledSerials.add(merged.serialNumber);
     }
     return merged;
   });
+  for (const [index, pending] of pendingPowerOffs) {
+    if (!published.some((d) => d.index === index && d.isTurningOff)) pending.finish(true);
+  }
   openvrDevices.set(published);
   notifyDevices(published);
 }
@@ -106,8 +111,7 @@ export function applyOpenvrStatusUpdate(next: OpenVRStatus): void {
   openvrStatus.set(next);
   if (next === "INACTIVE" || next === "INITIALIZING") {
     reportedDevices = [];
-    openvrDevices.set([]);
-    notifyDevices([]);
+    publishDevices();
   } else if (next === "INITIALIZED") {
     void syncAutoLaunch();
   }
@@ -115,11 +119,7 @@ export function applyOpenvrStatusUpdate(next: OpenVRStatus): void {
 }
 
 export function applyOpenvrDeviceUpdate(raw: CoreOVRDevice | OVRDevice): void {
-  const device: OVRDevice = { ...fromCoreDevice(raw as CoreOVRDevice) };
-  if (device.isTurningOff === null || device.isTurningOff === undefined) {
-    const existing = reportedDevices.find((d) => d.index === device.index);
-    device.isTurningOff = existing?.isTurningOff ?? false;
-  }
+  const device = fromCoreDevice(raw as CoreOVRDevice);
   reportedDevices = [
     device,
     ...reportedDevices.filter((d) => d.index !== device.index),
@@ -127,11 +127,38 @@ export function applyOpenvrDeviceUpdate(raw: CoreOVRDevice | OVRDevice): void {
   publishDevices();
 }
 
-export function setOpenvrDeviceTurningOff(index: number, isTurningOff: boolean): void {
-  const target = reportedDevices.find((d) => d.index === index);
-  if (!target) return;
-  target.isTurningOff = isTurningOff;
-  publishDevices();
+export function dispatchOpenvrPowerOff(
+  device: OVRDevice,
+  dispatch: () => Promise<boolean>,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const index = device.index;
+  const serial = device.serialNumber;
+  if (!serial || signal?.aborted || pendingPowerOffs.has(index) ||
+      !openvrDevices().some((d) => d.index === index && d.serialNumber === serial && d.isConnected && d.canPowerOff)) {
+    return Promise.resolve(false);
+  }
+
+  return new Promise<boolean>((resolve) => {
+    const abort = () => finish(false);
+    function finish(disconnected: boolean): void {
+      if (pendingPowerOffs.get(index)?.finish !== finish) return;
+      pendingPowerOffs.delete(index);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (!disconnected) publishDevices();
+      resolve(disconnected);
+    }
+    const timer = setTimeout(abort, 10_000);
+    pendingPowerOffs.set(index, { serial, finish });
+    signal?.addEventListener("abort", abort);
+    publishDevices();
+    if (pendingPowerOffs.get(index)?.finish !== finish) return;
+    dispatch().then((ok) => {
+      if (ok) resolve(true);
+      else abort();
+    }, abort);
+  });
 }
 
 export function setOpenvrDeviceOverrides(overrides: Record<string, Partial<OVRDevice>>): void {
@@ -181,12 +208,7 @@ export async function refreshOpenvrDevices(): Promise<OVRDevice[]> {
   try {
     const rawList = await invokeCore<CoreOVRDevice[]>("openvr_get_devices");
     if (!Array.isArray(rawList)) return openvrDevices();
-    const mapped = rawList.map((entry) => {
-      const converted = { ...fromCoreDevice(entry) };
-      const existing = reportedDevices.find((d) => d.index === converted.index);
-      converted.isTurningOff = converted.isTurningOff ?? existing?.isTurningOff ?? false;
-      return converted;
-    });
+    const mapped = rawList.map(fromCoreDevice);
     reportedDevices = mapped.sort((a, b) => a.index - b.index);
     publishDevices();
     return openvrDevices();
@@ -438,6 +460,7 @@ export function resetOpenvrForTest(): void {
   reportedDevices = [];
   deviceOverrides = {};
   powerControlledSerials.clear();
+  for (const pending of pendingPowerOffs.values()) pending.finish(true);
   statusListeners.clear();
   deviceListeners.clear();
   analogGainListeners.clear();

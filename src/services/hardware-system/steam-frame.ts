@@ -43,7 +43,7 @@ import {
   onOpenvrDevicesChange,
   openvrDevices,
   setOpenvrDeviceOverrides,
-  setOpenvrDeviceTurningOff,
+  dispatchOpenvrPowerOff,
 } from "./openvr";
 
 const SETTINGS_KEY_STEAM_FRAME_PAIRING = "STEAM_FRAME_PAIRING";
@@ -56,7 +56,6 @@ export { onSteamFrameFadeEnded } from "../sleep-display/runtime-state";
 const setupStageListeners = new Set<
   (event: { attemptId: string; stage: SteamFrameSetupStage }) => void
 >();
-const controllerTurnOffs = new Set<string>();
 const updatedNotices = new Map<string, "shown" | "hidden">();
 const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -377,7 +376,8 @@ function connectedHoldersForSerial(serial: string): SteamFrameConnectionState[] 
 }
 
 async function turnOffSingleFrameController(
-  device: OVRDevice
+  device: OVRDevice,
+  signal?: AbortSignal
 ): Promise<"dispatched" | "skipped" | "failed"> {
   const serial = device.serialNumber;
   if (
@@ -385,31 +385,23 @@ async function turnOffSingleFrameController(
     !serial ||
     !device.isConnected ||
     !device.canPowerOff ||
-    device.isTurningOff ||
-    controllerTurnOffs.has(serial)
+    device.isTurningOff
   ) {
     return "skipped";
   }
   const holders = connectedHoldersForSerial(serial);
   if (holders.length === 0) return "skipped";
 
-  controllerTurnOffs.add(serial);
-  try {
+  const dispatched = await dispatchOpenvrPowerOff(device, async () => {
     const results = await Promise.all(
       holders.map((state) => disconnectSteamFrameController(state.pairingId, serial))
     );
-    if (!results.every(Boolean)) return "failed";
-    const current = openvrDevices().find((c) => c.index === device.index);
-    if (current?.serialNumber === serial && current.isConnected) {
-      setOpenvrDeviceTurningOff(device.index, true);
-    }
-    return "dispatched";
-  } finally {
-    controllerTurnOffs.delete(serial);
-  }
+    return results.every(Boolean);
+  }, signal);
+  return dispatched ? "dispatched" : "failed";
 }
 
-export async function turnOffSteamFrameDevices(ovrDevices: OVRDevice[]): Promise<OVRDevice[]> {
+export async function turnOffSteamFrameDevices(ovrDevices: OVRDevice[], signal?: AbortSignal): Promise<OVRDevice[]> {
   const serials = new Set(ovrDevices.map((d) => d.serialNumber));
   const controllers = openvrDevices().filter(
     (device) =>
@@ -420,7 +412,7 @@ export async function turnOffSteamFrameDevices(ovrDevices: OVRDevice[]): Promise
   const outcomes = await Promise.all(
     controllers.map(async (device) => ({
       device,
-      outcome: await turnOffSingleFrameController(device),
+      outcome: await turnOffSingleFrameController(device, signal),
     }))
   );
   return outcomes.filter((e) => e.outcome === "dispatched").map((e) => e.device);
@@ -430,7 +422,6 @@ export async function turnOffSteamFrameDeviceForUser(
   ovrDevice: OVRDevice,
   deviceName: string
 ): Promise<OVRDevice[]> {
-  if (controllerTurnOffs.has(ovrDevice.serialNumber ?? "")) return [];
   const outcome = await turnOffSingleFrameController(ovrDevice);
   if (outcome === "failed") {
     showToast(`Could not turn off ${deviceName}`, {
@@ -568,7 +559,6 @@ export function resetSteamFrameForTest(): void {
   }
   noticeTimers.clear();
   updatedNotices.clear();
-  controllerTurnOffs.clear();
   setupStageListeners.clear();
   lastAppliedOverrides = {};
   savingQueue = Promise.resolve();
