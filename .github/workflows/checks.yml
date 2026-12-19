@@ -3,7 +3,7 @@ name: Checks
 on:
   pull_request:
   push:
-    branches: [develop, main]
+    branches: [develop, main, feat/nsh-0.10-rewrite]
   workflow_dispatch:
 
 permissions:
@@ -13,125 +13,291 @@ concurrency:
   group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  NSH_VERSION: v0.10.1
+  CARGO_FORK_VERSION: 0.103.0-3
+  CARGO_FORK_AUTO_UPDATE: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RUNNER_DEBUG: '0'
+  CARGO_PROFILE_RUNNER_LTO: thin
+  CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '16'
+
 jobs:
-  select:
-    name: Check selection
+  linux:
+    name: Linux (Test & Build)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      selected: ${{ steps.select.outputs.selected }}
-      matrix: ${{ steps.select.outputs.matrix }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: '24.22.3'
-      - id: select
-        run: node scripts/select-checks.mjs
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
 
-  check:
-    name: ${{ matrix.name }}
-    needs: select
-    if: needs.select.outputs.matrix != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.select.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      CHECK_RESULTS_PATH: .check-results/results.json
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: '24.22.3'
-          cache: ${{ matrix.npm && 'npm' || '' }}
-      - run: npm ci --no-audit --no-fund
-        if: matrix.npm
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
-        if: matrix.dotnet
-        with:
-          dotnet-version: '10.0.x'
-      - name: Install Rust tools
-        if: matrix.rust
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            libgtk-4-dev \
+            libvulkan-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
         run: rustup show
-      - name: Install protobuf compiler
-        if: matrix.compile && runner.os == 'Windows'
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'protoc.zip'
-          Invoke-WebRequest https://github.com/protocolbuffers/protobuf/releases/download/v35.1/protoc-35.1-win64.zip -OutFile $archive
-          $destination = Join-Path $env:RUNNER_TEMP 'protoc'
-          Expand-Archive -LiteralPath $archive -DestinationPath $destination
-          Join-Path $destination 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: matrix.compile
-        id: rust-cache
-        continue-on-error: true
-        with:
-          key: native-v1-${{ runner.os }}-${{ matrix.component }}-${{ hashFiles('rust-toolchain.toml', format('{0}/Cargo.lock', matrix.directory)) }}
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/oyasumi-ci-native-target
-      - name: Run check
-        run: node scripts/run-selected-checks.mjs
-        env:
-          SELECTED_CHECKS: ${{ format('["{0}"]', matrix.id) }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/oyasumi-ci-native-target
-      - name: Record missing execution results
-        if: always()
-        run: |
-          node -e "const fs = require('node:fs'); fs.mkdirSync('.check-results', { recursive: true }); if (!fs.existsSync('.check-results/results.json')) fs.writeFileSync('.check-results/results.json', '[]');"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: check-results-${{ matrix.key }}
-          path: .check-results/results.json
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: matrix.saveCache && steps.rust-cache.outputs.cache-primary-key != '' && steps.rust-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        with:
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/oyasumi-ci-native-target
 
-  result:
-    name: Checks passed
-    if: always()
-    needs: [select, check]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+      - name: Install huacnlee/cargo
+        run: |
+          curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh -s -- --version "${{ env.CARGO_FORK_VERSION }}" --no-guard
+          cargo --version
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat > "$cargo_home/config.toml" <<'EOF'
+          [build.gc]
+          enabled = false
+          EOF
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="${{ env.NSH_VERSION }}" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: cargo-registry-cache
+        with:
+          key: cargo-registry-linux-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-registry-linux-
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+
+      - name: Restore Cargo target cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: cargo-target-cache
+        with:
+          key: huacnlee-cargo-target-linux-v2-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            huacnlee-cargo-target-linux-v2-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
+            huacnlee-cargo-target-linux-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
+          path: ~/.cargo/targets
+
+      - name: Test stage
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: bash scripts/verify.sh --all
+
+      - name: Build & package stage
+        run: bash scripts/package-linux.sh .nsh/out
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: OyasumiVR-linux-x86_64
+          path: .nsh/out/OyasumiVR.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report Cargo targets size
+        if: ${{ !cancelled() }}
+        run: |
+          du -sh ~/.cargo/targets/* 2>/dev/null || true
+          du -sh ~/.cargo/targets 2>/dev/null || true
+
+      - name: Save Cargo registry cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: ${{ !cancelled() && steps.cargo-registry-cache.outputs.cache-primary-key != '' && steps.cargo-registry-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          key: ${{ steps.cargo-registry-cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+
+      - name: Save Cargo target cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: ${{ !cancelled() && steps.cargo-target-cache.outputs.cache-primary-key != '' && steps.cargo-target-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          key: ${{ steps.cargo-target-cache.outputs.cache-primary-key }}
+          path: ~/.cargo/targets
+
+  windows:
+    name: Windows (Test & Build)
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+
+      - name: Install Rust toolchains
+        run: |
+          rustup show
+          rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Install huacnlee/cargo
+        run: |
+          & ([scriptblock]::Create((irm https://huacnlee.github.io/cargo/install.ps1))) -Version '${{ env.CARGO_FORK_VERSION }}'
+          cargo.exe --version
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          New-Item -ItemType Directory -Force -Path $cargoHome | Out-Null
+          @"
+          [build.gc]
+          enabled = false
+          "@ | Set-Content -Path (Join-Path $cargoHome 'config.toml') -Encoding utf8
+
+      - name: Install NSH CLI
+        run: |
+          $env:NSH_VERSION = '${{ env.NSH_VERSION }}'
+          irm https://nsh.dev/install.ps1 | iex
+          Join-Path $env:LOCALAPPDATA 'nsh\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: cargo-registry-cache
+        with:
+          key: cargo-registry-windows-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-registry-windows-
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+
+      - name: Restore Cargo target cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: cargo-target-cache
+        with:
+          key: huacnlee-cargo-target-windows-v3-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
+          restore-keys: |
+            huacnlee-cargo-target-windows-v3-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
+          path: D:\cargo-targets
+
+      - name: Link Cargo targets to D drive
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $linkPath = Join-Path $cargoHome 'targets'
+          New-Item -ItemType Directory -Force -Path 'D:\cargo-targets', $cargoHome | Out-Null
+          if (Test-Path -LiteralPath $linkPath) {
+            Remove-Item -LiteralPath $linkPath -Recurse -Force
+          }
+          New-Item -ItemType Junction -Path $linkPath -Target 'D:\cargo-targets' | Out-Null
+          Get-PSDrive C, D | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free / 1GB, 1)}}
+
+      - name: Test stage
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo.exe test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo.exe test --manifest-path src-privileged-launcher\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vendoredProtoc = Get-ChildItem -Path "$env:USERPROFILE\.cargo\registry\src" `
+            -Filter "protoc.exe" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*protoc-bin-vendored-win32*" } |
+            Select-Object -First 1
+          if (-not $vendoredProtoc) {
+            throw "vendored protoc.exe not found in Cargo registry cache"
+          }
+          $env:PROTOC = $vendoredProtoc.FullName
+          cargo.exe test --manifest-path src-elevated-sidecar\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nsh.exe check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nsh.exe build .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nsh.exe test -v .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Ensure Inno Setup is installed
+        run: |
+          $hasIscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -or
+            (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or
+            (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          if (-not $hasIscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build & package stage
+        run: pwsh -File scripts/package-windows.ps1 -OutDir .nsh\out
+
+      - name: Upload Windows zip artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: OyasumiVR-windows-x86_64-zip
+          path: .nsh/out/OyasumiVR.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows setup artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: OyasumiVR-windows-x86_64-setup
+          path: .nsh/out/OyasumiVR-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Prune and report Cargo targets size
+        if: ${{ !cancelled() }}
+        run: |
+          $targets = 'D:\cargo-targets'
+          if (Test-Path $targets) {
+            Get-ChildItem $targets -Directory -Filter 'OyasumiVR-*' | Remove-Item -Recurse -Force
+            $dirSize = {
+              param([string]$p)
+              if (-not (Test-Path $p)) { return 0 }
+              $sum = (Get-ChildItem $p -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+              if ($null -eq $sum) { 0 } else { [int64]$sum }
+            }
+            $limitBytes = [int64](16 * 1GB)
+            foreach ($trimRel in @('shared-deps\describe', 'shared-deps\release')) {
+              if ((& $dirSize $targets) -gt $limitBytes) {
+                $trimPath = Join-Path $targets $trimRel
+                if (Test-Path $trimPath) {
+                  Write-Host "Pruning $trimPath to keep cache under 4.5 GiB compressed..."
+                  Remove-Item -LiteralPath $trimPath -Recurse -Force
+                }
+              }
+            }
+            Get-ChildItem $targets -Directory | ForEach-Object {
+              "{0:N2} GiB`t{1}" -f ((& $dirSize $_.FullName) / 1GB), $_.Name
+            }
+            $shared = Join-Path $targets 'shared-deps'
+            if (Test-Path $shared) {
+              Get-ChildItem $shared -Directory | ForEach-Object {
+                "{0:N2} GiB`tshared-deps\{1}" -f ((& $dirSize $_.FullName) / 1GB), $_.Name
+              }
+            }
+            "{0:N2} GiB`tTOTAL" -f ((& $dirSize $targets) / 1GB)
+          }
+
+      - name: Save Cargo registry cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: ${{ !cancelled() && steps.cargo-registry-cache.outputs.cache-primary-key != '' && steps.cargo-registry-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         with:
-          pattern: check-results-*
-          path: .check-results
-      - name: Report all checks and require selected checks to pass
-        if: always()
-        run: node scripts/report-checks.mjs
-        env:
-          SELECTED_CHECKS: ${{ needs.select.outputs.selected }}
-          JOB_RESULTS: ${{ toJSON(needs) }}
+          key: ${{ steps.cargo-registry-cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+
+      - name: Save Cargo target cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: ${{ !cancelled() && steps.cargo-target-cache.outputs.cache-primary-key != '' && steps.cargo-target-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          key: ${{ steps.cargo-target-cache.outputs.cache-primary-key }}
+          path: D:\cargo-targets
