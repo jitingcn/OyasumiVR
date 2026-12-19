@@ -4,7 +4,7 @@ import { VRCHAT_ACCOUNT_SECRET_EMPTY } from "./src/models/vrchat-api-settings";
 
 type Invoke = (command: string, args?: Record<string, unknown>) => unknown;
 
-const openApp = (invoke?: Invoke, options?: { notifications?: string[]; clock?: { time: number } }) =>
+const openApp = (invoke?: Invoke, options?: { notifications?: string[]; clock?: { time: number }; onRestart?: () => void }) =>
   open("./App.tsx", {
     clock: options?.clock,
     width: 1280,
@@ -13,6 +13,7 @@ const openApp = (invoke?: Invoke, options?: { notifications?: string[]; clock?: 
     reducedMotion: true,
     modules: {
       "nsh/desktop": {
+        ...(options?.onRestart ? { "Application.restart": options.onRestart } : {}),
         "GlobalShortcut.register": () => true,
         "GlobalShortcut.unregister": () => undefined,
         "GlobalShortcut.unregisterAll": () => undefined,
@@ -35,6 +36,32 @@ const openApp = (invoke?: Invoke, options?: { notifications?: string[]; clock?: 
       },
     },
   });
+
+test("An unreadable event log blocks the shell and lets the user restart or quit without writing", async () => {
+  const writes: string[] = [];
+  let restarted = false;
+  const app = await openApp((command, args) => {
+    if (command === "read_store_json") {
+      if (args?.storeName === "event_log.dat") throw new Error("locked");
+      if (args?.storeName === "settings.dat") {
+        return { APP_SETTINGS: { ...APP_SETTINGS_DEFAULT, userLanguagePicked: true, startInSystemTray: true } };
+      }
+    }
+    if (command === "write_store_json" || command === "store_safety_replace_store" || command === "store_safety_save_snapshot") {
+      writes.push(command);
+    }
+    return null;
+  }, { onRestart: () => { restarted = true; } });
+  await app.waitFor("id:startup-restart");
+  expect(app.shows("id:desktop-shell")).toBe(false);
+  expect(app.shows("id:overview-page")).toBe(false);
+  expect(app.shows("id:first-run-onboarding-modal")).toBe(false);
+  await app.press("id:startup-restart");
+  await app.waitUntil(() => restarted);
+  await app.press("id:startup-quit");
+  await app.waitUntil(() => app.quit());
+  expect(writes).toEqual([]);
+});
 
 test("OyasumiVR mounts DesktopShell, navigates across all route groups, and toggles Sleep Mode", async () => {
   const app = await openApp();

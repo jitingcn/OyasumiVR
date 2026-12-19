@@ -49,6 +49,11 @@ const STORE_SPECS: Partial<Record<StoreName, StoreMigrationSpec>> = {
 const stores = new Map<StoreName, StoreState>();
 export const storeRecoveryFallbacks = signal<StoreName[]>([]);
 export const storesLoaded = signal(false);
+let hydrationPending = false;
+
+export function beginStoreHydration(): void {
+  hydrationPending = true;
+}
 
 function store(name: StoreName): StoreState {
   let state = stores.get(name);
@@ -169,27 +174,32 @@ export async function protectMqttStoreSettings(store: StoreData): Promise<boolea
   return true;
 }
 
-async function loadAndMigrateStore(storeName: StoreName): Promise<StoreData> {
+async function prepareStore(storeName: StoreName): Promise<{ data: StoreData; commit?: () => Promise<void> }> {
   const spec = STORE_SPECS[storeName];
   const storeFileName = STORE_FILE_NAMES[storeName];
   const live = await readLive(storeFileName);
-  if (!spec) return live.parsed ?? {};
+  if (!spec) return { data: live.parsed ?? {} };
   const decision = await decideStoreMigration(candidates(storeName, live), spec);
   if (decision.action === "defer") throw new Error(`Cannot safely replace unreadable ${storeFileName}`);
   if (decision.action === "keep-live") {
     const data = live.parsed!;
     if (storeName === "settings" && await protectMqttStoreSettings(data)) {
-      const contents = serializeSortedStore(data);
-      await invokeCore("store_safety_replace_store", { storeFileName, contents });
-      await saveSnapshot(storeName, contents);
+      return {
+        data,
+        async commit() {
+          const contents = serializeSortedStore(data);
+          await invokeCore("store_safety_replace_store", { storeFileName, contents });
+          await saveSnapshot(storeName, contents);
+        },
+      };
     }
-    return data;
+    return { data };
   }
   const data: StoreData = JSON.parse(decision.contents);
   if (storeName === "settings" && await protectMqttStoreSettings(data)) {
     decision.contents = serializeSortedStore(data);
   }
-  await applyStoreMigration(decision, live, spec, {
+  const commit = () => applyStoreMigration(decision, live, spec, {
     async createCheckpoint(name, reason, schemaVersions, contents) {
       if (name === "settings" && live.parsed && await protectMqttStoreSettings(live.parsed)) {
         contents = serializeSortedStore(live.parsed);
@@ -209,13 +219,17 @@ async function loadAndMigrateStore(storeName: StoreName): Promise<StoreData> {
       storeRecoveryFallbacks.update((prev) => prev.includes(storeName) ? prev : [...prev, storeName]);
     },
   });
-  return data;
+  return { data, commit };
 }
 
 export async function initStores(): Promise<void> {
+  beginStoreHydration();
+  storesLoaded.set(false);
   const names = Object.keys(STORE_FILE_NAMES) as StoreName[];
-  const loaded = await Promise.all(names.map(loadAndMigrateStore));
-  names.forEach((name, i) => stores.set(name, { data: loaded[i], dirty: false, edits: new Map() }));
+  const loaded = await Promise.all(names.map(prepareStore));
+  await Promise.all(loaded.map((entry) => entry.commit?.()));
+  names.forEach((name, i) => stores.set(name, { data: loaded[i].data, dirty: false, edits: new Map() }));
+  hydrationPending = false;
   storesLoaded.set(true);
 }
 
@@ -225,6 +239,7 @@ export function getStoreKey<T>(storeName: StoreName, key: string, defaultValue: 
 }
 
 function enqueue(state: StoreState, operation: () => Promise<void>): Promise<void> {
+  if (hydrationPending) return Promise.reject(new Error("Stores are not loaded"));
   if (state.timer !== undefined) {
     clearTimeout(state.timer);
     state.timer = undefined;
@@ -268,6 +283,7 @@ export function setStoreKey<T>(storeName: StoreName, key: string, value: T): voi
 export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options: { immediate: true }): Promise<void>;
 export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options?: { immediate?: boolean }): void | Promise<void>;
 export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options?: { immediate?: boolean }): void | Promise<void> {
+  if (hydrationPending && !options?.immediate) return;
   const state = store(storeName);
   if (state.pendingRestart === "all" || state.pendingRestart?.has(key)) {
     if (options?.immediate) return Promise.reject(new Error("Restart required before changing this setting"));
@@ -310,6 +326,7 @@ function scheduleFlush(name: StoreName, state: StoreState): void {
 }
 
 export function persistEventLog(value: EventLog): void {
+  if (hydrationPending) return;
   scheduleWrite("event_log", store("event_log"), "EVENT_LOG", value);
 }
 
@@ -320,12 +337,14 @@ export function flushStore(name: StoreName): Promise<void> {
 }
 
 export async function flushPendingStores(): Promise<void> {
+  if (hydrationPending) return;
   do {
     await Promise.all(Array.from(stores.keys(), flushStore));
   } while (Array.from(stores.values()).some((state) => state.dirty || state.writing));
 }
 
 export async function createStoreCheckpoint(storeName: StoreName, reason: string): Promise<StoreCheckpointMetadata | null> {
+  if (hydrationPending) return null;
   try {
     await flushStore(storeName);
     const bucket = { ...store(storeName).data };
@@ -414,6 +433,7 @@ export function resetStoreCacheForTest(): void {
     clearTimeout(state.timer);
   }
   stores.clear();
+  hydrationPending = false;
   storeRecoveryFallbacks.set([]);
   storesLoaded.set(false);
 }

@@ -1,20 +1,23 @@
-import { cleanup, mount, Notifications } from "nsh";
+import { cleanup, mount, Notifications, signal, Text, View } from "nsh";
 import { Application, Window, type WindowRef } from "nsh/desktop";
 import { t } from "./src/i18n";
 import { RouteView } from "./src/pages";
 import {
   activeRoute,
   appSettings,
+  beginStoreHydration,
   bootstrapApp,
   hideMainWindow,
   mainWindowOpen,
   navigateTo,
   openModal,
   requestQuit,
+  requestRestart,
+  servicesReady,
   showMainWindow,
-  showToast,
 } from "./src/services";
 import { DesktopShell } from "./src/shell";
+import { Button, Spinner, ToastHost } from "./src/ui";
 
 function App() {
   Application.setQuitMode("explicit");
@@ -40,6 +43,8 @@ function App() {
   cleanup(Notifications.on("press", showMainWindow));
   Application.setQuitRequestOptions({ system: true });
 
+  const startupFailed = signal(false);
+  beginStoreHydration();
   void bootstrapApp().then(() => {
     if (!appSettings().userLanguagePicked) {
       showMainWindow();
@@ -47,12 +52,12 @@ function App() {
     }
   }).catch((error) => {
     console.error("[OyasumiVR] Startup failed:", error);
+    startupFailed.set(true);
     showMainWindow();
-    showToast(t("toasts.startupFailed"), { tone: "destructive", timeout: null });
   });
 
   const handleCloseAction = () => {
-    if (appSettings().exitInSystemTray) {
+    if (servicesReady() && appSettings().exitInSystemTray) {
       hideMainWindow();
     } else {
       requestQuit();
@@ -87,15 +92,35 @@ function App() {
       }}
       onClosePress={handleCloseAction}
     >
-      <DesktopShell
-        route={activeRoute()}
-        onNavigate={navigateTo}
-        onMinimize={handleMinimize}
-        onToggleMaximize={handleToggleMaximize}
-        onClose={handleCloseAction}
-      >
-        <RouteView route={activeRoute()} onNavigate={navigateTo} />
-      </DesktopShell>
+      <If when={servicesReady()}>
+        <DesktopShell
+          route={activeRoute()}
+          onNavigate={navigateTo}
+          onMinimize={handleMinimize}
+          onToggleMaximize={handleToggleMaximize}
+          onClose={handleCloseAction}
+        >
+          <RouteView route={activeRoute()} onNavigate={navigateTo} />
+        </DesktopShell>
+      </If>
+      <If when={!servicesReady()}>
+        <View class="flex-1 items-center justify-center gap-4 bg-background p-8">
+          <Text class="text-(length:--type-lg) font-semibold text-foreground">OyasumiVR</Text>
+          <If when={startupFailed()} else={<Spinner />}>
+            <Text class="text-(length:--type-sm) text-foreground">{t("toasts.startupFailed")}</Text>
+            <View class="flex-row gap-2">
+              <Button testID="startup-quit" variant="outline" label={t("systemTray.quit")} onPress={requestQuit} />
+              <Button
+                testID="startup-restart"
+                variant="primary"
+                label={t("settings.translationAndData.persistentData.relaunchModal.relaunch")}
+                onPress={() => void requestRestart().catch(() => {})}
+              />
+            </View>
+          </If>
+          <ToastHost />
+        </View>
+      </If>
     </Window>
   );
 }
