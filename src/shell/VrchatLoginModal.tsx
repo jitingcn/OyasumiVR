@@ -14,6 +14,7 @@ import {
   switchProfile,
   verify2FA,
   vrchat2faRequired,
+  vrchatVerifiedLoginPending,
   vrchatActiveProfile,
   vrchatProfiles,
   vrchatStatus,
@@ -79,6 +80,10 @@ function resolveLoginErrorMessage(code: string): string {
 
 /** Global VRChat authentication, 2FA verification, and saved account switcher modal. */
 export function VrchatLoginModal() {
+  return <If when={isModalOpen("vrchatLogin")}><VrchatLoginForm /></If>;
+}
+
+function VrchatLoginForm() {
   const enteredUsername = signal<string | null>(null);
   const enteredPassword = signal<string | null>(null);
   const selectedProfileId = signal<string | undefined>(undefined);
@@ -97,7 +102,7 @@ export function VrchatLoginModal() {
   );
   const username = computed(() => enteredUsername() ?? prefill()?.username ?? "");
   const password = computed(() => enteredPassword() ?? prefill()?.password ?? "");
-  const showTwoFactorStep = computed(() => vrchat2faRequired() !== null);
+  const showTwoFactorStep = computed(() => vrchat2faRequired() !== null || vrchatVerifiedLoginPending());
   const showLoggedInAccount = computed(
     () => vrchatStatus() === "LOGGED_IN" && vrchatUser() !== null && !addingAccount() && !showTwoFactorStep()
   );
@@ -116,11 +121,13 @@ export function VrchatLoginModal() {
   const canSubmitLogin = computed(
     () => !submitting() && username().trim().length > 0 && password().length > 0
   );
-  const canSubmit2FA = computed(() => !submitting() && /^[0-9]{6}$/.test(twoFactorCode().trim()));
+  const canSubmit2FA = computed(() =>
+    !submitting() && (vrchatVerifiedLoginPending() || /^[0-9]{6}$/.test(twoFactorCode().trim()))
+  );
 
   const modalTitle = computed(() => {
     if (showLoggedInAccount()) return t("comp.vrchat-accounts-modal.title");
-    if (showTwoFactorStep()) return t("comp.vrchat-login-tfa-modal.title");
+    if (vrchat2faRequired()) return t("comp.vrchat-login-tfa-modal.title");
     return t("comp.vrchat-login-modal.title");
   });
 
@@ -169,7 +176,7 @@ export function VrchatLoginModal() {
 
   const handleVerify2FA = async () => {
     const code = twoFactorCode().trim();
-    if (!/^[0-9]{6}$/.test(code)) {
+    if (!vrchatVerifiedLoginPending() && !/^[0-9]{6}$/.test(code)) {
       errorMessage.set(t("comp.vrchat-login-tfa-modal.errors.INVALID_FORMAT"));
       return;
     }
@@ -429,22 +436,23 @@ export function VrchatLoginModal() {
                   {t("comp.vrchat-login-tfa-modal.loggingInAs")} {username().trim()}
                 </Text>
               </If>
-              <Text class="text-(length:--type-sm) text-muted-foreground">
-                {t("comp.vrchat-login-tfa-modal.description")}
-              </Text>
-
-              <Field label={t("comp.vrchat-login-tfa-modal.title")}>
-                <Input
-                  testID="vrc-2fa-code-input"
-                  value={twoFactorCode()}
-                  maxLength={6}
-                  placeholder="123456"
-                  onChange={(event) => twoFactorCode.set(event.value)}
-                  onSubmit={() => {
-                    if (canSubmit2FA()) void handleVerify2FA();
-                  }}
-                />
-              </Field>
+              <If when={!vrchatVerifiedLoginPending()}>
+                <Text class="text-(length:--type-sm) text-muted-foreground">
+                  {t("comp.vrchat-login-tfa-modal.description")}
+                </Text>
+                <Field label={t("comp.vrchat-login-tfa-modal.title")}>
+                  <Input
+                    testID="vrc-2fa-code-input"
+                    value={twoFactorCode()}
+                    maxLength={6}
+                    placeholder="123456"
+                    onChange={(event) => twoFactorCode.set(event.value)}
+                    onSubmit={() => {
+                      if (canSubmit2FA()) void handleVerify2FA();
+                    }}
+                  />
+                </Field>
+              </If>
 
               <View class="flex-row items-center justify-end gap-2 pt-1">
                 <Button
@@ -463,7 +471,7 @@ export function VrchatLoginModal() {
                   size="sm"
                   disabled={!canSubmit2FA()}
                   loading={submitting()}
-                  label={t("shared.modals.login")}
+                  label={vrchatVerifiedLoginPending() ? t("shared.modals.retry") : t("shared.modals.login")}
                   onPress={() => void handleVerify2FA()}
                 />
               </View>

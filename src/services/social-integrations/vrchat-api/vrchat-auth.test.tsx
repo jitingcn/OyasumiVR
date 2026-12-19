@@ -1,19 +1,25 @@
 import { expect, test } from "nsh/test";
 import { VRCHAT_API_SETTINGS_DEFAULT } from "../../../models/vrchat-api-settings";
+import { UserStatus } from "../../../models/vrchat";
+import { Mutex, sleep } from "../../../utils/promise-utils";
 import { setSecretProtector } from "../../../utils/secrets";
 import {
   closeAllModals,
   emitTestCoreEvent,
   getStoreKey,
   isModalOpen,
+  resetAutomationConfigs,
   resetBridgeForTest,
   resetStoreCacheForTest,
   seedStoreForTest,
   setTestCommandHandler,
+  updateAutomationConfig,
 } from "../../foundation";
+import { initJoinNotifications, resetJoinNotificationsForTest } from "../join-notifications";
 import { initVrchatLogService, resetVrchatLogForTest } from "../vrchat-log";
 import {
   cancelVrchatLogin,
+  connectVrchatSocket,
   deleteNotification,
   deleteProfile,
   getVrchatLoginPrefill,
@@ -26,6 +32,7 @@ import {
   resetVrchatAuthForTest,
   resetVrchatServiceForTest,
   resetVrchatSocketForTest,
+  revalidateVrchatSession,
   SETTINGS_KEY_VRCHAT_API,
   setVrchatWebSocketFactory,
   switchProfile,
@@ -37,6 +44,7 @@ import {
   vrchatProfiles,
   vrchatSessionExpired,
   vrchatUser,
+  vrchatVerifiedLoginPending,
   vrchatWorld,
   type NativeHttpRequest,
   type NativeHttpResponse,
@@ -152,6 +160,48 @@ test("Expired cookies use remembered credentials and commit only after the email
   reset();
 });
 
+test("A verified second account retries the cookie lookup and save without resending credentials", async () => {
+  setup();
+  const calls: NativeHttpRequest[] = [];
+  const replies = [
+    user("alice"),
+    response({ requiresTwoFactorAuth: ["totp"] }, "auth=challenge"),
+    response({ verified: true }, "twoFactorAuth=verified"),
+    response({}, undefined, 429),
+    user("bob"),
+    user("bob"),
+  ];
+  let rejectWrite = false;
+  setTestCommandHandler((cmd, args) => {
+    if (cmd === "write_store_json" && rejectWrite) throw new Error("disk full");
+    if (cmd !== "http_request") return null;
+    calls.push(args as unknown as NativeHttpRequest);
+    return replies.shift();
+  });
+  try {
+    await login("alice", "first");
+    const before = stored();
+    await login("bob", "second");
+    expect(await verify2FA("654321")).toEqual({ status: "ERROR", error: "RATE_LIMITED" });
+    expect(vrchatVerifiedLoginPending()).toBe(true);
+    expect(vrchat2faRequired()).toBeNull();
+    rejectWrite = true;
+    expect((await verify2FA()).status).toBe("ERROR");
+    expect(stored()).toEqual(before);
+    expect(vrchatUser()?.id).toBe("usr_alice");
+    rejectWrite = false;
+    expect((await verify2FA()).status).toBe("LOGGED_IN");
+    expect(vrchatUser()?.id).toBe("usr_bob");
+    expect(vrchatVerifiedLoginPending()).toBe(false);
+    expect(calls.filter((req) => req.method === "POST").length).toBe(1);
+    expect(calls.filter((req) => header(req, "Authorization")).length).toBe(2);
+    expect(header(calls[4], "Cookie")).toBe("auth=challenge; twoFactorAuth=verified");
+    expect(header(calls[5], "Cookie")).toBe("auth=session_bob; twoFactorAuth=verified");
+  } finally {
+    reset();
+  }
+});
+
 test("Temporary failures do not submit passwords, and disconnect retains the session until forget", async () => {
   setup();
   let reply = user("alice");
@@ -234,6 +284,102 @@ test("Switching accounts discards the old socket, pending API work and shared fr
   expect(notificationDeleted).toBe(false);
   expect(vrchatFriends()).toEqual(first);
   reset();
+});
+
+test("Short pipeline connections reuse the cookie and recheck the user after three closes", async () => {
+  setup();
+  const urls: string[] = [];
+  let close!: (code: number, reason: string) => void;
+  let tokenCalls = 0;
+  setVrchatWebSocketFactory((url) => {
+    urls.push(url);
+    return {
+      onOpen(handler) { handler(); },
+      onMessage() {},
+      onError() {},
+      onClose(handler) { close = handler; },
+      close() {},
+    };
+  });
+  setTestCommandHandler((cmd, args) => {
+    if (cmd !== "http_request") return null;
+    if (String(args?.url).endsWith("/auth")) {
+      tokenCalls++;
+      return response({}, undefined, 503);
+    }
+    return vrchatUser()
+      ? response({ id: "usr_alice", username: "alice", displayName: "Updated" })
+      : user("alice");
+  });
+  try {
+    await login("alice", "password");
+    for (let i = 0; i < 3; i++) {
+      await connectVrchatSocket();
+      close(1006, "");
+    }
+    await sleep(0);
+    expect(tokenCalls).toBe(1);
+    expect(urls.map((url) => url.split("=")[1])).toEqual(["session_alice", "session_alice", "session_alice"]);
+    expect(vrchatUser()?.displayName).toBe("Updated");
+  } finally {
+    reset();
+  }
+});
+
+test("A delayed session rejection cannot log out a newly selected account", async () => {
+  setup();
+  const gate = new Mutex();
+  const release = await gate.acquire();
+  let polls = 0;
+  setTestCommandHandler((cmd, args) => {
+    if (cmd !== "http_request") return null;
+    if (header(args as unknown as NativeHttpRequest, "Cookie")) {
+      polls++;
+      return gate.runExclusive(async () => response({}, undefined, 401));
+    }
+    return user(vrchatUser() ? "bob" : "alice");
+  });
+  try {
+    await login("alice", "first");
+    const polling = Promise.all([revalidateVrchatSession(), revalidateVrchatSession()]);
+    await login("bob", "second");
+    release();
+    await polling;
+    expect(polls).toBe(1);
+    expect(vrchatUser()?.id).toBe("usr_bob");
+    expect(vrchatSessionExpired()).toBe(false);
+  } finally {
+    release();
+    reset();
+  }
+});
+
+test("Enabling friend join notifications fills a partial list and shares the picker request", async () => {
+  setup();
+  const pages: string[] = [];
+  setTestCommandHandler((cmd, args) => {
+    if (cmd !== "http_request") return null;
+    const url = String(args?.url);
+    if (!url.includes("/friends?")) return user("alice");
+    const name = url.includes("offline=true") ? "offline" : "online";
+    pages.push(name);
+    return response([{ id: `usr_${name}`, displayName: name }]);
+  });
+  try {
+    await login("alice", "password");
+    vrchatFriends.set([{ id: "usr_online", displayName: "online", status: UserStatus.Active }]);
+    updateAutomationConfig("JOIN_NOTIFICATIONS", { joinNotification: "FRIEND" });
+    initJoinNotifications();
+    await sleep(0);
+    expect(pages[0]).toBe("online");
+    const friends = await listFriends(false);
+    expect(pages).toEqual(["online", "offline"]);
+    expect(friends.map((friend) => friend.id)).toEqual(["usr_online", "usr_offline"]);
+  } finally {
+    resetJoinNotificationsForTest();
+    resetAutomationConfigs();
+    reset();
+  }
 });
 
 test("The log watcher starts once and the world receives the initial events during startup", async () => {

@@ -15,6 +15,7 @@ import type {
   VRChatCurrentUser,
 } from "../../../models/vrchat";
 import { deepClone } from "../../../utils/object-utils";
+import { sleep } from "../../../utils/promise-utils";
 import { protectSecret, unprotectSecret } from "../../../utils/secrets";
 import { vrcStatusMessagesMatch } from "../../../utils/status-utils";
 import { closeModal, getStoreKey, invokeCore, openModal, runtimeInfo, setStoreKey } from "../../foundation";
@@ -92,6 +93,7 @@ const settingsSignal = signal<VRChatApiSettings>(deepClone(VRCHAT_API_SETTINGS_D
 export const vrchatStatus = signal<VRChatAuthStatus>("PRE_INIT");
 export const vrchatUser = signal<VRChatCurrentUser | null>(null);
 export const vrchat2faRequired = signal<VRChatVerify2FAMethod | null>(null);
+export const vrchatVerifiedLoginPending = signal(false);
 export const vrchatSessionExpired = signal<boolean>(false);
 
 function toPublicProfile(profile: VRChatAccountProfile): VRChatAccountProfile {
@@ -124,6 +126,10 @@ let challenge: VRChatAccountProfile | null = null;
 let attempt = 0;
 let retryTimer: number | undefined;
 let lastUserUpdateAt = 0;
+let lastStatusUpdateAt = 0;
+let statusTimer: number | undefined;
+let pollingAttempt: number | undefined;
+let signingIn: number | undefined;
 
 export function onVrchatSessionChange(listener: () => void): () => void {
   sessionListeners.add(listener);
@@ -136,9 +142,11 @@ export function cancelVrchatLogin(): void {
   retryTimer = undefined;
   challenge = null;
   vrchat2faRequired.set(null);
+  vrchatVerifiedLoginPending.set(false);
 }
 
 export function stopVrchatAuth(): Promise<void> {
+  clearInterval(statusTimer);
   cancelVrchatLogin();
   return settingsPersistChain;
 }
@@ -478,8 +486,18 @@ function publishSession(user: VRChatCurrentUser | null): void {
   challenge = null;
   vrchatUser.set(user);
   vrchat2faRequired.set(null);
+  vrchatVerifiedLoginPending.set(false);
   vrchatSessionExpired.set(false);
-  lastUserUpdateAt = user ? Date.now() : 0;
+  lastStatusUpdateAt = lastUserUpdateAt = user ? Date.now() : 0;
+  clearInterval(statusTimer);
+  if (user) {
+    statusTimer = setInterval(() => {
+      const now = Date.now();
+      if (now - lastStatusUpdateAt >= 600_000 || now - lastUserUpdateAt >= 3_600_000) {
+        void revalidateVrchatSession();
+      }
+    }, 60_000);
+  }
   vrchatStatus.set(user ? "LOGGED_IN" : "LOGGED_OUT");
   for (const listener of sessionListeners) listener();
 }
@@ -494,6 +512,7 @@ async function finishAttempt(
   if (id !== attempt) return cancelled;
   if (result.status === "2FA_REQUIRED") {
     challenge = draft;
+    vrchatVerifiedLoginPending.set(false);
     vrchat2faRequired.set(result.method);
   } else if (result.status === "LOGGED_IN") {
     await mutateSettings(
@@ -674,26 +693,41 @@ export async function initVrchatAuth(): Promise<void> {
   }
 }
 
+async function startSignIn(run: (id: number) => Promise<VRChatLoginResult>): Promise<VRChatLoginResult> {
+  cancelVrchatLogin();
+  const id = attempt;
+  signingIn = id;
+  try {
+    return await run(id);
+  } finally {
+    if (signingIn === id) signingIn = undefined;
+  }
+}
+
 export async function login(
   username: string,
   password: string,
   remember = false,
   profileId?: string
 ): Promise<VRChatLoginResult> {
-  cancelVrchatLogin();
   const target = profileId ? settingsSignal().profiles.find((p) => p.id === profileId) : undefined;
   if (profileId && (!target || target.secretLocked)) {
     return { status: "ERROR", error: "UNKNOWN_PROFILE" };
   }
-  return loginWithCredentials(attempt, { username: username.trim(), password }, remember, target);
+  return startSignIn((id) => loginWithCredentials(id, { username: username.trim(), password }, remember, target));
 }
 
 export async function verify2FA(
-  code: string,
+  code = "",
   method?: VRChatVerify2FAMethod
 ): Promise<VRChatVerify2FAResult> {
+  if (challenge && vrchatVerifiedLoginPending()) {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    return completeVerifiedLogin(++attempt, { ...challenge });
+  }
   const activeMethod = method ?? vrchat2faRequired();
-  if (!challenge?.authCookie || !activeMethod) {
+  if (!challenge?.authCookie || !activeMethod || !code) {
     return { status: "ERROR", error: "MISSING_AUTH_COOKIE" };
   }
   const id = ++attempt;
@@ -716,16 +750,43 @@ export async function verify2FA(
     return { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
   }
   captureCookies(response, draft);
-  challenge = null;
-  vrchat2faRequired.set(null);
-  let current = await fetchCurrentUser(draft).catch(() => null);
-  if (!current || (current.status === "ERROR" && current.error === "UNEXPECTED_RESPONSE")) {
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    if (id !== attempt) return cancelled;
-    current = await fetchCurrentUser(draft);
+  challenge = draft;
+  batch(() => {
+    vrchatVerifiedLoginPending.set(true);
+    vrchat2faRequired.set(null);
+  });
+  return completeVerifiedLogin(id, draft);
+}
+
+async function completeVerifiedLogin(
+  id: number,
+  draft: VRChatAccountProfile
+): Promise<VRChatVerify2FAResult> {
+  let result: VRChatLoginResult;
+  try {
+    let current = await fetchCurrentUser(draft).catch(() => null);
+    if (!current || (current.status === "ERROR" && current.error === "UNEXPECTED_RESPONSE")) {
+      await sleep(1_000);
+      if (id !== attempt) return cancelled;
+      current = await fetchCurrentUser(draft);
+    }
+    result = await finishAttempt(id, draft, current);
+  } catch {
+    result = { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
   }
-  const result = await finishAttempt(id, draft, current);
-  if (result.status === "2FA_REQUIRED") return { status: "ERROR", error: "INVALID_CODE" };
+  if (id !== attempt) return cancelled;
+  if (result.status === "LOGGED_IN") return result;
+  if (result.status === "2FA_REQUIRED") return { status: "ERROR", error: "LOGIN_SESSION_EXPIRED" };
+  if (result.error === "UNEXPECTED_RESPONSE" || result.error === "RATE_LIMITED") {
+    challenge = draft;
+    retryTimer = setTimeout(async () => {
+      if (id !== attempt) return;
+      const retry = await verify2FA();
+      if (retry.status === "LOGGED_IN") closeModal("vrchatLogin");
+    }, 60_000);
+  } else {
+    cancelVrchatLogin();
+  }
   return result;
 }
 
@@ -741,12 +802,12 @@ export async function logout(): Promise<void> {
 export async function switchProfile(profileId: string): Promise<VRChatLoginResult> {
   const target = settingsSignal().profiles.find((p) => p.id === profileId && !p.draft);
   if (!target || target.secretLocked) return { status: "ERROR", error: "UNKNOWN_PROFILE" };
-  cancelVrchatLogin();
   const user = vrchatUser();
   if (user && target.id === settingsSignal().activeProfileId) {
+    cancelVrchatLogin();
     return { status: "LOGGED_IN", user };
   }
-  return restoreProfile(attempt, target);
+  return startSignIn((id) => restoreProfile(id, target));
 }
 
 async function forgetProfiles(profileId?: string): Promise<void> {
@@ -777,16 +838,37 @@ export function forgetAllVrchatProfiles(): Promise<void> {
   return forgetProfiles();
 }
 
-export function patchCurrentVrchatUser(patch: Partial<VRChatCurrentUser>): void {
+export function patchCurrentVrchatUser(patch: Partial<VRChatCurrentUser>, fromSocket = false): void {
   const current = vrchatUser();
   if (!current || (patch.id !== undefined && patch.id !== current.id)) return;
   vrchatUser.set({ ...current, ...patch, id: current.id });
-  lastUserUpdateAt = Date.now();
+  if (fromSocket) lastUserUpdateAt = Date.now();
+  if (patch.status) lastStatusUpdateAt = Date.now();
+}
+
+export async function revalidateVrchatSession(): Promise<void> {
+  const active = getActiveInternalProfile();
+  const id = attempt;
+  if (!active || !vrchatUser() || challenge || signingIn === id || pollingAttempt === id) return;
+  pollingAttempt = id;
+  try {
+    const result = await fetchCurrentUser({ ...active }).catch(() => null);
+    if (!result || id !== attempt || active !== getActiveInternalProfile()) return;
+    if (result.status === "LOGGED_IN") {
+      lastStatusUpdateAt = lastUserUpdateAt = Date.now();
+      vrchatUser.set(result.user);
+    } else if (result.status === "2FA_REQUIRED" ||
+               (result.error !== "UNEXPECTED_RESPONSE" && result.error !== "RATE_LIMITED")) {
+      markVrchatSessionExpired();
+    }
+  } finally {
+    if (pollingAttempt === id) pollingAttempt = undefined;
+  }
 }
 
 export function markVrchatSessionExpired(): void {
   const active = getActiveInternalProfile();
-  if (!active || !vrchatUser() || challenge) return;
+  if (!active || !vrchatUser() || challenge || signingIn === attempt) return;
   cancelVrchatLogin();
   batch(() => {
     publishSession(null);
@@ -829,6 +911,7 @@ export async function forgetRememberedCredentials(profileId = settingsSignal().a
 }
 
 export function resetVrchatAuthForTest(): void {
+  clearInterval(statusTimer);
   cancelVrchatLogin();
   settingsSignal.set(deepClone(VRCHAT_API_SETTINGS_DEFAULT));
   vrchatStatus.set("LOGGED_OUT");

@@ -12,6 +12,7 @@ import {
   getVrchatUserAgent,
   onVrchatSessionChange,
   patchCurrentVrchatUser,
+  revalidateVrchatSession,
   VRCHAT_API_BASE_URL,
   vrchatHttpRequest,
   vrchatStatus,
@@ -47,7 +48,7 @@ export type VrchatWebSocketFactory = (url: string, headers: Record<string, strin
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const HEALTHY_CONNECTION_DURATION_MS = 30_000;
-const PIPELINE_TOKEN_CACHE_MS = 60_000;
+const PIPELINE_TOKEN_FETCH_INTERVAL_MS = 60_000;
 
 export const vrchatSocketStatus = signal<VRChatSocketStatus>("CLOSED");
 export const vrchatSocketConsecutiveFailures = signal<number>(0);
@@ -62,7 +63,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let connectionGeneration = 0;
 let openedAt: number | null = null;
 let cachedPipelineToken: string | null = null;
-let pipelineTokenFetchedAt = 0;
+let nextTokenFetchAt = 0;
 
 let unsubscribeSession: (() => void) | null = null;
 
@@ -169,12 +170,12 @@ function clearReconnectTimer(): void {
 }
 
 async function resolvePipelineAuthToken(generation: number): Promise<string | null> {
-  const now = Date.now();
-  if (cachedPipelineToken && now - pipelineTokenFetchedAt < PIPELINE_TOKEN_CACHE_MS) {
-    return cachedPipelineToken;
-  }
   const profile = getActiveInternalProfile();
   if (!profile) return null;
+  const now = Date.now();
+  if (now < nextTokenFetchAt) return cachedPipelineToken ?? profile.authCookie;
+  nextTokenFetchAt = now + PIPELINE_TOKEN_FETCH_INTERVAL_MS;
+  cachedPipelineToken = null;
 
   try {
     const response = await vrchatHttpRequest({
@@ -188,7 +189,6 @@ async function resolvePipelineAuthToken(generation: number): Promise<string | nu
       const parsed = JSON.parse(response.body) as { ok?: boolean; token?: string };
       if (parsed.ok === true && typeof parsed.token === "string" && parsed.token.length > 0) {
         cachedPipelineToken = parsed.token;
-        pipelineTokenFetchedAt = now;
         return parsed.token;
       }
     }
@@ -239,7 +239,7 @@ export function handleVrchatPipelineMessage(raw: string): void {
     case "user-update": {
       const userObj = content["user"];
       if (userObj && typeof userObj === "object") {
-        patchCurrentVrchatUser(userObj as Partial<VRChatCurrentUser>);
+        patchCurrentVrchatUser(userObj as Partial<VRChatCurrentUser>, true);
       }
       break;
     }
@@ -397,6 +397,10 @@ export async function connectVrchatSocket(): Promise<void> {
       vrchatSocketConsecutiveFailures.set(0);
     } else {
       vrchatSocketConsecutiveFailures.update((n) => n + 1);
+      if (vrchatSocketConsecutiveFailures() % 3 === 0) {
+        cachedPipelineToken = null;
+        void revalidateVrchatSession();
+      }
     }
     scheduleReconnect();
   });
@@ -405,7 +409,7 @@ export async function connectVrchatSocket(): Promise<void> {
 export function disconnectVrchatSocket(): void {
   connectionGeneration++;
   cachedPipelineToken = null;
-  pipelineTokenFetchedAt = 0;
+  nextTokenFetchAt = 0;
   vrchatSocketConsecutiveFailures.set(0);
   clearReconnectTimer();
   const socket = activeSocket;
