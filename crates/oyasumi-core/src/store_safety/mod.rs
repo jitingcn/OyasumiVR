@@ -1,6 +1,11 @@
 pub mod commands;
 
-use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -390,39 +395,45 @@ pub fn create_checkpoint(
     Ok(metadata)
 }
 
+fn history_entries(
+    dir: &Path,
+) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Cannot list '{}': {error}", dir.display())),
+    };
+    Ok(entries.into_iter().flatten())
+}
+
+fn read_metadata(path: &Path, store_name: &str) -> Result<CheckpointMetadata, String> {
+    let id = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("Invalid checkpoint name '{}'", path.display()))?;
+    validate_name(id, false)?;
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read checkpoint '{id}': {e}"))?;
+    let metadata = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Checkpoint '{id}' has unreadable metadata: {e}"))?;
+    validate_checkpoint_metadata(&metadata, store_name, id)?;
+    Ok(metadata)
+}
+
 /// List a store's checkpoints, newest first, skipping unreadable entries.
 pub fn list_checkpoints(base: &Path, store_name: &str) -> Result<Vec<CheckpointMetadata>, String> {
     validate_name(store_name, false)?;
     let mut checkpoints: Vec<CheckpointMetadata> = Vec::new();
-    let entries = match fs::read_dir(checkpoint_dir(base, store_name)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(checkpoints),
-        Err(error) => {
-            return Err(format!(
-                "Failed to list checkpoints for store '{store_name}': {error}"
-            ));
-        }
-    };
-    for entry in entries.flatten() {
+    let dir = checkpoint_dir(base, store_name);
+    let content = dir.join("content");
+    for entry in history_entries(&dir)?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok(mut metadata) = read_metadata(&path, store_name) else {
             continue;
         };
-        let Ok(mut metadata) = serde_json::from_slice::<CheckpointMetadata>(&bytes) else {
-            continue;
-        };
-        let Some(checkpoint_id) = path.file_stem().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if validate_checkpoint_metadata(&metadata, store_name, checkpoint_id).is_err() {
-            continue;
-        }
-        metadata.content_file_exists = checkpoint_content_dir(base, store_name)
-            .join(&metadata.content_file)
-            .is_file();
+        metadata.content_file_exists = content.join(&metadata.content_file).is_file();
         checkpoints.push(metadata);
     }
     checkpoints.sort_by_key(|m| std::cmp::Reverse((m.created_at_millis, m.sequence)));
@@ -438,12 +449,13 @@ pub fn read_checkpoint(
     validate_name(store_name, false)?;
     validate_name(checkpoint_id, false)?;
     let metadata_path = checkpoint_dir(base, store_name).join(format!("{checkpoint_id}.json"));
-    let bytes = fs::read(&metadata_path)
-        .map_err(|_| format!("Checkpoint '{checkpoint_id}' was not found"))?;
-    let metadata: CheckpointMetadata = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Checkpoint '{checkpoint_id}' has unreadable metadata: {e}"))?;
-    validate_checkpoint_metadata(&metadata, store_name, checkpoint_id)?;
-    let content_path = checkpoint_content_dir(base, store_name).join(&metadata.content_file);
+    let metadata = read_metadata(&metadata_path, store_name)?;
+    read_content(&checkpoint_content_dir(base, store_name), &metadata)
+}
+
+fn read_content(dir: &Path, metadata: &CheckpointMetadata) -> Result<String, String> {
+    let checkpoint_id = &metadata.id;
+    let content_path = dir.join(&metadata.content_file);
     let content = fs::read(&content_path)
         .map_err(|_| format!("Checkpoint '{checkpoint_id}' is missing its content"))?;
     if content.len() as u64 != metadata.content_size_bytes {
@@ -474,12 +486,23 @@ fn remove_if_present(path: &Path, directory: bool) -> Result<(), String> {
 }
 
 fn remove_keys(data: &mut Value, keys: &[String]) -> Result<bool, String> {
-    let Some(object) = data.as_object_mut() else {
-        return Ok(false);
-    };
-    let previous = object.len();
-    object.retain(|key, _| !keys.contains(key));
-    if previous == object.len() {
+    let object = data
+        .as_object_mut()
+        .ok_or_else(|| "Store history is not a JSON object".to_string())?;
+    let mut changed = false;
+    for key in keys {
+        if let Some(field) = key.strip_prefix("APP_SETTINGS.")
+            && let Some(settings) = object.get_mut("APP_SETTINGS")
+        {
+            let settings = settings
+                .as_object_mut()
+                .ok_or_else(|| "APP_SETTINGS is not a JSON object".to_string())?;
+            changed |= settings.remove(field).is_some();
+        } else {
+            changed |= object.remove(key).is_some();
+        }
+    }
+    if !changed {
         return Ok(false);
     }
     if let Some(settings) = object.get_mut("APP_SETTINGS")
@@ -508,44 +531,53 @@ fn clear_history(data_dir: &Path, store: &str, keys: &[String]) -> Result<(), St
     }
 
     let content = checkpoint_content_dir(&base, store);
-    let mut obsolete = Vec::new();
-    for mut meta in list_checkpoints(&base, store)? {
-        if !meta.content_file_exists {
+    let mut reachable = HashSet::new();
+    for entry in history_entries(&checkpoints)? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
-        let Ok(raw) = read_checkpoint(&base, store, &meta.id) else {
-            continue;
-        };
-        let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        if !remove_keys(&mut data, keys)? {
-            continue;
-        }
-        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-        obsolete.push(content.join(&meta.content_file));
-        meta.content_checksum = checksum(&bytes);
-        meta.content_file = format!("{}.dat", meta.content_checksum);
-        meta.content_size_bytes = bytes.len() as u64;
-        meta.schema_versions.retain(|key, _| !keys.contains(key));
-        write_file_atomic(&content.join(&meta.content_file), &bytes)?;
-        let metadata_path = checkpoints.join(format!("{}.json", meta.id));
-        let bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
-        write_file_atomic(&metadata_path, &bytes)?;
-    }
-    for path in obsolete {
-        remove_if_present(&path, false)?;
-    }
-    if quarantine.is_dir() {
-        for entry in fs::read_dir(quarantine).map_err(|e| e.to_string())? {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-            if let Ok(mut data) = serde_json::from_slice::<Value>(&bytes)
-                && remove_keys(&mut data, keys)?
-            {
-                let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-                write_file_atomic(&path, &bytes)?;
+        let mut meta = read_metadata(&path, store)?;
+        let raw = read_content(&content, &meta)?;
+        let mut data = serde_json::from_str(&raw)
+            .map_err(|e| format!("Cannot parse checkpoint '{}': {e}", meta.id))?;
+        if remove_keys(&mut data, keys)? {
+            let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+            meta.content_checksum = checksum(&bytes);
+            meta.content_file = format!("{}.dat", meta.content_checksum);
+            meta.content_size_bytes = bytes.len() as u64;
+            meta.schema_versions.retain(|key, _| !keys.contains(key));
+            let target = content.join(&meta.content_file);
+            match fs::read(&target) {
+                Ok(existing) if existing == bytes => {}
+                Ok(_) => return Err(format!("Conflicting content '{}'", target.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    write_file_atomic(&target, &bytes)?;
+                }
+                Err(e) => return Err(format!("Cannot read '{}': {e}", target.display())),
             }
+            let bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+            write_file_atomic(&path, &bytes)?;
+        }
+        reachable.insert(meta.content_file);
+    }
+    for entry in history_entries(&content)? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("dat")
+            && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && !reachable.contains(name)
+        {
+            remove_if_present(&path, false)?;
+        }
+    }
+    for entry in history_entries(&quarantine)? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let mut data = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Cannot parse quarantined store '{}': {e}", path.display()))?;
+        if remove_keys(&mut data, keys)? {
+            let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+            write_file_atomic(&path, &bytes)?;
         }
     }
     Ok(())
@@ -627,6 +659,84 @@ mod tests {
         assert_eq!(read_snapshot(&base, "settings").unwrap(), None);
         clear_history(app.path(), "settings", &[]).unwrap();
         assert!(list_checkpoints(&base, "settings").unwrap().is_empty());
+    }
+
+    #[test]
+    fn selective_clear_rejects_unreadable_history_without_discarding_it() {
+        let app = TempDir::new().unwrap();
+        let base = base_dir(app.path());
+        let raw = r#"{"secret":1,"kept":2}"#;
+        let meta =
+            create_checkpoint(&base, "settings", raw, "manual", "1", BTreeMap::new()).unwrap();
+        let path = checkpoint_dir(&base, "settings").join(format!("{}.json", meta.id));
+        let content = checkpoint_content_dir(&base, "settings").join(meta.content_file);
+        let clear = || clear_history(app.path(), "settings", &["secret".into()]);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, "{").unwrap();
+        assert!(list_checkpoints(&base, "settings").unwrap().is_empty());
+        assert!(clear().is_err());
+        assert_eq!(fs::read_to_string(&content).unwrap(), raw);
+        fs::write(&path, original).unwrap();
+        fs::write(&content, r#"{"secret":3,"kept":2}"#).unwrap();
+        assert!(clear().is_err());
+        fs::remove_file(&content).unwrap();
+        assert!(clear().is_err());
+        fs::write(&content, raw).unwrap();
+        let quarantine = quarantine_dir(&base, "settings").join("broken.dat");
+        fs::create_dir_all(quarantine.parent().unwrap()).unwrap();
+        for broken in ["{", "[]"] {
+            fs::write(&quarantine, broken).unwrap();
+            assert!(clear().is_err());
+            assert_eq!(fs::read_to_string(&quarantine).unwrap(), broken);
+        }
+        fs::write(&quarantine, raw).unwrap();
+        clear().unwrap();
+        assert_eq!(fs::read_to_string(quarantine).unwrap(), r#"{"kept":2}"#);
+    }
+
+    #[test]
+    fn retry_removes_orphaned_bytes_and_keeps_shared_checkpoint_content() {
+        let app = TempDir::new().unwrap();
+        let base = base_dir(app.path());
+        let make = |raw| {
+            create_checkpoint(&base, "settings", raw, "manual", "1", BTreeMap::new()).unwrap()
+        };
+        let clean = r#"{"language":"ja"}"#;
+        let first = make(clean);
+        let raw = r#"{"language":"ja","secret":42}"#;
+        let second = make(raw);
+        let other = make(r#"{"language":"en"}"#);
+        let old = checkpoint_content_dir(&base, "settings").join(second.content_file);
+        let keys = ["secret".into()];
+        clear_history(app.path(), "settings", &keys).unwrap();
+        fs::write(&old, raw).unwrap();
+        clear_history(app.path(), "settings", &keys).unwrap();
+        assert!(!old.exists());
+        for id in [first.id, second.id] {
+            assert_eq!(read_checkpoint(&base, "settings", &id).unwrap(), clean);
+        }
+        assert_eq!(
+            read_checkpoint(&base, "settings", &other.id).unwrap(),
+            r#"{"language":"en"}"#
+        );
+    }
+
+    #[test]
+    fn clearing_mqtt_preserves_unrelated_settings_in_checkpoints_and_quarantine() {
+        let app = TempDir::new().unwrap();
+        let base = base_dir(app.path());
+        let raw = r#"{"APP_SETTINGS":{"language":"ja","mqttHost":"private","mqttPassword":"old","mqttProtectedPassword":"secret"}}"#;
+        let meta =
+            create_checkpoint(&base, "settings", raw, "manual", "1", BTreeMap::new()).unwrap();
+        let live = live_path(app.path());
+        fs::write(&live, raw).unwrap();
+        let path = quarantine_store(&base, "settings", &live).unwrap().unwrap();
+        let keys = ["mqttHost", "mqttPassword", "mqttProtectedPassword"]
+            .map(|key| format!("APP_SETTINGS.{key}"));
+        clear_history(app.path(), "settings", &keys).unwrap();
+        let clean = r#"{"APP_SETTINGS":{"language":"ja"}}"#;
+        assert_eq!(read_checkpoint(&base, "settings", &meta.id).unwrap(), clean);
+        assert_eq!(fs::read_to_string(path).unwrap(), clean);
     }
 
     #[test]
