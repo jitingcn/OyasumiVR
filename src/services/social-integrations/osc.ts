@@ -7,6 +7,7 @@ import { deepClone } from "../../utils/object-utils";
 import { parseOscScriptFromCode } from "../../utils/osc-script-utils";
 import { TaskQueue } from "../../utils/task-queue";
 import { appSettings, invokeCore, onCoreEvent, showToast } from "../foundation";
+import { currentAvatarContext } from "./avatar-context";
 
 export interface RegisteredOscMethod {
   method: OSCMethod;
@@ -82,6 +83,7 @@ export function updateOscAvatarContext(context: AvatarContext | null): void {
       for (const alias of parameter.modularAliases) incomingAliases.set(alias, parameter.address);
     }
   }
+  currentAvatarContext.set(context);
   if (hadAliases || avatarAliases.size) void syncReceiveWhitelist();
 }
 
@@ -357,6 +359,7 @@ export function resetOscServiceForTest(): void {
   oscMessageListeners.clear();
   avatarAliases.clear();
   incomingAliases.clear();
+  currentAvatarContext.set(null);
   receiveWhitelist.clear();
   serverEnabled = undefined;
   scriptQueue.cancelPending("RESET");

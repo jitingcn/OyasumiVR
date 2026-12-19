@@ -26,7 +26,7 @@ import { setCct } from "../../sleep-display/cct-control";
 import { setHardwareBrightness } from "../../sleep-display/hardware-brightness/hardware-brightness-control";
 import { setSimpleBrightness } from "../../sleep-display/simple-brightness";
 import { setSoftwareBrightness } from "../../sleep-display/software-brightness";
-import { fetchAvatarContext } from "../avatar-context";
+import { currentAvatarContext, fetchAvatarContext } from "../avatar-context";
 import {
   onOscMessage,
   oscVrchatAddress,
@@ -338,6 +338,7 @@ async function refreshAvatar(avatarId?: string): Promise<void> {
   clearTimeout(replayTimer);
   const query = oscVrchatOscQueryAddress();
   loadingAvatar = Boolean(query);
+  if (query) currentAvatarContext.set(null);
   const context = query ? await fetchAvatarContext(query) : null;
   if (request !== avatarRequest) return;
   loadingAvatar = false;

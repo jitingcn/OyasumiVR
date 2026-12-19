@@ -9,6 +9,8 @@ import {
   resetAllServicesForTest,
   seedStoreForTest,
   setTestCommandHandler,
+  updateOscAvatarContext,
+  vrchatProcessActive,
   vrchatAvatars,
   vrchatFriends,
   vrchatGroups,
@@ -48,6 +50,7 @@ function seedVrchatOscHarness(): void {
   initAppSettings();
   initAutomationConfigs();
   initEventLog();
+  vrchatProcessActive.set(true);
   vrchatStatus.set("LOGGED_IN");
   vrchatUser.set({
     id: "usr_me",
@@ -104,6 +107,28 @@ function VrchatOscHarness() {
         <Button testID="nav-mic" size="sm" variant="ghost" label="Mic" onPress={() => page.set("micMute")} />
         <Button testID="nav-avatar" size="sm" variant="ghost" label="Avatar" onPress={() => page.set("avatar")} />
         <Button testID="nav-group" size="sm" variant="ghost" label="Group" onPress={() => page.set("group")} />
+        <Button
+          testID="load-osc-avatar"
+          size="sm"
+          label="Wear avatar"
+          onPress={() => updateOscAvatarContext({
+            type: "VRCHAT",
+            id: "avtr_1",
+            parameters: [
+              { name: "Pose", address: "/avatar/parameters/Pose", type: "Int" },
+              { name: "Blink", address: "/avatar/parameters/Blink", type: "Bool" },
+            ],
+          })}
+        />
+        <Button
+          testID="stop-vrchat"
+          size="sm"
+          label="Offline"
+          onPress={() => {
+            updateOscAvatarContext(null);
+            vrchatProcessActive.set(false);
+          }}
+        />
       </View>
 
       <View class="flex-row flex-wrap items-center gap-3 border-b border-border bg-surface-0 px-3 py-1">

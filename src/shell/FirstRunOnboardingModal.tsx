@@ -11,7 +11,6 @@ import {
   closeModal,
   cnComplianceMode,
   isModalOpen,
-  setOneTimeFlag,
   updateAppSettings,
 } from "../services";
 import { Dialog, FlagIcon, Icon, controlMotion, focusRing, pressScale } from "../ui";
@@ -29,7 +28,6 @@ export function FirstRunOnboardingModal() {
       userLanguage: code,
       userLanguagePicked: true,
     });
-    setOneTimeFlag("OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO");
     closeModal("firstRunOnboarding");
   };
 

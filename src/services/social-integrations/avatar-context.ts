@@ -1,7 +1,10 @@
+import { signal } from "nsh";
 import type { AvatarContext, VRChatAvatarParameter } from "../../models/avatar-context";
 import type { OSCQSerializedNode } from "../../models/osc-query-serialized-node";
 import { invokeCore } from "../foundation";
 import type { NativeHttpResponse } from "./vrchat-api";
+
+export const currentAvatarContext = signal<AvatarContext | null>(null);
 
 const PREFIX = "/avatar/parameters/";
 const types: Record<string, VRChatAvatarParameter["type"]> = {

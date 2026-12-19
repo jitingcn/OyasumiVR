@@ -148,7 +148,7 @@ test("ShutdownSequenceModal and FirstRunOnboardingModal render and complete acti
   await app.waitFor("id:first-run-onboarding-modal");
   await app.press("id:onboarding-lang-en");
   await app.waitFor("id:first-run-onboarding-modal", { state: "gone" });
-  await app.waitFor("text:LangPicked: yes | Flag: yes | Lang: en");
+  await app.waitFor("text:LangPicked: yes | Flag: no | Lang: en");
 });
 
 test("OverviewPage renders 2-column layout with sleeping character illustration, DeviceList, and Event Log", async () => {

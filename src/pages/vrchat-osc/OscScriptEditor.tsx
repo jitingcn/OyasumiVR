@@ -1,5 +1,5 @@
-import { computed, linkedSignal, signal, Text, View } from "nsh";
-import type { EditorDiagnostic } from "nsh/base";
+import { cleanup, computed, effect, linkedSignal, signal, Text, View } from "nsh";
+import { Combobox, type EditorDiagnostic } from "nsh/base";
 import { t } from "../../i18n";
 import {
   OSC_SCRIPT_VERSION,
@@ -8,17 +8,28 @@ import {
   type OscScript,
   type OscScriptAction,
 } from "../../models";
-import { testOscScript } from "../../services";
+import { hasOneTimeFlag, setOneTimeFlag, testOscScript, vrchatProcessActive } from "../../services";
+import { currentAvatarContext } from "../../services/social-integrations/avatar-context";
 import {
   Alert,
   Badge,
   Button,
   CodeEditor,
+  Dialog,
+  Icon,
   IconButton,
   Input,
   NumberInput,
   SegmentedControl,
   Select,
+  Tooltip,
+  fieldSize,
+  fieldSurface,
+  focusRing,
+  popupEnter,
+  popupExit,
+  popupMotion,
+  popupSurface,
   type SelectItem,
 } from "../../ui";
 import {
@@ -90,6 +101,60 @@ const DEFAULT_PARAM_VALUES: Record<OscParameterType, string> = {
   Float: "1.0",
   String: "hello",
 };
+
+const AUTOCOMPLETE_INFO = "OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO";
+const autocompleteDialogOwner = signal<string | null>(null);
+
+const avatarAddresses = computed(() =>
+  (currentAvatarContext()?.parameters ?? [])
+    .map((param) => ({ title: param.address, value: param.address }))
+    .sort((a, b) => a.title.localeCompare(b.title))
+);
+
+function OscAddressInput(props: {
+  testID: string;
+  accessibilityLabel: string;
+  disabled?: boolean;
+  value: string;
+  onChange: (address: string, type?: OscParameterType) => void;
+}) {
+  return (
+    <If
+      when={avatarAddresses().length > 0 && !props.disabled}
+      else={
+        <Input
+          testID={props.testID}
+          size="sm"
+          disabled={props.disabled}
+          accessibilityLabel={props.accessibilityLabel}
+          placeholder="/avatar/parameters/Example"
+          value={props.value}
+          onChange={(e) => props.onChange(e.value)}
+        />
+      }
+    >
+      <Combobox
+        inputTestID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        placeholder="/avatar/parameters/Example"
+        items={avatarAddresses()}
+        query={props.value}
+        onQueryChange={(e) => props.onChange(e.query)}
+        onChange={(e) => {
+          const address = e.value[0];
+          const param = currentAvatarContext()?.parameters.find((p) => p.address === address);
+          if (param) props.onChange(address, param.type === "Bool" ? "Boolean" : param.type);
+        }}
+        inputClass={`${fieldSurface} ${fieldSize.sm} ${focusRing} min-w-0 flex-1 placeholder:text-muted-foreground caret-ring`}
+        popupClass={`${popupSurface} ${popupMotion} max-h-72 p-1`}
+        popupStartingClass={popupEnter}
+        popupEndingClass={popupExit}
+        listClass="gap-0.5"
+        itemClass="rounded-sm px-2.5 py-1.5 text-(length:--type-sm) text-popover-foreground focus:bg-accent focus:text-accent-foreground active:opacity-80"
+      />
+    </If>
+  );
+}
 
 let nextEntryId = 1;
 function allocId(): number {
@@ -217,6 +282,21 @@ function computeSimpleDiagnostics(entries: readonly EditorActionEntry[]): {
  */
 export function OscScriptEditor(props: OscScriptEditorProps) {
   const editorMode = signal<EditorMode>("SIMPLE");
+  const owner = props.testIDPrefix;
+  const eligibleForHelp = computed(() =>
+    !props.readOnly && editorMode() === "SIMPLE" && !currentAvatarContext() &&
+    !vrchatProcessActive() && !hasOneTimeFlag(AUTOCOMPLETE_INFO)
+  );
+  effect(() => {
+    if (!eligibleForHelp()) return;
+    const timer = setTimeout(() => {
+      if (!autocompleteDialogOwner()) autocompleteDialogOwner.set(owner);
+    }, 1000);
+    cleanup(() => {
+      clearTimeout(timer);
+      if (autocompleteDialogOwner() === owner) autocompleteDialogOwner.set(null);
+    });
+  });
   const serializedProp = computed(() =>
     props.script ? serializeOscScriptToCode(props.script) : ""
   );
@@ -383,11 +463,16 @@ export function OscScriptEditor(props: OscScriptEditorProps) {
     commitActions(draft().actions.filter((entry) => entry.id !== id));
   };
 
-  const handleUpdateCommandAddress = (id: number, address: string) => {
+  const handleUpdateCommandAddress = (id: number, address: string, type?: OscParameterType) => {
     commitActions(
-      draft().actions.map((entry) =>
-        entry.id === id && entry.type === "COMMAND" ? { ...entry, address } : entry
-      )
+      draft().actions.map((entry) => {
+        if (entry.id !== id || entry.type !== "COMMAND") return entry;
+        const first = entry.parameters[0];
+        if (!type || !first || first.type === type) return { ...entry, address };
+        const parameters = entry.parameters.slice();
+        parameters[0] = { ...first, type, value: DEFAULT_PARAM_VALUES[type] };
+        return { ...entry, address, parameters };
+      })
     );
   };
 
@@ -467,6 +552,23 @@ export function OscScriptEditor(props: OscScriptEditorProps) {
 
   return (
     <View testID={`${props.testIDPrefix}-root`} class="gap-3">
+      <If when={eligibleForHelp() && autocompleteDialogOwner() === owner}>
+        <Dialog
+          open
+          testID="osc-autocomplete-help"
+          title={t(`misc.oneTimeFlagDialogs.${AUTOCOMPLETE_INFO}.title`)}
+          description={t(`misc.oneTimeFlagDialogs.${AUTOCOMPLETE_INFO}.message`)}
+          closeOnEscape={false}
+          closeOnBackdropPress={false}
+          footer={
+            <Button
+              testID="osc-autocomplete-acknowledge"
+              label={t("misc.oneTimeFlagDialogs.acknowledge")}
+              onPress={() => setOneTimeFlag(AUTOCOMPLETE_INFO)}
+            />
+          }
+        />
+      </If>
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <View class="flex-row flex-wrap items-center gap-2">
           <SegmentedControl<EditorMode>
@@ -526,6 +628,11 @@ export function OscScriptEditor(props: OscScriptEditorProps) {
         </View>
 
         <View class="flex-row flex-wrap items-center gap-2">
+          <If when={!props.readOnly && editorMode() === "SIMPLE" && !currentAvatarContext()}>
+            <View tooltip={<Tooltip label={t("comp.osc-script-simple-editor.vrchatAutofillInfo")} />}>
+              <Icon name="info" size={16} tone="muted-foreground" />
+            </View>
+          </If>
           <If when={!props.readOnly}>
             <If when={editorMode() === "CODE"}>
               <Button
@@ -624,14 +731,12 @@ export function OscScriptEditor(props: OscScriptEditorProps) {
 
                       <If when={entry().type === "COMMAND"}>
                         <View class="gap-2">
-                          <Input
+                          <OscAddressInput
                             testID={`${props.testIDPrefix}-cmd-${idx()}-address`}
-                            size="sm"
                             disabled={props.readOnly}
                             accessibilityLabel={`${props.testIDPrefix} action ${idx() + 1} address`}
-                            placeholder="/avatar/parameters/Example"
                             value={entry().type === "COMMAND" ? (entry() as Extract<EditorActionEntry, { type: "COMMAND" }>).address : ""}
-                            onChange={(e) => handleUpdateCommandAddress(entry().id, e.value)}
+                            onChange={(address, type) => handleUpdateCommandAddress(entry().id, address, type)}
                           />
 
                           <View class="gap-1.5">
@@ -796,13 +901,17 @@ export function OscScriptEditor(props: OscScriptEditorProps) {
                   />
                 </View>
                 <View class="min-w-48 flex-1">
-                  <Input
+                  <OscAddressInput
                     testID={`${props.testIDPrefix}-quick-address`}
-                    size="sm"
                     accessibilityLabel={`${props.testIDPrefix} OSC address`}
-                    placeholder="/avatar/parameters/Example"
                     value={quickAddress()}
-                    onChange={(e) => quickAddress.set(e.value)}
+                    onChange={(address, type) => {
+                      quickAddress.set(address);
+                      if (type && type !== quickParamType()) {
+                        quickParamType.set(type);
+                        quickParamValue.set(DEFAULT_PARAM_VALUES[type]);
+                      }
+                    }}
                   />
                 </View>
                 <Button
