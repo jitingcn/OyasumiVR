@@ -1,4 +1,4 @@
-import { computed, Image, openUrl, signal, Text, View } from "nsh";
+import { computed, Image, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import appIcon150 from "../../../assets/images/icon_150x150.png";
 import steamIcon from "../../../assets/images/steam_icon.png";
@@ -257,37 +257,18 @@ export function SettingsUpdatesPage(_props: SettingsPageProps) {
           </View>
 
           <If when={cardState() === "available" && availableUpdate() !== null}>
-            <If
-              when={availableUpdate()?.canInstall !== false}
-              else={
-                <Button
-                  testID="updates-open-url-btn"
-                  variant="primary"
-                  size="sm"
-                  icon="external-link"
-                  label={t("settings.updates.install", {
-                    version: availableUpdate()?.version ?? "",
-                  })}
-                  onPress={() => {
-                    const url = availableUpdate()?.url;
-                    if (url) void openUrl(url).catch(() => undefined);
-                  }}
-                />
+            <Button
+              testID={availableUpdate()?.canInstall ? "updates-install-btn" : "updates-open-url-btn"}
+              variant="primary"
+              size="sm"
+              icon={availableUpdate()?.canInstall ? "download" : "external-link"}
+              label={
+                availableUpdate()?.canInstall
+                  ? t("settings.updates.install", { version: availableUpdate()?.version ?? "" })
+                  : t("shared.modals.open")
               }
-            >
-              <Button
-                testID="updates-install-btn"
-                variant="primary"
-                size="sm"
-                icon="download"
-                label={t("settings.updates.install", {
-                  version: availableUpdate()?.version ?? "",
-                })}
-                onPress={() => {
-                  void downloadAndInstallAppUpdate();
-                }}
-              />
-            </If>
+              onPress={() => void downloadAndInstallAppUpdate()}
+            />
           </If>
 
           <If

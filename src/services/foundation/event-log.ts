@@ -7,11 +7,9 @@ import {
 } from "../../models";
 import { deepClone } from "../../utils/object-utils";
 import { appSettings } from "./app-settings";
-import { getStoreKey, setStoreKey } from "./store";
+import { clearStoreData, getStoreKey, persistEventLog } from "./store";
 
-const MAX_EVENT_LOG_ENTRIES = 1000;
-
-/** Full persisted `EventLog` signal (`event-log.dat`). */
+const MAX_LOG_AGE_MS = 48 * 60 * 60 * 1000;
 export const eventLog = signal<EventLog>(deepClone(EVENT_LOG_DEFAULT));
 
 /** Event log entries filtered by `appSettings().eventLogTypesHidden`, newest first. */
@@ -30,38 +28,43 @@ function generateEventId(): string {
   return `evt-${Date.now()}-${idCounter}`;
 }
 
-/** Loads persisted event log entries from `event-log.dat`. */
 export function initEventLog(): EventLog {
   const loaded = getStoreKey<EventLog>("event_log", "EVENT_LOG", EVENT_LOG_DEFAULT);
-  const normalized: EventLog = {
-    version: 6,
-    logs: Array.isArray(loaded.logs) ? loaded.logs.slice(0, MAX_EVENT_LOG_ENTRIES) : [],
-  };
-  eventLog.set(normalized);
-  return normalized;
+  const cutoff = Date.now() - MAX_LOG_AGE_MS;
+  const logs = loaded.logs.filter((entry) => entry?.time >= cutoff);
+  if (logs.length !== loaded.logs.length) {
+    loaded.logs = logs;
+    persistEventLog(loaded);
+  }
+  eventLog.set(loaded);
+  return loaded;
 }
 
-/** Prepends a timestamped event log entry, enforces the ring buffer limit, and persists. */
 export function logEvent(draft: EventLogDraft): EventLogEntry {
   const entry = {
     ...draft,
     id: generateEventId(),
     time: Date.now(),
   } as EventLogEntry;
-  const next: EventLog = {
-    version: 6,
-    logs: [entry, ...eventLog().logs].slice(0, MAX_EVENT_LOG_ENTRIES),
-  };
+  const cutoff = entry.time - MAX_LOG_AGE_MS;
+  const next: EventLog = { version: EVENT_LOG_DEFAULT.version, logs: [entry] };
+  for (const previous of eventLog().logs) {
+    if (previous.time >= cutoff) next.logs.push(previous);
+  }
+  persistEventLog(next);
   eventLog.set(next);
-  setStoreKey("event_log", "EVENT_LOG", next);
   return entry;
 }
 
-/** Clears all entries from the event log and persists immediately. */
-export function clearEventLog(): void {
-  const empty: EventLog = { version: 6, logs: [] };
+export async function clearEventLog(): Promise<void> {
+  const empty = deepClone(EVENT_LOG_DEFAULT);
   eventLog.set(empty);
-  setStoreKey("event_log", "EVENT_LOG", empty, { immediate: true });
+  try {
+    await clearStoreData("event_log");
+  } catch (error) {
+    if (eventLog() === empty) initEventLog();
+    throw error;
+  }
 }
 
 /** Resets in-memory event log state between tests. */

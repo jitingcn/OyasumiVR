@@ -1,6 +1,5 @@
 import { effect, signal, untracked } from "nsh";
 import type { OpenVRStatus } from "../../models";
-import { sleep } from "../../utils/promise-utils";
 import { appSettings, dismissToast, showToast } from "../foundation";
 import { onOpenvrStatusChange, openvrStatus } from "./openvr";
 import {
@@ -14,7 +13,7 @@ const DEFAULT_QUIT_GRACE_PERIOD_MS = 10_000;
 export const quitWithSteamvrPending = signal<boolean>(false);
 
 let gracePeriodMs = DEFAULT_QUIT_GRACE_PERIOD_MS;
-let generation = 0;
+let graceTimer: ReturnType<typeof setTimeout> | null = null;
 let ignoreNextSteamvrStop = false;
 let activeToastId: string | null = null;
 let lastEnabled = false;
@@ -23,19 +22,26 @@ let initialized = false;
 let effectRegistered = false;
 const activeEpoch = signal(0);
 
-function isCurrent(runGeneration: number): boolean {
-  return (
-    quitWithSteamvrPending() &&
-    appSettings().quitWithSteamVR &&
-    generation === runGeneration
-  );
+function finishPendingQuit(): void {
+  if (
+    graceTimer !== null ||
+    !quitWithSteamvrPending() ||
+    !appSettings().quitWithSteamVR ||
+    shutdownSequenceStage() !== "IDLE" ||
+    openvrStatus() !== "INACTIVE"
+  ) return;
+  cancelPendingQuitWithSteamvr();
+  requestQuit();
 }
 
 export function cancelPendingQuitWithSteamvr(message?: string): void {
   const wasPending = quitWithSteamvrPending();
   if (!wasPending && !message) return;
   quitWithSteamvrPending.set(false);
-  generation += 1;
+  if (graceTimer !== null) {
+    clearTimeout(graceTimer);
+    graceTimer = null;
+  }
 
   if (activeToastId !== null) {
     dismissToast(activeToastId);
@@ -51,15 +57,9 @@ export function cancelPendingQuitWithSteamvr(message?: string): void {
   }
 }
 
-async function scheduleQuit(): Promise<void> {
-  if (!appSettings().quitWithSteamVR) return;
-  const runGeneration = ++generation;
+function scheduleQuit(): void {
+  if (!appSettings().quitWithSteamVR || quitWithSteamvrPending()) return;
   quitWithSteamvrPending.set(true);
-
-  if (activeToastId !== null) {
-    dismissToast(activeToastId);
-    activeToastId = null;
-  }
 
   if (gracePeriodMs > 0) {
     activeToastId = showToast("SteamVR stopped", {
@@ -67,24 +67,13 @@ async function scheduleQuit(): Promise<void> {
       tone: "warning",
       timeout: gracePeriodMs,
     });
-    await sleep(gracePeriodMs);
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      finishPendingQuit();
+    }, gracePeriodMs);
+  } else {
+    finishPendingQuit();
   }
-  if (!isCurrent(runGeneration)) return;
-
-  while (isCurrent(runGeneration)) {
-    if (shutdownSequenceStage() === "IDLE" && openvrStatus() === "INACTIVE") {
-      break;
-    }
-    await sleep(50);
-  }
-  if (!isCurrent(runGeneration)) return;
-
-  if (activeToastId !== null) {
-    dismissToast(activeToastId);
-    activeToastId = null;
-  }
-  quitWithSteamvrPending.set(false);
-  requestQuit();
 }
 
 function handleOpenvrStatusTransition(current: OpenVRStatus, previous: OpenVRStatus): void {
@@ -100,7 +89,7 @@ function handleOpenvrStatusTransition(current: OpenVRStatus, previous: OpenVRSta
   ignoreNextSteamvrStop = false;
   if (previous !== "INITIALIZED" || suppress) return;
 
-  void scheduleQuit();
+  scheduleQuit();
 }
 
 function handleShutdownSequenceCancelled(): void {
@@ -123,13 +112,14 @@ function ensureSettingsEffect(): void {
     if (activeEpoch() === 0) return;
     const enabled = appSettings().quitWithSteamVR;
     const stage = shutdownSequenceStage();
+    const stopped = openvrStatus() === "INACTIVE";
     untracked(() => {
       if (lastEnabled && !enabled) {
         queueMicrotask(() => cancelPendingQuitWithSteamvr());
       }
       lastEnabled = enabled;
-      if (stage !== "IDLE") {
-        ignoreNextSteamvrStop = false;
+      if (stage === "IDLE" && stopped && quitWithSteamvrPending()) {
+        queueMicrotask(finishPendingQuit);
       }
     });
   });
@@ -154,16 +144,11 @@ export function resetQuitWithSteamvrForTest(): void {
   activeEpoch.set(0);
   initialized = false;
   gracePeriodMs = DEFAULT_QUIT_GRACE_PERIOD_MS;
-  generation += 1;
   ignoreNextSteamvrStop = false;
   lastEnabled = false;
-  if (activeToastId !== null) {
-    dismissToast(activeToastId);
-    activeToastId = null;
-  }
+  cancelPendingQuitWithSteamvr();
   for (const unsub of unsubscribers) {
     unsub();
   }
   unsubscribers = [];
-  quitWithSteamvrPending.set(false);
 }

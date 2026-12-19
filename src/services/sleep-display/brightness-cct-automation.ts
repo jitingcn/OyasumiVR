@@ -1,4 +1,4 @@
-import { computed, signal } from "nsh";
+import { computed, effect, signal, untracked } from "nsh";
 import type {
   BrightnessAutomationsConfig,
   BrightnessEvent,
@@ -115,27 +115,22 @@ export function isCctTransitionActive(automation: BrightnessEvent): boolean {
 
 let sunriseSunsetLookup: Promise<[string, string]> | null = null;
 let hmdConnectTimer: ReturnType<typeof setTimeout> | null = null;
-let sunRefreshTimer: ReturnType<typeof setInterval> | null = null;
-let missingCheckDelayTimer: ReturnType<typeof setTimeout> | null = null;
-let missingCheckTimer: ReturnType<typeof setInterval> | null = null;
+const sunOptions = signal<BrightnessCctAutomationInitOptions | null>(null);
+let observingSun = false;
+const needsDaylight = computed(() => {
+  const { AT_SUNRISE: sunrise, AT_SUNSET: sunset } = automationConfigs().BRIGHTNESS_AUTOMATIONS;
+  if (!sunrise.enabled && !sunset.enabled) return false;
+  // HMD connect uses the other end of the day even when only one rule is enabled.
+  return !sunrise.enabled || !sunset.enabled || sunrise.autoUpdateTime || sunset.autoUpdateTime ||
+    sunrise.activationTime === null || sunset.activationTime === null;
+});
 
 function clearAutomationTimers(): void {
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;
   }
-  if (sunRefreshTimer !== null) {
-    clearInterval(sunRefreshTimer);
-    sunRefreshTimer = null;
-  }
-  if (missingCheckDelayTimer !== null) {
-    clearTimeout(missingCheckDelayTimer);
-    missingCheckDelayTimer = null;
-  }
-  if (missingCheckTimer !== null) {
-    clearInterval(missingCheckTimer);
-    missingCheckTimer = null;
-  }
+  sunOptions.set(null);
 }
 
 function timeToSeconds(timeStr: string): number | null {
@@ -510,10 +505,12 @@ export async function updateSunriseSunsetTimes(): Promise<[string, string] | nul
     const [sunrise, sunset] = await fetchSunriseSunsetTimes();
     const config = automationConfigs().BRIGHTNESS_AUTOMATIONS;
     const patch: Partial<BrightnessAutomationsConfig> = {};
-    if (config.AT_SUNRISE.autoUpdateTime) {
+    if ((config.AT_SUNRISE.autoUpdateTime || config.AT_SUNRISE.activationTime === null) &&
+        config.AT_SUNRISE.activationTime !== sunrise) {
       patch.AT_SUNRISE = { ...config.AT_SUNRISE, activationTime: sunrise };
     }
-    if (config.AT_SUNSET.autoUpdateTime) {
+    if ((config.AT_SUNSET.autoUpdateTime || config.AT_SUNSET.activationTime === null) &&
+        config.AT_SUNSET.activationTime !== sunset) {
       patch.AT_SUNSET = { ...config.AT_SUNSET, activationTime: sunset };
     }
     if (patch.AT_SUNRISE || patch.AT_SUNSET) {
@@ -525,30 +522,30 @@ export async function updateSunriseSunsetTimes(): Promise<[string, string] | nul
   }
 }
 
-async function fillMissingSunriseSunsetTimes(): Promise<void> {
-  const initial = automationConfigs().BRIGHTNESS_AUTOMATIONS;
-  if (initial.AT_SUNRISE.activationTime !== null && initial.AT_SUNSET.activationTime !== null) {
-    return;
-  }
-  if (!autoSunriseTime() || !autoSunsetTime()) {
-    if (sunriseSunsetLookup) return;
-    try {
-      await fetchSunriseSunsetTimes();
-    } catch {
-      return;
-    }
-  }
-  const latest = automationConfigs().BRIGHTNESS_AUTOMATIONS;
-  const patch: Partial<BrightnessAutomationsConfig> = {};
-  if (latest.AT_SUNRISE.activationTime === null && autoSunriseTime() !== null) {
-    patch.AT_SUNRISE = { ...latest.AT_SUNRISE, activationTime: autoSunriseTime() };
-  }
-  if (latest.AT_SUNSET.activationTime === null && autoSunsetTime() !== null) {
-    patch.AT_SUNSET = { ...latest.AT_SUNSET, activationTime: autoSunsetTime() };
-  }
-  if (patch.AT_SUNRISE || patch.AT_SUNSET) {
-    updateAutomationConfig("BRIGHTNESS_AUTOMATIONS", patch);
-  }
+function observeDaylight(): void {
+  if (observingSun) return;
+  observingSun = true;
+  effect(() => {
+    const options = sunOptions();
+    if (!options || !needsDaylight()) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const refreshMs = options.refreshIntervalMs ?? DEFAULT_SUN_REFRESH_INTERVAL_MS;
+    const retryMs = options.missingCheckIntervalMs ?? DEFAULT_MISSING_CHECK_INTERVAL_MS;
+    const delayMs = options.missingCheckDelayMs ?? DEFAULT_MISSING_CHECK_DELAY_MS;
+    const refresh = async () => {
+      const times = await updateSunriseSunsetTimes();
+      if (stopped) return;
+      const nextMs = times ? refreshMs : retryMs || refreshMs;
+      if (nextMs > 0) timer = setTimeout(refresh, nextMs);
+    };
+    if (options.fetchOnInit !== false) untracked(() => void refresh());
+    else if (delayMs || retryMs || refreshMs) timer = setTimeout(refresh, delayMs || retryMs || refreshMs);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  });
 }
 
 export function initBrightnessCctAutomationService(
@@ -558,10 +555,8 @@ export function initBrightnessCctAutomationService(
   const releaseBridge = acquireDisplayRuntimeBridge();
   const hmdConnectDebounceMs =
     options?.hmdConnectDebounceMs ?? DEFAULT_HMD_CONNECT_DEBOUNCE_MS;
-  const refreshIntervalMs = options?.refreshIntervalMs ?? DEFAULT_SUN_REFRESH_INTERVAL_MS;
-  const missingCheckIntervalMs =
-    options?.missingCheckIntervalMs ?? DEFAULT_MISSING_CHECK_INTERVAL_MS;
-  const missingCheckDelayMs = options?.missingCheckDelayMs ?? DEFAULT_MISSING_CHECK_DELAY_MS;
+  observeDaylight();
+  sunOptions.set(options ?? {});
 
   let lastHmdIndex: number | null =
     openVrDevices().find((d) => d.class === "HMD" && d.isConnected)?.index ?? null;
@@ -607,30 +602,6 @@ export function initBrightnessCctAutomationService(
       void evaluateSunriseSunsetTick(resolveCronDate(payload));
     }),
   ];
-
-  if (options?.fetchOnInit !== false) {
-    void updateSunriseSunsetTimes();
-  }
-  if (refreshIntervalMs > 0) {
-    sunRefreshTimer = setInterval(() => {
-      void updateSunriseSunsetTimes();
-    }, refreshIntervalMs);
-  }
-  if (missingCheckDelayMs > 0) {
-    missingCheckDelayTimer = setTimeout(() => {
-      missingCheckDelayTimer = null;
-      void fillMissingSunriseSunsetTimes();
-      if (missingCheckIntervalMs > 0) {
-        missingCheckTimer = setInterval(() => {
-          void fillMissingSunriseSunsetTimes();
-        }, missingCheckIntervalMs);
-      }
-    }, missingCheckDelayMs);
-  } else if (missingCheckIntervalMs > 0) {
-    missingCheckTimer = setInterval(() => {
-      void fillMissingSunriseSunsetTimes();
-    }, missingCheckIntervalMs);
-  }
 
   return () => {
     clearAutomationTimers();

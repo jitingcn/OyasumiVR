@@ -19,18 +19,15 @@ pub fn set_afterburner_profile(
     };
     // Verify executable existing
     let path = Path::new(exe_path.as_str());
-    if !path.exists() || !path.is_file() {
+    if !path.is_file() {
         warn!(
             "[Afterburner] MSI Afterburner could not be found at the provided location ({})",
-            exe_path.clone()
+            exe_path
         );
         return Err(SetMsiAfterburnerProfileError::ExeNotFound);
     }
     // Verify executable signature
-    let verification_result = verify_afterburner_signature(exe_path.clone());
-    if verification_result.is_err() {
-        return Err(verification_result.err().unwrap());
-    }
+    verify_afterburner_signature(&exe_path)?;
     // Determine parameters
     let param = if index > 0 {
         format!("-Profile{index}")
@@ -45,14 +42,14 @@ pub fn set_afterburner_profile(
                 "[Afterburner] Could not run MSI Afterburner (EXE_CANNOT_EXECUTE): {}",
                 e
             );
-            return Err(SetMsiAfterburnerProfileError::ExeNotFound);
+            return Err(SetMsiAfterburnerProfileError::ExeCannotExecute);
         }
     };
     Ok(())
 }
 
-fn verify_afterburner_signature(exe_path: String) -> Result<(), SetMsiAfterburnerProfileError> {
-    let signature = match CodeSigned::new(exe_path.clone()) {
+fn verify_afterburner_signature(exe_path: &str) -> Result<(), SetMsiAfterburnerProfileError> {
+    let signature = match CodeSigned::new(exe_path.to_owned()) {
         Ok(signature) => signature,
         Err(_) => {
             warn!("[Afterburner] Executable at the path provided ({}) could not be verified with a signature.", exe_path);

@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { openUrl, signal } from "nsh";
 import {
   checkForUpdate as nshCheckForUpdate,
   downloadUpdate as nshDownloadUpdate,
@@ -9,7 +9,8 @@ import {
   type UpdateCheckOptions,
   type UpdateProgress,
 } from "nsh/updater";
-import { runtimeInfo, showToast } from "../foundation";
+import { t } from "../../i18n";
+import { flushPendingStores, runtimeInfo, showToast } from "../foundation";
 
 export type UpdateStatus =
   | "idle"
@@ -27,15 +28,14 @@ export const availableUpdate = signal<AppUpdate | null>(null);
 export const updateProgress = signal<UpdateProgress | null>(null);
 export const updateError = signal<string | null>(null);
 
-let checkedOnce = false;
+export const updatePromptVersion = signal<string | null>(null);
 let pendingInstall: Promise<void> | null = null;
 let retryInterval: ReturnType<typeof setInterval> | null = null;
 let weeklyInterval: ReturnType<typeof setInterval> | null = null;
 let initialized = false;
 
 export function isUpdaterSupportedFlavour(): boolean {
-  const flavour = runtimeInfo().flavour;
-  return flavour !== "Steam" && flavour !== "Dev";
+  return runtimeInfo().flavour === "Standalone";
 }
 
 export async function checkForAppUpdate(options?: {
@@ -45,16 +45,24 @@ export async function checkForAppUpdate(options?: {
   if (!isUpdaterSupportedFlavour()) {
     updateStatus.set("disabled");
     availableUpdate.set(null);
-    checkedOnce = true;
     return null;
+  }
+  if (pendingInstall || ["checking", "downloading", "installing", "ready"].includes(updateStatus())) {
+    return availableUpdate();
   }
 
   updateStatus.set("checking");
   updateError.set(null);
   try {
     const found = await nshCheckForUpdate(options?.checkOptions ?? null);
-    checkedOnce = true;
+    if (retryInterval !== null) {
+      clearInterval(retryInterval);
+      retryInterval = null;
+    }
     availableUpdate.set(found);
+    if (!options?.reportFailure && found?.version !== updatePromptVersion()) {
+      updatePromptVersion.set(found?.version ?? null);
+    }
     updateStatus.set(found ? "available" : "upToDate");
     return found;
   } catch (err) {
@@ -62,7 +70,7 @@ export async function checkForAppUpdate(options?: {
     updateError.set(message);
     updateStatus.set("error");
     if (options?.reportFailure) {
-      showToast("Update check failed", {
+      showToast(t("toasts.update.checkFailed.title"), {
         description: message,
         tone: "destructive",
         timeout: 6000,
@@ -72,10 +80,23 @@ export async function checkForAppUpdate(options?: {
   }
 }
 
+function installationFailed(err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  updateError.set(message);
+  updateStatus.set("error");
+  showToast(t("toasts.update.installFailed.title"), {
+    description: message,
+    tone: "destructive",
+    timeout: 6000,
+  });
+}
+
 export async function downloadAppUpdate(
   options?: DownloadUpdateOptions
 ): Promise<boolean> {
-  if (!isUpdaterSupportedFlavour() || !availableUpdate()) return false;
+  if (!isUpdaterSupportedFlavour() || !availableUpdate()?.canInstall || updateStatus() !== "available") {
+    return false;
+  }
   updateStatus.set("downloading");
   updateError.set(null);
   updateProgress.set({ received: 0, total: null });
@@ -89,18 +110,19 @@ export async function downloadAppUpdate(
     updateStatus.set("ready");
     return true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    updateError.set(message);
-    updateStatus.set("error");
+    installationFailed(err);
     return false;
   }
 }
 
 export async function installAppUpdate(options?: { onQuit?: boolean }): Promise<boolean> {
-  if (!isUpdaterSupportedFlavour() || !availableUpdate()) return false;
+  if (!isUpdaterSupportedFlavour() || !availableUpdate()?.canInstall || updateStatus() !== "ready") {
+    return false;
+  }
   updateStatus.set("installing");
   updateError.set(null);
   try {
+    await flushPendingStores();
     if (options?.onQuit) {
       await nshInstallOnQuit();
       updateStatus.set("ready");
@@ -109,14 +131,7 @@ export async function installAppUpdate(options?: { onQuit?: boolean }): Promise<
     }
     return true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    updateError.set(message);
-    updateStatus.set("error");
-    showToast("Update installation failed", {
-      description: message,
-      tone: "destructive",
-      timeout: 6000,
-    });
+    installationFailed(err);
     return false;
   }
 }
@@ -127,8 +142,13 @@ export function downloadAndInstallAppUpdate(options?: {
 }): Promise<void> {
   if (pendingInstall) return pendingInstall;
   pendingInstall = (async () => {
-    const downloaded = await downloadAppUpdate(options?.downloadOptions);
-    if (!downloaded) return;
+    const update = availableUpdate();
+    if (!update || !isUpdaterSupportedFlavour()) return;
+    if (!update.canInstall) {
+      await openUrl(update.url).catch(installationFailed);
+      return;
+    }
+    if (updateStatus() !== "ready" && !(await downloadAppUpdate(options?.downloadOptions))) return;
     await installAppUpdate({ onQuit: options?.onQuit });
   })().finally(() => {
     pendingInstall = null;
@@ -153,9 +173,7 @@ export async function initUpdaterService(options?: {
       void checkForAppUpdate();
     }, 1000 * 3600 * 24 * 7);
     retryInterval = setInterval(() => {
-      if (!checkedOnce) {
-        void checkForAppUpdate();
-      }
+      void checkForAppUpdate();
     }, 1000 * 60 * 10);
   }
 
@@ -166,7 +184,7 @@ export async function initUpdaterService(options?: {
 
 export function resetUpdaterForTest(): void {
   initialized = false;
-  checkedOnce = false;
+  updatePromptVersion.set(null);
   pendingInstall = null;
   if (retryInterval !== null) {
     clearInterval(retryInterval);

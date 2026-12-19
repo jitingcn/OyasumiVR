@@ -59,6 +59,24 @@ impl TrackedPose {
     }
 }
 
+pub(super) fn dashboard_poses(
+    indices: [u32; 2],
+    sample: impl FnOnce(&mut [TrackedPose]),
+) -> (Option<Matrix>, [Option<Matrix>; 2]) {
+    let hands = indices.map(|idx| {
+        (1..super::MAX_TRACKED_DEVICES as u32)
+            .contains(&idx)
+            .then_some(idx as usize)
+    });
+    let last = hands.into_iter().flatten().max().unwrap_or(0);
+    let mut poses: [TrackedPose; super::MAX_TRACKED_DEVICES] =
+        std::array::from_fn(|_| TrackedPose::default());
+    sample(&mut poses[..=last]);
+    let head = poses[0].matrix().copied();
+    let hands = hands.map(|idx| poses[idx?].matrix_running_ok().copied());
+    (head, hands)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Hand {
     pub tip: Matrix,
@@ -255,6 +273,30 @@ impl Hand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_uses_one_snapshot_and_rejects_invalid_hand_tracking() {
+        let head = [[1.0; 4]; 3];
+        let right = [[2.0; 4]; 3];
+        let (hmd, hands) = dashboard_poses([4, 2], |poses| {
+            for pose in poses.iter_mut() {
+                pose.valid = true;
+                pose.connected = true;
+            }
+            poses[0].transform = head;
+            poses[2].transform = right;
+            poses[2].result = TRACKING_RESULT_RUNNING_OK;
+        });
+        assert_eq!(hmd, Some(head));
+        assert_eq!(hands, [None, Some(right)]);
+
+        let (_, missing) = dashboard_poses([0, u32::MAX], |poses| {
+            poses[0].valid = true;
+            poses[0].connected = true;
+            poses[0].result = TRACKING_RESULT_RUNNING_OK;
+        });
+        assert_eq!(missing, [None, None]);
+    }
 
     #[test]
     fn menu_requires_a_fresh_press_after_startup_or_input_loss() {

@@ -91,10 +91,7 @@ export function SystemMicMuteAutomationsPage() {
   );
 
   const updateConfig = (patch: Partial<SystemMicMuteAutomationsConfig>) => {
-    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-      enabled: true,
-      ...patch,
-    });
+    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", patch);
   };
 
   effect(() => {
@@ -709,12 +706,7 @@ export function SystemMicMuteAutomationsPage() {
                 description={t("systemMicMuteAutomations.controllerBinding.mode.description")}
                 onResetDefault={
                   config().controllerBindingBehavior !== defaults.controllerBindingBehavior
-                    ? () => {
-                        setDefaultMicControllerBehavior(defaults.controllerBindingBehavior);
-                        updateConfig({
-                          controllerBindingBehavior: defaults.controllerBindingBehavior,
-                        });
-                      }
+                    ? () => setDefaultMicControllerBehavior(defaults.controllerBindingBehavior)
                     : undefined
                 }
               >
@@ -728,7 +720,6 @@ export function SystemMicMuteAutomationsPage() {
                   onChange={(e) => {
                     if (e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
                       setDefaultMicControllerBehavior(e.value);
-                      updateConfig({ controllerBindingBehavior: e.value });
                     }
                   }}
                 />

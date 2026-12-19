@@ -1,4 +1,4 @@
-import { computed, effect, signal, untracked } from "nsh";
+import { computed, effect, signal } from "nsh";
 import {
   SET_BRIGHTNESS_OR_CCT_OPTIONS_DEFAULTS,
   type SetBrightnessOrCCTOptions,
@@ -11,6 +11,7 @@ import { BrightnessTransitionTask, createTransitionTracker } from "./brightness-
 import {
   activeHardwareBrightnessDriver,
   cancelHardwareBrightnessTransition,
+  getLastAdoptedHardwareBrightness,
   hardwareBrightness,
   hardwareBrightnessBounds,
   onHardwareBrightnessAdopted,
@@ -95,13 +96,10 @@ function ensureModeEffect(): void {
   effect(() => {
     if (activeEpoch() === 0) return;
     const nextAdvanced = brightnessAdvancedMode();
-    untracked(() => {
-      if (lastObservedAdvancedMode === null) {
-        lastObservedAdvancedMode = nextAdvanced;
-        return;
-      }
-      if (nextAdvanced !== lastObservedAdvancedMode) {
-        lastObservedAdvancedMode = nextAdvanced;
+    if (nextAdvanced === lastObservedAdvancedMode) return;
+    lastObservedAdvancedMode = nextAdvanced;
+    queueMicrotask(() => {
+      if (activeEpoch() && nextAdvanced === brightnessAdvancedMode()) {
         void applyAdvancedModeChange(nextAdvanced);
       }
     });
@@ -110,7 +108,7 @@ function ensureModeEffect(): void {
 
 async function adoptHardwareBrightness(adopted: AdoptedBrightness): Promise<void> {
   if (brightnessAdvancedMode() || activeSimpleBrightnessTransition() !== null) return;
-  if (!activeHardwareBrightnessDriver()?.pushesBrightnessChanges) return;
+  if (!activeHardwareBrightnessDriver()) return;
   if (settingBrightness > 0) {
     deferredAdoption = adopted;
     return;
@@ -323,8 +321,8 @@ export function initSimpleBrightnessService(): () => void {
     onHardwareBrightnessDriverChange((driver) => {
       if (driver) lastDriver = driver;
     }),
-    onHardwareBrightnessAvailabilityChange(() => {
-      if (brightnessAdvancedMode()) return;
+    onHardwareBrightnessAvailabilityChange((available) => {
+      if (available || brightnessAdvancedMode()) return;
       if ((activeHardwareBrightnessDriver() ?? lastDriver)?.pushesBrightnessChanges) return;
       void setSimpleBrightness(simpleBrightness(), {
         cancelActiveTransition: true,
@@ -335,6 +333,9 @@ export function initSimpleBrightnessService(): () => void {
       void adoptHardwareBrightness(adopted);
     }),
   ];
+
+  const initial = getLastAdoptedHardwareBrightness();
+  if (initial) void adoptHardwareBrightness(initial);
 
   return () => {
     for (const unsub of unsubs) unsub();

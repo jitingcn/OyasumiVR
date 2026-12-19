@@ -3320,6 +3320,10 @@
     "sleepMode": "Mode sommeil"
   },
   "toasts": {
+    "clearEventLogFailed": "Impossible de vider le journal des événements.",
+    "exitFailed": "Impossible d’enregistrer les modifications avant de quitter. Vérifiez l’espace disque et réessayez.",
+    "hotkeyUnavailable": "Impossible d’enregistrer {shortcut}. Ce raccourci est peut-être déjà utilisé.",
+    "startupFailed": "Certains services n’ont pas démarré. Redémarrez OyasumiVR pour réessayer.",
     "clipboard": {
       "copied": "Copié dans le presse-papiers",
       "failed": "Impossible de copier dans le presse-papiers",

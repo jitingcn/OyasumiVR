@@ -1017,7 +1017,6 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     onChange={(event) =>
                       updateAutomationConfig("SLEEP_MODE_ENABLE_AT_TIME", {
                         enabled: event.checked,
-                        time: enableAtTime().time ?? "23:00",
                       })
                     }
                   />
@@ -1028,7 +1027,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       <TimeInput
                         testID="enable-at-time-input"
                         accessibilityLabel={t("sleep-detection.enableAutomations.atTime")}
-                        value={enableAtTime().time ?? "23:00"}
+                        value={enableAtTime().time}
                         onChange={(event) =>
                           updateAutomationConfig("SLEEP_MODE_ENABLE_AT_TIME", {
                             time: event.value,
@@ -1466,7 +1465,6 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     onChange={(event) =>
                       updateAutomationConfig("SLEEP_MODE_DISABLE_AT_TIME", {
                         enabled: event.checked,
-                        time: disableAtTime().time ?? "07:00",
                       })
                     }
                   />
@@ -1477,7 +1475,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       <TimeInput
                         testID="disable-at-time-input"
                         accessibilityLabel={t("sleep-detection.disableAutomations.atTime")}
-                        value={disableAtTime().time ?? "07:00"}
+                        value={disableAtTime().time}
                         onChange={(event) =>
                           updateAutomationConfig("SLEEP_MODE_DISABLE_AT_TIME", {
                             time: event.value,
@@ -1521,7 +1519,6 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     onChange={(event) =>
                       updateAutomationConfig("SLEEP_MODE_DISABLE_AFTER_TIME", {
                         enabled: event.checked,
-                        duration: disableAfterTime().duration ?? "08:00",
                       })
                     }
                   />
@@ -1532,7 +1529,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       <TimeInput
                         testID="disable-after-time-input"
                         accessibilityLabel={t("sleep-detection.modals.disableAfterTime.time")}
-                        value={disableAfterTime().duration ?? "08:00"}
+                        value={disableAfterTime().duration}
                         onChange={(event) =>
                           updateAutomationConfig("SLEEP_MODE_DISABLE_AFTER_TIME", {
                             duration: event.value,

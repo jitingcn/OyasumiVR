@@ -132,8 +132,7 @@ fn run_elevated(parameters: &str) -> Result<(), String> {
     }
 }
 
-/// A staged sidecar stops about three seconds after the core exits, and holds its directory
-/// open until then.
+/// A staged sidecar holds its directory open until it exits.
 fn wait_for_staged_sidecars() {
     use sysinfo::{ProcessesToUpdate, System};
 
@@ -249,7 +248,7 @@ fn spawn_cleanup_helper(parent_pid: u32, token: &str) -> Result<u32, String> {
     Ok(child.id())
 }
 
-fn wait_for_process(process_id: u32) -> Result<(), String> {
+pub(super) fn wait_for_process(process_id: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
@@ -264,15 +263,16 @@ fn wait_for_process(process_id: u32) -> Result<(), String> {
         return Err(format!("cannot open parent process {process_id}: {error}"));
     }
     let wait = unsafe { WaitForSingleObject(handle, INFINITE) };
-    unsafe { CloseHandle(handle) };
-    if wait == WAIT_OBJECT_0 {
+    let result = if wait == WAIT_OBJECT_0 {
         Ok(())
     } else {
         Err(format!(
             "cannot wait for parent process {process_id}: {}",
             std::io::Error::last_os_error()
         ))
-    }
+    };
+    unsafe { CloseHandle(handle) };
+    result
 }
 
 fn remove_installation(dir: &Path, token: &str, user_sid: &str) -> Result<(), String> {

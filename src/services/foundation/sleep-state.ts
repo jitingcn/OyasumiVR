@@ -1,5 +1,6 @@
-import { signal } from "nsh";
-import type { SleepModeStatusChangeReason } from "../../models";
+import { computed, signal } from "nsh";
+import type { AutomationConfigs, SleepModeStatusChangeReason } from "../../models";
+import { automationConfigs } from "./automation-config";
 import { appSettings } from "./app-settings";
 import { logEvent } from "./event-log";
 import { getStoreKey, setStoreKey } from "./store";
@@ -22,8 +23,37 @@ export const sleepModeEnabledAt = signal<number | null>(null);
 /** Monotonic counter incremented whenever Sleep Preparation is triggered. */
 export const sleepPreparationCount = signal<number>(0);
 
-/** Whether at least one Sleep Preparation automation is configured/available. */
-export const sleepPreparationAvailable = signal<boolean>(true);
+export const SLEEP_PREPARATION_TIMEOUT_MS = 5_000;
+
+export function computeSleepPreparationAvailable(
+  configs: AutomationConfigs = automationConfigs()
+): boolean {
+  const devices = configs.DEVICE_POWER_AUTOMATIONS.turnOffDevicesOnSleepPreparation;
+  const mic = configs.SYSTEM_MIC_MUTE_AUTOMATIONS;
+  const run = configs.RUN_AUTOMATIONS;
+  return (
+    configs.CHANGE_STATUS_GENERAL_EVENTS.changeStatusOnSleepPreparation ||
+    configs.CHANGE_STATUS_GENERAL_EVENTS.changeStatusMessageOnSleepPreparation ||
+    devices.devices.length > 0 ||
+    devices.tagIds.length > 0 ||
+    devices.types.length > 0 ||
+    Boolean(configs.VRCHAT_AVATAR_AUTOMATIONS.onSleepPreparation) ||
+    (configs.OSC_GENERAL.onSleepPreparation?.commands.length ?? 0) > 0 ||
+    configs.AUTO_ACCEPT_INVITE_REQUESTS.presetOnSleepPreparation !== null ||
+    configs.BIGSCREEN_BEYOND_FAN_CONTROL.onSleepPreparation ||
+    configs.BIGSCREEN_BEYOND_RGB_CONTROL.onSleepPreparation ||
+    configs.BRIGHTNESS_AUTOMATIONS.SLEEP_PREPARATION.enabled ||
+    configs.AUDIO_DEVICE_AUTOMATIONS.onSleepPreparationAutomations.length > 0 ||
+    configs.VRCHAT_MIC_MUTE_AUTOMATIONS.onSleepPreparation !== "NONE" ||
+    mic.onSleepPreparationState !== "NONE" ||
+    configs.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepPreparation !== "DONT_CHANGE" ||
+    configs.FRAME_LIMIT_AUTOMATIONS.configs.some((c) => c.onSleepPreparation !== "DISABLED") ||
+    (mic.controllerBinding && mic.onSleepPreparationControllerBindingBehavior !== "NONE") ||
+    (run.enabled && run.onSleepPreparation && run.onSleepPreparationCommands.trim().length > 0)
+  );
+}
+
+export const sleepPreparationAvailable = computed(() => computeSleepPreparationAvailable());
 
 /** True during the brief post-trigger cooldown window matching upstream UI state. */
 export const sleepPreparationTimedOut = signal<boolean>(false);
@@ -126,10 +156,8 @@ export function toggleSleepMode(
   return true;
 }
 
-/** Triggers Sleep Preparation automations and sets a 10-second button cooldown. */
-export function triggerSleepPreparation(cooldownMs = 10_000): boolean {
-  if (sleepPreparationTimedOut()) return false;
-  sleepPreparationCount.update((n) => n + 1);
+export function triggerSleepPreparation(cooldownMs = SLEEP_PREPARATION_TIMEOUT_MS): boolean {
+  if (sleepPreparationTimedOut() || !sleepPreparationAvailable()) return false;
   if (cooldownMs > 0) {
     sleepPreparationTimedOut.set(true);
     if (prepCooldownTimer !== null) clearTimeout(prepCooldownTimer);
@@ -138,6 +166,7 @@ export function triggerSleepPreparation(cooldownMs = 10_000): boolean {
       sleepPreparationTimedOut.set(false);
     }, cooldownMs);
   }
+  sleepPreparationCount.update((n) => n + 1);
   for (const listener of Array.from(sleepPrepListeners)) {
     try {
       listener();
@@ -158,7 +187,6 @@ export function resetSleepModeForTest(): void {
   sleepModeEnabledAt.set(null);
   lastSleepModeTransition.set(null);
   sleepPreparationCount.set(0);
-  sleepPreparationAvailable.set(true);
   sleepPreparationTimedOut.set(false);
   sleepListeners.clear();
   sleepPrepListeners.clear();

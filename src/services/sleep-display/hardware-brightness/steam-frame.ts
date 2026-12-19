@@ -205,7 +205,7 @@ export class SteamFrameHardwareBrightnessDriver implements HardwareBrightnessDri
     };
   }
 
-  private onStateUpdated(): void {
+  onStateUpdated(): void {
     const hmd = this.resolveActiveHmd();
     if (this.pending && hmd.kind === "frame" && hmd.pairingId !== this.pending.pairingId) {
       this.pending = null;

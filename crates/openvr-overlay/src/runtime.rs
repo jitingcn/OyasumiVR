@@ -22,7 +22,7 @@ use super::{
 };
 use anchor::Anchor;
 #[cfg(windows)]
-pub use d3d11::{D3d11Uploader, create_d3d11_device};
+pub use d3d11::{D3d11Mirror, D3d11Uploader, create_d3d11_device};
 use dashboard::Dashboard;
 use input::{Input, TrackedPose};
 
@@ -427,27 +427,18 @@ impl MultiOverlayHost {
         head.matrix().copied()
     }
 
-    /// Query the standing-universe pose of the left or right tracked controller when valid
-    /// and tracking cleanly (`TrackingResult_Running_OK`).
-    pub fn controller_pose(&self, role: ControllerRole) -> Option<HmdMatrix34> {
-        // SAFETY: IVRSystem_023 is live while HostInner is alive.
-        let index = unsafe { ((*self.inner.system).device_for_controller_role)(role as i32) };
-        let idx = usize::try_from(index).ok()?;
-        if idx == 0 || idx >= MAX_TRACKED_DEVICES {
-            return None;
-        }
-        let mut poses: [TrackedPose; MAX_TRACKED_DEVICES] =
-            std::array::from_fn(|_| TrackedPose::default());
-        // SAFETY: `poses` has exactly `MAX_TRACKED_DEVICES` writable entries.
-        unsafe {
-            ((*self.inner.system).poses)(
-                STANDING,
-                0.0,
-                poses.as_mut_ptr(),
-                MAX_TRACKED_DEVICES as u32,
-            );
-        }
-        poses[idx].matrix_running_ok().copied()
+    /// Sample the head and both hands together in standing space, left hand first.
+    pub fn dashboard_poses(&self) -> (Option<HmdMatrix34>, [Option<HmdMatrix34>; 2]) {
+        // SAFETY: HostInner retains the live IVRSystem_023 table.
+        let system = unsafe { &*self.inner.system };
+        let indices = [ControllerRole::Left, ControllerRole::Right].map(|role| {
+            // SAFETY: Both roles are valid OpenVR controller roles.
+            unsafe { (system.device_for_controller_role)(role as i32) }
+        });
+        input::dashboard_poses(indices, |poses| {
+            // SAFETY: The slice has exactly the requested number of writable pose slots.
+            unsafe { (system.poses)(STANDING, 0.0, poses.as_mut_ptr(), poses.len() as u32) }
+        })
     }
 
     pub fn is_dashboard_visible(&self) -> bool {
@@ -688,6 +679,7 @@ impl OverlaySurfaceHandle {
     }
 
     pub fn clear_texture(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
         if self.submitted.is_none() {
             return Ok(());
         }

@@ -96,7 +96,7 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
           reason: String(args?.reason ?? "manual"),
           appVersion: String(args?.appVersion ?? "26.12.0-beta.8"),
           schemaVersions: (args?.schemaVersions as Record<string, number>) ?? {},
-          sizeBytes: contents.length,
+          contentSizeBytes: contents.length,
         };
         checkpoints.unshift({ meta, contents });
         return meta;

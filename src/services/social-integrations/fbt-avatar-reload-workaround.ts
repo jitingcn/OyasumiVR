@@ -1,6 +1,7 @@
 import type { OVRDevice } from "../../models/ovr-device";
 import { sleep } from "../../utils/promise-utils";
-import { automationConfigs, onSleepModeChange } from "../foundation";
+import { automationConfigs } from "../foundation";
+import { hasHadPowerControl, onOpenvrDevicesChange, openvrDevices } from "../hardware-system/openvr";
 import { sendOscInt } from "./osc";
 import { retriggerSleepingAnimations } from "./sleeping-animations-automation";
 import { vrchatProcessActive } from "./vrchat-api";
@@ -15,8 +16,8 @@ export interface FbtReloadOptions {
 
 const QUICK_MENU_TOGGLE_LEFT = "/input/QuickMenuToggleLeft";
 
-let unsubSleep: (() => void) | null = null;
-let previousConnectedTrackers: string[] = [];
+let unsubDevices: (() => void) | null = null;
+let hadTrackers = false;
 let lastTriggeredAt = 0;
 let timings: Required<FbtReloadOptions> = {
   initialDelayMs: 3000,
@@ -51,15 +52,13 @@ export async function triggerFbtAvatarReloadWorkaround(): Promise<boolean> {
 }
 
 export function notifyFbtTrackersState(devices: OVRDevice[]): void {
-  const current = devices
-    .filter((d) => d.class === "GenericTracker" && d.isConnected && Boolean(d.canPowerOff))
-    .map((d) => d.serialNumber ?? String(d.index));
-  const hadTrackers = previousConnectedTrackers.length > 0;
-  previousConnectedTrackers = current;
-
+  const connected = devices.some(
+    (d) => d.class === "GenericTracker" && d.isConnected && (d.canPowerOff || hasHadPowerControl(d))
+  );
+  const disconnected = hadTrackers && !connected;
+  hadTrackers = connected;
   if (
-    hadTrackers &&
-    current.length === 0 &&
+    disconnected &&
     automationConfigs().SLEEPING_ANIMATIONS.enableAvatarReloadOnFBTDisableWorkaround &&
     vrchatProcessActive()
   ) {
@@ -75,22 +74,16 @@ export function initFbtAvatarReloadWorkaround(options: FbtReloadOptions = {}): v
     retriggerDelayMs: options.retriggerDelayMs ?? 3000,
     cooldownMs: options.cooldownMs ?? 5000,
   };
-  if (!unsubSleep) {
-    unsubSleep = onSleepModeChange((transition) => {
-      if (transition.enabled) return;
-      if (!automationConfigs().SLEEPING_ANIMATIONS.enableAvatarReloadOnFBTDisableWorkaround) {
-        return;
-      }
-      if (!vrchatProcessActive()) return;
-      void triggerFbtAvatarReloadWorkaround();
-    });
+  if (!unsubDevices) {
+    notifyFbtTrackersState(openvrDevices());
+    unsubDevices = onOpenvrDevicesChange(notifyFbtTrackersState);
   }
 }
 
 export function resetFbtAvatarReloadWorkaroundForTest(): void {
-  unsubSleep?.();
-  unsubSleep = null;
-  previousConnectedTrackers = [];
+  unsubDevices?.();
+  unsubDevices = null;
+  hadTrackers = false;
   lastTriggeredAt = 0;
   timings = {
     initialDelayMs: 3000,

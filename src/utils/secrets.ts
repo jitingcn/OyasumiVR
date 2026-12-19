@@ -57,6 +57,14 @@ export async function protectSecret(plain: string | null | undefined): Promise<s
   return await activeProtector.protect(plain);
 }
 
+export async function protectMqttPassword(password: string): Promise<string> {
+  const protectedPassword = await protectSecret(password);
+  if (!protectedPassword || protectedPassword === password) {
+    throw new Error("Could not protect MQTT password");
+  }
+  return protectedPassword;
+}
+
 /** Returns null when the stored secret cannot be read. */
 export async function unprotectSecret(stored: string | null | undefined): Promise<string | null> {
   if (!stored) return null;

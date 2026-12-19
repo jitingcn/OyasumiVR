@@ -75,7 +75,9 @@ function from18to19(data: any, store: Readonly<Record<string, any>>): any {
 }
 
 async function from11to12(data: any): Promise<any> {
-  data.mqttProtectedPassword = await protectSecret(data.mqttPassword);
+  if (data.mqttPassword || !data.mqttProtectedPassword) {
+    data.mqttProtectedPassword = await protectSecret(data.mqttPassword);
+  }
   data.mqttPassword = null;
   data.version = 12;
   return data;

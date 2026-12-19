@@ -1,11 +1,16 @@
 import { computed, signal } from "nsh";
+import { t } from "../../i18n";
 import type { DisableResult, EnableResult } from "../../models";
 import {
   appSettings,
+  automationConfigs,
+  dismissToast,
   invokeCore,
   onCoreEvent,
+  showToast,
   updateAppSettings,
 } from "../foundation";
+import { refreshOpenvrDashboardVisible } from "./openvr";
 
 export type { DisableResult, EnableResult };
 export type ElevatedFeaturesOperation = "idle" | "enabling" | "disabling";
@@ -19,6 +24,19 @@ export const elevatedFeaturesEnabled = computed<boolean>(
 );
 export const elevatedSidecarOperation = signal<ElevatedFeaturesOperation>("idle");
 export const elevatedSidecarFailure = signal<ElevatedFeaturesFailure | null>(null);
+
+export function gpuPowerLimitsRequired(): boolean {
+  const config = automationConfigs().GPU_POWER_LIMITS;
+  return config.enabled && (config.onSleepEnable.enabled || config.onSleepDisable.enabled);
+}
+
+export function gpuSidecarRequired(): boolean {
+  const config = automationConfigs().MSI_AFTERBURNER;
+  return (
+    gpuPowerLimitsRequired() ||
+    (config.enabled && (config.onSleepEnableProfile > 0 || config.onSleepDisableProfile > 0))
+  );
+}
 
 const sidecarListeners = new Set<(active: boolean) => void>();
 let operationQueue: Promise<unknown> = Promise.resolve();
@@ -70,27 +88,50 @@ function enqueue<T>(
   return run;
 }
 
+export async function ensureGpuSidecar(): Promise<boolean> {
+  await operationQueue;
+  if (elevatedSidecarActive()) return true;
+  if (!elevatedFeaturesEnabled() || elevatedSidecarFailure()) return false;
+  return (await enableElevatedFeatures(false)).result === "ok";
+}
+
 export function enableElevatedFeatures(interactive = true): Promise<EnableResult> {
   return enqueue("enabling", async (): Promise<EnableResult> => {
     const wasEnabled = appSettings().elevatedFeaturesEnabled;
+    let promptToast: string | undefined;
+    let pending = interactive;
+    const unsubscribe = interactive
+      ? onCoreEvent("elevation-prompt-shown-event", async () => {
+          if (!(await refreshOpenvrDashboardVisible()) || !pending || promptToast) return;
+          promptToast = showToast(t("settings.general.adminPrivileges.dialogs.promptOnDesktop.title"), {
+            description: t("settings.general.adminPrivileges.dialogs.promptOnDesktop.message"),
+            timeout: null,
+          });
+        })
+      : undefined;
     let result: EnableResult;
     try {
       const raw = await invokeCore<EnableResult>("elevated_features_enable");
-      result = raw && typeof raw === "object" && "result" in raw ? raw : { result: "ok" };
+      result = raw?.result ? raw : { result: "installFailed" };
     } catch {
       result = { result: "installFailed" };
+    } finally {
+      pending = false;
+      unsubscribe?.();
+      if (promptToast) dismissToast(promptToast);
     }
 
     if (result.result === "ok") {
-      updateAppSettings({ elevatedFeaturesEnabled: true });
+      if (!wasEnabled) updateAppSettings({ elevatedFeaturesEnabled: true });
       elevatedSidecarFailure.set(null);
+      setSidecarActive(true);
       return result;
     }
 
     if (!wasEnabled || interactive || result.result === "notSupported") {
       updateAppSettings({ elevatedFeaturesEnabled: false });
     }
-    if (!interactive) {
+    if (!interactive || result.result !== "promptDeclined") {
       elevatedSidecarFailure.set({ operation: "enable", result });
     }
     return result;
@@ -103,11 +144,12 @@ export function disableElevatedFeatures(): Promise<DisableResult> {
     let result: DisableResult;
     try {
       const raw = await invokeCore<DisableResult>("elevated_features_disable");
-      result = raw && typeof raw === "object" && "result" in raw ? raw : { result: "ok" };
+      result = raw?.result ? raw : { result: "cleanupFailed", reason: "Invalid response" };
     } catch (err) {
       result = { result: "cleanupFailed", reason: String(err) };
     }
 
+    setSidecarActive(false);
     if (result.result === "ok") {
       elevatedSidecarFailure.set(null);
       return result;
@@ -123,7 +165,9 @@ export async function initElevatedSidecarService(options?: {
   if (initialized) return;
   initialized = true;
 
-  const onStarted = () => setSidecarActive(true);
+  const onStarted = () => {
+    if (elevatedSidecarOperation() !== "disabling") setSidecarActive(true);
+  };
   const onStopped = () => setSidecarActive(false);
 
   unsubscribers = [
@@ -138,7 +182,8 @@ export async function initElevatedSidecarService(options?: {
   if (
     options?.autoEnable !== false &&
     !elevatedSidecarActive() &&
-    appSettings().elevatedFeaturesEnabled
+    elevatedFeaturesEnabled() &&
+    gpuSidecarRequired()
   ) {
     void enableElevatedFeatures(false).catch(() => {});
   }

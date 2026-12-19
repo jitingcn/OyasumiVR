@@ -19,6 +19,7 @@ import {
   onVrcPlayerJoin,
   onVrcPlayerLeave,
   onVrcPlayerLeftRoom,
+  stopVrchatLogService,
   vrcLogCurrentLocation,
   vrcLogWorldPlayers,
 } from "../vrchat-log";
@@ -28,6 +29,8 @@ import {
   getActiveInternalProfile,
   initVrchatAuth,
   markVrchatSessionExpired,
+  onVrchatSessionChange,
+  stopVrchatAuth,
   patchCurrentVrchatUser,
   StatusMessageRewrites,
   VRCHAT_API_BASE_URL,
@@ -41,6 +44,7 @@ import {
   initVrchatSocket,
   onVrchatFriendEvent,
   onVrchatGroupMemberUpdated,
+  stopVrchatSocket,
   type VrchatFriendSocketEvent,
 } from "./vrchat-socket";
 
@@ -109,7 +113,8 @@ export const vrchatCurrentAvatar = computed<string | null>(
   () => vrchatUser()?.currentAvatar ?? null
 );
 
-const statusMessageRewrites = new StatusMessageRewrites();
+let statusMessageRewrites = new StatusMessageRewrites();
+let friendsRequest: Promise<VRChatLimitedUserFriend[]> | null = null;
 
 let apiQueue = createApiQueue();
 let cacheGeneration = 0;
@@ -174,7 +179,7 @@ function requireOkResponse(response: NativeHttpResponse): NativeHttpResponse {
 
 function activeHeaders(): Array<[string, string]> {
   const profile = getActiveInternalProfile();
-  if (!profile) {
+  if (!profile?.authCookie || profile.userId !== vrchatUser()?.id) {
     throw new VRChatNotLoggedInError("Cannot make a VRChat API request without an active profile");
   }
   return buildProfileRequestHeaders(profile);
@@ -183,6 +188,9 @@ function activeHeaders(): Array<[string, string]> {
 export function clearVrchatCaches(): void {
   cacheGeneration++;
   apiQueue.cancelPending(VRCHAT_API_STALE_REQUEST);
+  apiQueue = createApiQueue();
+  statusMessageRewrites = new StatusMessageRewrites();
+  friendsRequest = null;
   friendsCachedAt = 0;
   avatarsCachedAt = 0;
   groupsCachedAt = 0;
@@ -192,6 +200,12 @@ export function clearVrchatCaches(): void {
   vrchatGroups.set([]);
   vrchatIsFetchingFriends.set(false);
 }
+
+onVrchatSessionChange(() => {
+  clearVrchatCaches();
+  const world = vrchatWorld();
+  if (world.loaded) vrchatWorld.set({ ...world, loaded: false, joinedAt: undefined });
+});
 
 function computeStatusChangeBody(
   user: VRChatCurrentUser,
@@ -279,7 +293,7 @@ export async function setStatus(
     if (result.error) throw result.error;
     return result.result ?? false;
   } catch (err) {
-    statusMessageRewrites.reset();
+    if (gen === cacheGeneration) statusMessageRewrites.reset();
     if (!vrchatFailure(err)) return false;
     throw err;
   }
@@ -508,6 +522,7 @@ export async function acceptInviteRequest(
   messageSlot?: number,
   options?: { senderUserId?: string; instanceId?: string; message?: string }
 ): Promise<{ reply?: string }> {
+  const gen = cacheGeneration;
   const reply = options?.senderUserId
     ? await inviteUser(options.senderUserId, {
         instanceId: options.instanceId,
@@ -515,6 +530,7 @@ export async function acceptInviteRequest(
         messageSlot,
       })
     : undefined;
+  ensureGeneration(gen);
   await deleteNotification(notificationId);
   return { reply };
 }
@@ -615,41 +631,45 @@ async function fetchPaginated<T>(
 }
 
 export async function listFriends(force = false): Promise<VRChatLimitedUserFriend[]> {
+  if (friendsRequest) return friendsRequest;
   if (!force && friendsCachedAt > 0 && Date.now() - friendsCachedAt < CACHE_TTL_MS) {
     return vrchatFriends();
   }
   const gen = cacheGeneration;
   requireUser("listing friends");
+  friendsRequest = fetchFriends(gen);
   vrchatIsFetchingFriends.set(true);
   try {
-    const online = await fetchPaginated<VRChatLimitedUserFriend>(
+    return await friendsRequest;
+  } finally {
+    if (gen === cacheGeneration) {
+      friendsRequest = null;
+      vrchatIsFetchingFriends.set(false);
+    }
+  }
+}
+
+async function fetchFriends(gen: number): Promise<VRChatLimitedUserFriend[]> {
+  const seen = new Set<string>();
+  const combined: VRChatLimitedUserFriend[] = [];
+  for (const offline of ["false", "true"]) {
+    const page = await fetchPaginated<VRChatLimitedUserFriend>(
       `${VRCHAT_API_BASE_URL}/auth/user/friends`,
       "LIST_FRIENDS",
-      { offline: "false" },
+      { offline },
       MAX_VRCHAT_FRIENDS,
       gen
     );
-    const offline = await fetchPaginated<VRChatLimitedUserFriend>(
-      `${VRCHAT_API_BASE_URL}/auth/user/friends`,
-      "LIST_FRIENDS",
-      { offline: "true" },
-      MAX_VRCHAT_FRIENDS,
-      gen
-    );
-    const seen = new Set<string>();
-    const combined: VRChatLimitedUserFriend[] = [];
-    for (const friend of [...online, ...offline]) {
+    ensureGeneration(gen);
+    for (const friend of page) {
       if (seen.has(friend.id)) continue;
       seen.add(friend.id);
       combined.push(friend);
     }
-    ensureGeneration(gen);
-    friendsCachedAt = Date.now();
-    vrchatFriends.set(combined);
-    return combined;
-  } finally {
-    vrchatIsFetchingFriends.set(false);
   }
+  friendsCachedAt = Date.now();
+  vrchatFriends.set(combined);
+  return combined;
 }
 
 export async function listUserAvatars(force = false): Promise<AvatarEx[]> {
@@ -843,11 +863,11 @@ export async function initVrchatService(): Promise<void> {
         if (!user) return;
         const players = vrcLogWorldPlayers();
         const own = players.find(
-          (p) => (p.userId && p.userId === user.id) || p.displayName === user.displayName
+          (p) => p.userId ? p.userId === user.id : p.displayName === user.displayName
         );
         if (own && !vrchatWorld().loaded) {
           queueMicrotask(() => {
-            if (!serviceRunning()) return;
+            if (!serviceRunning() || vrchatUser()?.id !== user.id || vrcLogWorldPlayers() !== players) return;
             const current = vrchatWorld();
             if (!current.loaded) {
               vrchatWorld.set({
@@ -862,31 +882,41 @@ export async function initVrchatService(): Promise<void> {
         }
       });
     }
+  } else {
+    return;
   }
 
   try {
     const active = await invokeCore<boolean>("is_vrchat_active");
-    if (typeof active === "boolean") {
+    if (initialized && typeof active === "boolean") {
       vrchatProcessActive.set(active);
     }
   } catch {
     // Ignore when backend command handler is absent in unit tests.
   }
 
-  await initVrchatAuth();
-  initVrchatSocket();
-  await initVrchatLogService();
+  if (!initialized) return;
+  await Promise.all([initVrchatLogService(), initVrchatAuth()]);
+  if (initialized) initVrchatSocket();
 }
 
-export function resetVrchatServiceForTest(): void {
+function clearService(): void {
   serviceRunning.set(false);
   initialized = false;
   while (unsubscribers.length > 0) {
     unsubscribers.pop()?.();
   }
   clearVrchatCaches();
-  apiQueue = createApiQueue();
-  statusMessageRewrites.reset();
   vrchatWorld.set({ players: [], loaded: false });
   vrchatProcessActive.set(false);
+}
+
+export async function stopVrchatService(): Promise<void> {
+  clearService();
+  stopVrchatSocket();
+  await Promise.all([stopVrchatAuth(), stopVrchatLogService()]);
+}
+
+export function resetVrchatServiceForTest(): void {
+  clearService();
 }

@@ -1,14 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { readBuildFlavour } from './build-flavour.js';
-
-function updaterPublicKey() {
-  const path = 'src-core/tauri.conf.json';
-  const key = JSON.parse(readFileSync(path, 'utf8'))?.plugins?.updater?.pubkey;
-  if (!key) throw new Error(`Could not read plugins.updater.pubkey from ${path}`);
-  return key;
-}
 
 const SIDECAR_EXE = 'oyasumivr-elevated-sidecar.exe';
 const LAUNCHER_EXE = 'oyasumivr-privileged-launcher.exe';
@@ -24,14 +16,14 @@ function run(command, args) {
 }
 
 async function main() {
-  const sidecarDirectory = 'src-core/resources/elevated-sidecar/';
+  const sidecarDirectory = 'resources/elevated-sidecar/';
   await place('src-elevated-sidecar/target/release/', sidecarDirectory, SIDECAR_EXE);
 
   // the launcher ships alongside the sidecar, and refuses to run one it cannot verify
   run('cargo', ['build', '--release', '--manifest-path', 'src-privileged-launcher/Cargo.toml']);
   await place(
     'src-privileged-launcher/target/release/',
-    'src-core/resources/privileged-launcher/',
+    'resources/privileged-launcher/',
     LAUNCHER_EXE
   );
 
@@ -44,7 +36,7 @@ async function main() {
     'tools/sign-elevated-sidecar/Cargo.toml',
     '--',
     `--flavour=${readBuildFlavour()}`,
-    `--public-key=${updaterPublicKey()}`,
+    '--public-key=src-shared-rust/elevated-sidecar-signing.pub',
     sidecarDirectory + SIDECAR_EXE,
   ]);
 }

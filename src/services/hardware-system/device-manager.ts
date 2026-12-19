@@ -38,6 +38,7 @@ import {
   turnOffOpenhouseDeviceForUser,
   turnOffOpenhouseDevices,
 } from "./openhouse";
+import { updateKnownDevices } from "../sleep-display/runtime-state";
 import { onOpenvrDevicesChange, openvrDevices } from "./openvr";
 import {
   turnOffSteamFrameDeviceForUser,
@@ -97,6 +98,7 @@ function syncDisabledLighthousesFromData(data: DeviceManagerData, force = false)
 
 function commitDeviceManagerData(next: DeviceManagerData): void {
   deviceManagerData.set(next);
+  updateKnownDevices(next.knownDevices);
   setStoreKey("settings", SETTINGS_KEY_DEVICE_MANAGER, next);
   syncDisabledLighthousesFromData(next);
 }
@@ -303,8 +305,7 @@ export function syncDevicesFromOpenVR(devices: OVRDevice[] = openvrDevices()): v
   }
 
   const current = deviceManagerData();
-  let changed = false;
-  const known = current.knownDevices.map((d) => ({ ...d }));
+  let known = current.knownDevices;
 
   for (let i = 0; i < devices.length; i += 1) {
     const device = devices[i];
@@ -315,15 +316,17 @@ export function syncDevicesFromOpenVR(devices: OVRDevice[] = openvrDevices()): v
     if (existingIdx !== -1) {
       const existing = known[existingIdx];
       const manufacturer = device.manufacturerName ?? existing.manufacturer;
-      if (existing.defaultName !== defaultName || existing.manufacturer !== manufacturer) {
-        known[existingIdx] = { ...existing, defaultName, manufacturer };
-        changed = true;
+      const typeName = device.modelNumber ?? existing.typeName;
+      if (existing.defaultName !== defaultName || existing.manufacturer !== manufacturer || existing.typeName !== typeName) {
+        if (known === current.knownDevices) known = known.slice();
+        known[existingIdx] = { ...existing, defaultName, manufacturer, typeName };
       }
       continue;
     }
 
     const deviceType = ovrClassToDeviceType(device.class);
     if (!deviceType) continue;
+    if (known === current.knownDevices) known = known.slice();
     known.push({
       id,
       typeName: device.modelNumber ?? device.class,
@@ -334,10 +337,9 @@ export function syncDevicesFromOpenVR(devices: OVRDevice[] = openvrDevices()): v
       tagIds: [],
       disabled: false,
     });
-    changed = true;
   }
 
-  if (changed) {
+  if (known !== current.knownDevices) {
     commitDeviceManagerData({ ...current, knownDevices: known });
   }
 }
@@ -353,8 +355,7 @@ export function syncDevicesFromLighthouse(devices: LighthouseDevice[] = lighthou
   }
 
   const current = deviceManagerData();
-  let changed = false;
-  const known = current.knownDevices.map((d) => ({ ...d }));
+  let known = current.knownDevices;
 
   for (let i = 0; i < devices.length; i += 1) {
     const device = devices[i];
@@ -362,8 +363,8 @@ export function syncDevicesFromLighthouse(devices: LighthouseDevice[] = lighthou
     const existingIdx = known.findIndex((d) => d.id === id);
     if (existingIdx !== -1) {
       if (known[existingIdx].defaultName !== device.deviceName) {
+        if (known === current.knownDevices) known = known.slice();
         known[existingIdx] = { ...known[existingIdx], defaultName: device.deviceName };
-        changed = true;
       }
       continue;
     }
@@ -373,6 +374,7 @@ export function syncDevicesFromLighthouse(devices: LighthouseDevice[] = lighthou
         : device.deviceType === "lighthouseV2"
           ? "Lighthouse V2"
           : "Lighthouse";
+    if (known === current.knownDevices) known = known.slice();
     known.push({
       id,
       typeName,
@@ -382,10 +384,9 @@ export function syncDevicesFromLighthouse(devices: LighthouseDevice[] = lighthou
       tagIds: [],
       disabled: false,
     });
-    changed = true;
   }
 
-  if (changed) {
+  if (known !== current.knownDevices) {
     commitDeviceManagerData({ ...current, knownDevices: known });
   }
 }
@@ -651,14 +652,33 @@ export function initDeviceManagerService(): DeviceManagerData {
     tags: Array.isArray(loaded.tags) ? loaded.tags : [],
   };
   deviceManagerData.set(normalized);
+  updateKnownDevices(normalized.knownDevices);
   syncDisabledLighthousesFromData(normalized, true);
 
-  syncDevicesFromOpenVR(openvrDevices());
-  syncDevicesFromLighthouse(lighthouseDevices());
+  let previousVr = openvrDevices();
+  let previousLights = lighthouseDevices();
+  syncDevicesFromOpenVR(previousVr);
+  syncDevicesFromLighthouse(previousLights);
 
   unsubscribers = [
-    onOpenvrDevicesChange((devices) => syncDevicesFromOpenVR(devices)),
-    onLighthouseDevicesChange((devices) => syncDevicesFromLighthouse(devices)),
+    onOpenvrDevicesChange((devices) => {
+      if (devices.length === previousVr.length && devices.every((device, index) => {
+        const previous = previousVr[index];
+        return device.class === previous.class && device.serialNumber === previous.serialNumber &&
+          device.manufacturerName === previous.manufacturerName && device.modelNumber === previous.modelNumber;
+      })) return;
+      previousVr = devices;
+      syncDevicesFromOpenVR(devices);
+    }),
+    onLighthouseDevicesChange((devices) => {
+      if (devices.length === previousLights.length && devices.every((device, index) => {
+        const previous = previousLights[index];
+        return device.id === previous.id && device.deviceType === previous.deviceType &&
+          device.deviceName === previous.deviceName;
+      })) return;
+      previousLights = devices;
+      syncDevicesFromLighthouse(devices);
+    }),
     onCoreEvent("turnOffOVRDevices", handleOverlayTurnOff),
   ];
 
@@ -674,4 +694,5 @@ export function resetDeviceManagerForTest(): void {
   lastSyncedDisabledLighthouses = [];
   observedDeviceIds.set([]);
   deviceManagerData.set(deepClone(DEVICE_MANAGER_DATA_DEFAULT));
+  updateKnownDevices(deviceManagerData().knownDevices);
 }

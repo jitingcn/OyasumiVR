@@ -1,4 +1,4 @@
-import { computed, signal } from "nsh";
+import { computed, effect, platform, signal } from "nsh";
 import { t } from "../../i18n";
 import type {
   EventLogFailure,
@@ -6,8 +6,11 @@ import type {
   EventLogShutdownSequenceStepFailed,
   OVRDevice,
   PowerDownWindowsMode,
+  ShutdownAutomationsConfig,
   ShutdownSequenceStage,
 } from "../../models";
+import { deepEqual } from "../../utils/object-utils";
+import { vrchatProcessActive, vrchatWorld } from "../social-integrations/vrchat-api/vrchat";
 import {
   appSettings,
   automationConfigs,
@@ -23,7 +26,7 @@ import {
   turnOffOvrDevices,
 } from "./device-manager";
 import { deviceNeedsIdentifier, setLighthousePowerState } from "./lighthouse";
-import { openvrDevices, openvrStatus } from "./openvr";
+import { onOpenvrStatusChange, openvrDevices, openvrStatus } from "./openvr";
 
 export interface ShutdownSequenceTimings {
   deviceWaitMs: number;
@@ -82,11 +85,14 @@ const cancelledListeners = new Set<() => void>();
 
 let sleepModeLastSet = 0;
 let triggeredThisSleep = false;
-let isAlone = false;
+let occupiedWorld: string | undefined;
 let aloneSince = 0;
 let lastAloneTriggerAt = 0;
-
-let triggerInterval: ReturnType<typeof setInterval> | null = null;
+let previousConfig: ShutdownAutomationsConfig | undefined;
+let windowsPowerScheduled = false;
+let triggerEffectRegistered = false;
+let triggerInterval: number | undefined;
+const triggerTracking = signal<"off" | "manual" | "auto">("off");
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 
@@ -125,30 +131,74 @@ export function areAllTrackedDevicesOffOrCharging(): boolean {
   return tracked.every((d) => !d.isConnected || Boolean(d.isCharging));
 }
 
-export function updateShutdownAloneState(alone: boolean, timestamp = Date.now()): void {
-  if (alone && !isAlone) {
-    aloneSince = timestamp;
+function trackTriggerState(): void {
+  const cfg = automationConfigs().SHUTDOWN_AUTOMATIONS;
+  const prev = previousConfig;
+  if (prev && prev !== cfg) {
+    const masterChanged = prev.triggersEnabled !== cfg.triggersEnabled || prev.enabled !== cfg.enabled;
+    if (
+      masterChanged ||
+      prev.triggerOnSleep !== cfg.triggerOnSleep ||
+      prev.triggerOnSleepDuration !== cfg.triggerOnSleepDuration ||
+      prev.triggerOnSleepActivationWindow !== cfg.triggerOnSleepActivationWindow ||
+      !deepEqual(prev.triggerOnSleepActivationWindowStart, cfg.triggerOnSleepActivationWindowStart) ||
+      !deepEqual(prev.triggerOnSleepActivationWindowEnd, cfg.triggerOnSleepActivationWindowEnd)
+    ) {
+      sleepModeLastSet = Date.now();
+    }
+    if (
+      masterChanged ||
+      prev.triggerWhenAlone !== cfg.triggerWhenAlone ||
+      prev.triggerWhenAloneDuration !== cfg.triggerWhenAloneDuration ||
+      prev.triggerWhenAloneOnlyWhenSleepModeActive !== cfg.triggerWhenAloneOnlyWhenSleepModeActive ||
+      prev.triggerWhenAloneActivationWindow !== cfg.triggerWhenAloneActivationWindow ||
+      !deepEqual(prev.triggerWhenAloneActivationWindowStart, cfg.triggerWhenAloneActivationWindowStart) ||
+      !deepEqual(prev.triggerWhenAloneActivationWindowEnd, cfg.triggerWhenAloneActivationWindowEnd)
+    ) {
+      aloneSince = 0;
+    }
   }
-  isAlone = alone;
+  previousConfig = cfg;
+  const world = vrchatProcessActive() ? vrchatWorld() : null;
+  if (!world?.loaded || world.players.length === 0) {
+    occupiedWorld = undefined;
+    aloneSince = 0;
+    return;
+  }
+  const instanceId = world.instanceId ?? "";
+  if (world.players.length > 1) {
+    occupiedWorld = instanceId;
+    aloneSince = 0;
+  } else if (occupiedWorld !== instanceId) {
+    occupiedWorld = undefined;
+    aloneSince = 0;
+  } else if (!aloneSince) {
+    aloneSince = Date.now();
+  }
 }
 
 export function setSleepModeLastSetForTest(timestamp: number): void {
+  trackTriggerState();
   sleepModeLastSet = timestamp;
 }
 
-function waitOrCancel(ms: number): Promise<boolean> {
+function waitOrCancel(ms: number, untilSteamvrStops = false): Promise<boolean> {
   if (cancelFlag) return Promise.resolve(false);
   if (ms <= 0) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
-    const onCancel = () => {
+    function finish(ok: boolean): void {
       clearTimeout(timer);
+      unsubscribe?.();
       activeCancelResolvers.delete(onCancel);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      activeCancelResolvers.delete(onCancel);
-      resolve(!cancelFlag);
-    }, ms);
+      resolve(ok);
+    }
+    const onCancel = () => finish(false);
+    const timer = setTimeout(() => finish(!cancelFlag), ms);
+    const unsubscribe = untilSteamvrStops
+      ? onOpenvrStatusChange((status) => {
+          if (status === "INACTIVE") finish(true);
+        })
+      : undefined;
     activeCancelResolvers.add(onCancel);
   });
 }
@@ -192,57 +242,26 @@ async function runTurnOffDevicesStage(stepTimings: ShutdownSequenceTimings): Pro
       Boolean(d.canPowerOff) &&
       d.isConnected
   );
-  const allRequestedOvr: OVRDevice[] = [...controllers, ...trackers, ...otherOvr];
-  const dispatchedSerials = new Set<string>();
-
-  if (controllers.length > 0) {
+  const requested = new Set<OVRDevice["serialNumber"]>();
+  for (const group of [controllers, trackers, otherOvr]) {
     if (cancelFlag) return false;
-    const dispatched = await turnOffOvrDevices(controllers);
-    for (const d of dispatched) {
-      if (d.serialNumber) dispatchedSerials.add(d.serialNumber);
-    }
-  }
-
-  if (trackers.length > 0) {
-    if (cancelFlag) return false;
-    const dispatched = await turnOffOvrDevices(trackers);
-    for (const d of dispatched) {
-      if (d.serialNumber) dispatchedSerials.add(d.serialNumber);
-    }
-  }
-
-  if (otherOvr.length > 0) {
-    if (cancelFlag) return false;
-    const dispatched = await turnOffOvrDevices(otherOvr);
-    for (const d of dispatched) {
-      if (d.serialNumber) dispatchedSerials.add(d.serialNumber);
-    }
+    if (!group.length) continue;
+    for (const device of group) requested.add(device.serialNumber);
+    await turnOffOvrDevices(group);
   }
 
   let failedOvrDevices: OVRDevice[] = [];
-  if (allRequestedOvr.length > 0) {
+  if (requested.size > 0) {
     const deadline = Date.now() + stepTimings.deviceWaitMs;
-    while (!cancelFlag && Date.now() < deadline) {
-      const live = openvrDevices().filter(
-        (d) =>
-          Boolean(d.serialNumber) &&
-          allRequestedOvr.some((req) => req.serialNumber === d.serialNumber)
-      );
-      if (live.every((d) => !d.isTurningOff && !d.isConnected)) {
-        break;
-      }
+    const stillConnected = (device: OVRDevice) =>
+      device.isConnected && requested.has(device.serialNumber);
+    while (!cancelFlag && Date.now() < deadline && openvrDevices().some(stillConnected)) {
       if (!(await waitOrCancel(Math.min(stepTimings.devicePollMs, Math.max(1, deadline - Date.now()))))) {
         return false;
       }
     }
     if (cancelFlag) return false;
-    const liveAll = openvrDevices();
-    failedOvrDevices = allRequestedOvr.filter((req) => {
-      const live = liveAll.find((d) => d.serialNumber === req.serialNumber);
-      if (!live) return false;
-      // Treat still-connected devices that were never dispatched or never turned off as failed.
-      return live.isConnected && !dispatchedSerials.has(req.serialNumber ?? "");
-    });
+    failedOvrDevices = openvrDevices().filter(stillConnected);
   }
 
   let lighthousesFailed = false;
@@ -254,7 +273,9 @@ async function runTurnOffDevicesStage(stepTimings: ShutdownSequenceTimings): Pro
     );
     if (eligibleLighthouses.length > 0) {
       const results = await Promise.all(
-        eligibleLighthouses.map((device) => setLighthousePowerState(device, offState))
+        eligibleLighthouses.map((device) =>
+          setLighthousePowerState(device, offState, { confirmTimeoutMs: stepTimings.deviceWaitMs })
+        )
       );
       if (cancelFlag) return false;
       lighthousesFailed = results.some((ok) => !ok);
@@ -292,9 +313,9 @@ async function runQuitSteamvrStage(stepTimings: ShutdownSequenceTimings): Promis
       forceKilled = true;
       await invokeCore("quit_steamvr", { kill: true }).catch(() => {});
     }
-    if (!(await waitOrCancel(Math.min(50, Math.max(1, hardDeadline - Date.now()))))) {
-      return false;
-    }
+    if (openvrStatus() === "INACTIVE") break;
+    const nextDeadline = forceKilled ? hardDeadline : Math.min(forceDeadline, hardDeadline);
+    if (!(await waitOrCancel(nextDeadline - Date.now(), true))) return false;
   }
 
   if (!cancelFlag && openvrStatus() !== "INACTIVE") {
@@ -335,23 +356,28 @@ async function runPowerDownWindowsStage(stepTimings: ShutdownSequenceTimings): P
       const message = t(messageKey);
       const commandName = mode === "SHUTDOWN" ? "windows_shutdown" : "windows_reboot";
       const timeoutSec = stepTimings.powerDownCountdownSec;
-      const ok = await runPowerCommand(mode, () =>
+      const windows = platform.os === "windows";
+      const dispatch = () => runPowerCommand(mode, () =>
         invokeCore(commandName, {
           message,
-          timeout: timeoutSec,
+          timeout: windows ? timeoutSec : 0,
           forceCloseApps: true,
         })
       );
-      if (ok && timeoutSec > 0) {
-        shutdownSequenceCountdown.set(timeoutSec);
-        for (let remaining = timeoutSec; remaining > 0; remaining -= 1) {
-          shutdownSequenceCountdown.set(remaining);
-          if (!(await waitOrCancel(1000))) {
-            return false;
-          }
+      if (windows) {
+        windowsPowerScheduled = await dispatch();
+        if (!windowsPowerScheduled) return !cancelFlag;
+        if (cancelFlag) {
+          await abortWindowsPower();
+          return false;
         }
-        shutdownSequenceCountdown.set(0);
       }
+      for (let remaining = timeoutSec; remaining > 0; remaining -= 1) {
+        shutdownSequenceCountdown.set(remaining);
+        if (!(await waitOrCancel(1000))) return false;
+      }
+      shutdownSequenceCountdown.set(0);
+      if (!windows && !cancelFlag) await dispatch();
       return !cancelFlag;
     }
     case "SLEEP": {
@@ -370,6 +396,14 @@ async function runPowerDownWindowsStage(stepTimings: ShutdownSequenceTimings): P
       return true;
     }
   }
+}
+
+async function abortWindowsPower(): Promise<void> {
+  windowsPowerScheduled = false;
+  await invokeCore("run_command", {
+    command: "shutdown",
+    args: ["/a"],
+  }).catch(() => {});
 }
 
 export async function cancelShutdownSequence(reason: "MANUAL" = "MANUAL"): Promise<void> {
@@ -395,10 +429,7 @@ export async function cancelShutdownSequence(reason: "MANUAL" = "MANUAL"): Promi
     reason,
   });
 
-  await invokeCore("run_command", {
-    command: "shutdown",
-    args: ["/a"],
-  }).catch(() => {});
+  if (windowsPowerScheduled) await abortWindowsPower();
 }
 
 export async function runShutdownSequence(
@@ -420,14 +451,13 @@ export async function runShutdownSequence(
     stages: [...stages],
   });
 
-  let completed = false;
   try {
     if (!(await runTurnOffDevicesStage(stepTimings))) return false;
     if (!(await runQuitSteamvrStage(stepTimings))) return false;
     if (!(await runPowerDownWindowsStage(stepTimings))) return false;
-    completed = !cancelFlag;
-    return completed;
+    return !cancelFlag;
   } finally {
+    windowsPowerScheduled = false;
     shutdownSequenceStage.set("IDLE");
     shutdownSequenceRunning.set(false);
     shutdownSequenceReason.set(null);
@@ -439,6 +469,7 @@ export async function runShutdownSequence(
 
 export function evaluateShutdownTriggers(nowDate = new Date()): void {
   if (shutdownSequenceRunning() || shutdownSequenceStage() !== "IDLE") return;
+  trackTriggerState();
   const cfg = automationConfigs().SHUTDOWN_AUTOMATIONS;
   if (!cfg.enabled || !cfg.triggersEnabled) return;
 
@@ -465,7 +496,6 @@ export function evaluateShutdownTriggers(nowDate = new Date()): void {
 
   if (
     cfg.triggerWhenAlone &&
-    isAlone &&
     aloneSince > 0 &&
     nowMs - aloneSince >= cfg.triggerWhenAloneDuration &&
     (!cfg.triggerWhenAloneOnlyWhenSleepModeActive || sleepMode()) &&
@@ -498,28 +528,38 @@ export function initShutdownAutomationsService(options?: { poll?: boolean }): vo
     onCoreEvent("startShutdownSequence", () => {
       void runShutdownSequence("MANUAL");
     }),
-    onCoreEvent("vrchat-process-active-event", (payload) => {
-      if (payload === false) {
-        isAlone = false;
-      }
-    }),
   ];
 
-  if (options?.poll !== false) {
-    triggerInterval = setInterval(() => {
-      evaluateShutdownTriggers();
-    }, 1000);
+  if (!triggerEffectRegistered) {
+    triggerEffectRegistered = true;
+    effect(() => {
+      const mode = triggerTracking();
+      if (mode === "off") return;
+      trackTriggerState();
+      const cfg = automationConfigs().SHUTDOWN_AUTOMATIONS;
+      const shouldPoll =
+        mode === "auto" && cfg.enabled && cfg.triggersEnabled &&
+        ((cfg.triggerOnSleep && sleepMode()) || (cfg.triggerWhenAlone && aloneSince > 0));
+      if (!shouldPoll) {
+        clearInterval(triggerInterval);
+        triggerInterval = undefined;
+      } else if (triggerInterval === undefined) {
+        triggerInterval = setInterval(() => evaluateShutdownTriggers(), 1000);
+      }
+    });
   }
+  triggerTracking.set(options?.poll === false ? "manual" : "auto");
 }
 
 export function resetShutdownAutomationsForTest(): void {
   initialized = false;
   cancelFlag = false;
   timings = { ...DEFAULT_TIMINGS };
-  if (triggerInterval !== null) {
-    clearInterval(triggerInterval);
-    triggerInterval = null;
-  }
+  triggerTracking.set("off");
+  clearInterval(triggerInterval);
+  triggerInterval = undefined;
+  previousConfig = undefined;
+  windowsPowerScheduled = false;
   for (const resolver of Array.from(activeCancelResolvers)) {
     resolver();
   }
@@ -531,7 +571,7 @@ export function resetShutdownAutomationsForTest(): void {
   cancelledListeners.clear();
   sleepModeLastSet = 0;
   triggeredThisSleep = false;
-  isAlone = false;
+  occupiedWorld = undefined;
   aloneSince = 0;
   lastAloneTriggerAt = 0;
   shutdownSequenceRunning.set(false);

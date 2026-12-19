@@ -1,4 +1,4 @@
-import { cleanup, computed, Image, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, signal, Text, View } from "nsh";
 import afterburnerIcon from "../../../assets/images/afterburner_icon.png";
 import { t } from "../../i18n";
 import {
@@ -15,12 +15,16 @@ import {
   enableGpuAutomations,
   gpuAutomationsEnabled,
   gpuDevices,
+  gpuPowerLimitsRequired,
+  gpuSidecarRequired,
   msiAfterburnerStatus,
   nvmlStatus,
+  refreshNvml,
   selectPowerLimitingDevice,
   setMsiAfterburnerPath,
   setSleepDisablePowerLimit,
   setSleepEnablePowerLimit,
+  showToast,
   updateAutomationConfig,
 } from "../../services";
 import {
@@ -115,7 +119,9 @@ function clampPercent(value: number): number {
 
 /** GPU Automations view with 3-state gate, NVML power limits tab, and MSI Afterburner tab. */
 export function GpuAutomationsPage() {
-  const activeTab = signal<GpuAutomationsTab>("POWER_LIMITS");
+  const activeTab = signal<GpuAutomationsTab>(
+    gpuSidecarRequired() && !gpuPowerLimitsRequired() ? "MSI_AFTERBURNER" : "POWER_LIMITS"
+  );
   let pathDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   cleanup(() => {
@@ -134,6 +140,22 @@ export function GpuAutomationsPage() {
     if (!elevatedSidecarActive()) return "NO_SIDECAR";
     return "ENABLED";
   });
+
+  const powerTabVisible = computed(() => panel() === "ENABLED" && activeTab() === "POWER_LIMITS");
+  effect(() => {
+    if (powerTabVisible()) void refreshNvml();
+  });
+
+  const requestAdministrator = async () => {
+    const result = await enableElevatedFeatures();
+    if (result.result !== "ok") {
+      showToast(t("settings.general.adminPrivileges.dialogs.enableFailed.title"), {
+        description: t(`settings.general.adminPrivileges.errors.${result.result}`),
+        tone: "destructive",
+        timeout: 6000,
+      });
+    }
+  };
 
   const nvmlHasError = computed(() => {
     if (!gpuAutomationsEnabled()) return false;
@@ -246,7 +268,9 @@ export function GpuAutomationsPage() {
     }
     pathDebounceTimer = setTimeout(() => {
       pathDebounceTimer = null;
-      void setMsiAfterburnerPath(nextPath, false);
+      if (panel() === "ENABLED" && afterburnerConfig().msiAfterburnerPath === nextPath) {
+        void setMsiAfterburnerPath(nextPath, false);
+      }
     }, 500);
   };
 
@@ -276,13 +300,25 @@ export function GpuAutomationsPage() {
       title={t("gpu-automations.title")}
       headerEnd={
         <If when={panel() !== "DISABLED"}>
-          <Button
-            testID="gpu-disable-btn"
-            variant="secondary"
-            size="sm"
-            label={t("gpu-automations.disable")}
-            onPress={() => disableGpuAutomations()}
-          />
+          <View class="flex-row items-center gap-2">
+            <If when={powerTabVisible()}>
+              <Button
+                testID="gpu-nvml-refresh-btn"
+                variant="outline"
+                size="sm"
+                icon="refresh"
+                label={t("shared.modals.refresh")}
+                onPress={() => void refreshNvml()}
+              />
+            </If>
+            <Button
+              testID="gpu-disable-btn"
+              variant="secondary"
+              size="sm"
+              label={t("gpu-automations.disable")}
+              onPress={() => disableGpuAutomations()}
+            />
+          </View>
         </If>
       }
       tabs={
@@ -359,7 +395,7 @@ export function GpuAutomationsPage() {
                 loading={elevatedSidecarOperation() === "enabling"}
                 disabled={elevatedSidecarOperation() !== "idle"}
                 label={t("gpu-automations.requestAdministrator")}
-                onPress={() => void enableElevatedFeatures()}
+                onPress={() => void requestAdministrator()}
               />
               <Button
                 testID="gpu-disable-nosidecar-btn"
@@ -373,7 +409,7 @@ export function GpuAutomationsPage() {
         </View>
       </If>
 
-      <If when={panel() === "ENABLED" && activeTab() === "POWER_LIMITS"}>
+      <If when={powerTabVisible()}>
         <View testID="gpu-power-limits-tab" class="gap-5">
           <If when={nvmlStatus() === "Initializing"}>
             <Card testID="gpu-nvml-initializing-card" class="items-center justify-center py-10">
@@ -815,9 +851,6 @@ export function GpuAutomationsPage() {
                           value={afterburnerConfig().msiAfterburnerPath}
                           onChange={(e) => scheduleAfterburnerPathValidation(e.value)}
                           onSubmit={() =>
-                            validateAfterburnerPathNow(afterburnerConfig().msiAfterburnerPath)
-                          }
-                          onBlur={() =>
                             validateAfterburnerPathNow(afterburnerConfig().msiAfterburnerPath)
                           }
                         />

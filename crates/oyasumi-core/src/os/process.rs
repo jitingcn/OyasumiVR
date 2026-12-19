@@ -9,23 +9,33 @@ use std::{
 
 #[cfg(windows)]
 use log::error;
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::sync::Mutex;
 
-static SYSINFO: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new_all()));
+static SYSINFO: LazyLock<Mutex<System>> = LazyLock::new(|| {
+    let mut system = System::new();
+    refresh_process_table(&mut system);
+    Mutex::new(system)
+});
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn refresh_process_table(system: &mut System) {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+}
 
 pub fn init_process_monitor() {
     if MONITOR_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
     tokio::task::spawn(async {
+        LazyLock::force(&SYSINFO);
         loop {
-            {
-                let mut sysinfo = SYSINFO.lock().await;
-                sysinfo.refresh_processes(ProcessesToUpdate::All, true);
-            }
             tokio::time::sleep(Duration::from_secs(1)).await;
+            refresh_process_table(&mut *SYSINFO.lock().await);
         }
     });
 }
@@ -33,7 +43,7 @@ pub fn init_process_monitor() {
 pub async fn is_process_active(process_name: &str, refresh_processes: bool) -> bool {
     let mut sysinfo = SYSINFO.lock().await;
     if refresh_processes {
-        sysinfo.refresh_processes(ProcessesToUpdate::All, true);
+        refresh_process_table(&mut sysinfo);
     }
     sysinfo
         .processes_by_exact_name(OsStr::new(process_name))
@@ -44,7 +54,7 @@ pub async fn is_process_active(process_name: &str, refresh_processes: bool) -> b
 /// Without `kill`, this only requests a close: the target may ignore it, so the caller must escalate.
 pub async fn stop_process(process_name: &str, kill: bool) {
     let mut sysinfo = SYSINFO.lock().await;
-    sysinfo.refresh_processes(ProcessesToUpdate::All, true);
+    refresh_process_table(&mut sysinfo);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

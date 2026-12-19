@@ -16,8 +16,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, LazyLock, Mutex,
 };
-use std::time::Duration;
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -57,7 +55,8 @@ fn main() {
         }
         std::process::exit(0);
     }
-    tokio::runtime::Builder::new_multi_thread()
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(2) // One parent wait and one blocking RPC.
         .enable_all()
         .build()
         .unwrap()
@@ -87,6 +86,14 @@ async fn run() {
         error!("Started without elevation. The core owns elevation, so there is nothing to retry.");
         std::process::exit(1);
     }
+    let parent = tokio::task::spawn_blocking(move || {
+        if let Err(e) = cleanup::wait_for_process(main_pid) {
+            error!("Cannot monitor the main process: {e}");
+            std::process::exit(1);
+        }
+        info!("Main process has exited. Stopping elevated sidecar.");
+        std::process::exit(0);
+    });
     set_error_reporting_enabled(error_reporting_enabled);
     // Setup the grpc server
     let grpc_port = grpc::init_server().await;
@@ -110,10 +117,8 @@ async fn run() {
         error!("The core did not accept this sidecar: {e}");
         std::process::exit(1);
     }
-    // Init NVML
-    nvml::init();
-    // Keep an eye on the main process and quit alongside it
-    watch_main_process(main_pid).await;
+    drop(client);
+    parent.await.expect("parent wait failed");
 }
 
 fn init_logging() {
@@ -171,23 +176,4 @@ fn switch_string<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let prefix = format!("--{name}=");
     args.iter()
         .find_map(|arg| arg.strip_prefix(prefix.as_str()))
-}
-
-async fn watch_main_process(main_pid: u32) {
-    let pid = Pid::from(main_pid as usize);
-    let mut s = System::new_all();
-    let mut missed_polls = 0;
-    loop {
-        s.refresh_processes(ProcessesToUpdate::All, true);
-        if s.process(pid).is_none() {
-            missed_polls += 1;
-            if missed_polls >= 3 {
-                info!("Main process has exited. Stopping elevated sidecar.");
-                std::process::exit(0);
-            }
-        } else {
-            missed_polls = 0;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
 }

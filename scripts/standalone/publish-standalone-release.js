@@ -3,10 +3,7 @@ import { spawnSync } from 'child_process';
 import { join } from 'path';
 
 const REPOSITORY = 'Raphiiko/OyasumiVR';
-// The updater endpoint in src-core/tauri.conf.json reads this gist file.
-const UPDATE_MANIFEST_GIST = '16ed38d8ccd9282675d04478f887f76f';
-const UPDATE_MANIFEST_FILE = 'oyasumi_update_manifest.json';
-const BUNDLE_DIR = join('src-core', 'target', 'release', 'bundle', 'nsis');
+const BUNDLE_DIR = process.argv[2] ?? join('.nsh', 'out');
 const OUTPUT_DIR = join('dist', 'standalone');
 
 function fail(message) {
@@ -33,16 +30,17 @@ function changelogNotes(version) {
 }
 
 // check the version, flavour and commit
-const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const { version, updater } = JSON.parse(readFileSync('nsh.json', 'utf8'));
 if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
-  fail(
-    `Version "${version}" is not a stable version. The standalone channel only gets stable ` +
-      `releases. Set one first, e.g.: npm run set-version ${version.split('-')[0]}`
-  );
+  fail(`Version "${version}" is not stable. The standalone channel only gets stable releases.`);
 }
-if (!readFileSync('src-ui/build.ts', 'utf8').includes("FLAVOUR: BuildFlavour = 'STANDALONE'")) {
-  fail('The build flavour is not STANDALONE. Run `npm run build:standalone:release` first.');
+const packagedFlavour = join(BUNDLE_DIR, 'OyasumiVR', 'resources', 'build-flavour');
+if (readFileSync(packagedFlavour, 'utf8').trim() !== 'Standalone' ||
+    updater?.github !== REPOSITORY || !updater.publicKey) {
+  fail('Package the Standalone flavour with scripts/package-windows.ps1 first.');
 }
+const key = process.env.NSH_UPDATE_SECRET_KEY;
+if (!key) fail('Set NSH_UPDATE_SECRET_KEY to the path of the NSH update .secret file.');
 run('git', ['fetch', '--quiet', 'origin', 'main']);
 const commit = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
 if (spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main']).status !== 0) {
@@ -51,41 +49,29 @@ if (spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main']).sta
 
 // collect the installer and the updater artifacts
 const tag = `oyasumivr-v${version}`;
-const installer = `OyasumiVR_${version}_x64-setup.exe`;
-const legacyBundle = `OyasumiVR_${version}_x64-setup.nsis.zip`;
-const assets = [installer, `${installer}.sig`, legacyBundle, `${legacyBundle}.sig`].map((file) =>
-  join(BUNDLE_DIR, file)
-);
+const archive = join(BUNDLE_DIR, `OyasumiVR-${version}-windows-x86_64.zip`);
+const assets = [join(BUNDLE_DIR, 'OyasumiVR-setup.exe'), archive];
 for (const asset of assets) {
-  if (!existsSync(asset)) fail(`Missing ${asset}. Run \`npm run build:standalone:release\`.`);
+  if (!existsSync(asset)) fail(`Missing ${asset}. Run scripts/package-windows.ps1 -Flavour Standalone.`);
 }
 
-// write the update manifest
-const notes = changelogNotes(version);
-const download = (file) => `https://github.com/${REPOSITORY}/releases/download/${tag}/${file}`;
-const signature = (file) => readFileSync(join(BUNDLE_DIR, `${file}.sig`), 'utf8');
-const manifest = {
-  version,
-  notes,
-  pub_date: new Date().toISOString(),
-  platforms: {
-    // updaters from before Tauri 2 can only install the zipped bundle
-    'windows-x86_64': { signature: signature(legacyBundle), url: download(legacyBundle) },
-    'windows-x86_64-nsis': { signature: signature(installer), url: download(installer) },
-  },
-};
 mkdirSync(OUTPUT_DIR, { recursive: true });
-const manifestPath = join(OUTPUT_DIR, 'latest.json');
 const notesPath = join(OUTPUT_DIR, 'release-notes.md');
-writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-writeFileSync(notesPath, notes + '\n');
+writeFileSync(notesPath, changelogNotes(version) + '\n');
+run('nsh', [
+  'update-manifest', archive,
+  '--key', key,
+  '--notes', notesPath,
+  '--base-url', `https://github.com/${REPOSITORY}/releases/download/${tag}`,
+  '--out', OUTPUT_DIR,
+]);
+const manifestPath = join(OUTPUT_DIR, 'latest.json');
+assets.push(manifestPath, `${manifestPath}.sig`);
 
-// publish the release, then point the updater at it
-// a rerun after a failed gist update finds the release and refreshes it instead
 const releaseExists =
   spawnSync('gh', ['release', 'view', tag, '--repo', REPOSITORY], { stdio: 'ignore' }).status === 0;
 if (releaseExists) {
-  run('gh', ['release', 'upload', tag, ...assets, manifestPath, '--repo', REPOSITORY, '--clobber']);
+  run('gh', ['release', 'upload', tag, ...assets, '--repo', REPOSITORY, '--clobber']);
   run('gh', ['release', 'edit', tag, '--repo', REPOSITORY, '--notes-file', notesPath]);
 } else {
   run('gh', [
@@ -93,7 +79,6 @@ if (releaseExists) {
     'create',
     tag,
     ...assets,
-    manifestPath,
     '--repo',
     REPOSITORY,
     '--target',
@@ -104,11 +89,4 @@ if (releaseExists) {
     notesPath,
   ]);
 }
-run('gh', ['api', '--method', 'PATCH', `gists/${UPDATE_MANIFEST_GIST}`, '--input', '-'], {
-  input: JSON.stringify({
-    files: { [UPDATE_MANIFEST_FILE]: { content: readFileSync(manifestPath, 'utf8') } },
-  }),
-  stdio: ['pipe', 'ignore', 'inherit'],
-});
-
-console.log(`Published ${tag} and updated the update manifest.`);
+console.log(`Published ${tag} with the signed NSH update manifest.`);

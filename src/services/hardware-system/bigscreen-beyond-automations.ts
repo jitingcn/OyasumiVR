@@ -36,7 +36,12 @@ let currentHardwareBrightness = 100;
 let ledTransitionTask: CancellableTask | null = null;
 let lastLedColor: [number, number, number] = [0, 0, 0];
 
-let pollInterval: ReturnType<typeof setInterval> | null = null;
+let pollInterval: number | undefined;
+const connectionListeners = new Set<(connected: boolean) => void>();
+let connectionUnsubs: Array<() => void> = [];
+let connectionReady: Promise<boolean> | null = null;
+let connectionRevision = 0;
+let connectionPreferences: Promise<BsbSavedPreferences | null> | null = null;
 let hmdConnectTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
@@ -68,21 +73,70 @@ function raiseUnsafeAutomationSpeeds(): void {
   }
 }
 
+function publishConnection(connected: boolean): void {
+  if (connected === bsbConnected()) return;
+  connectionRevision++;
+  bsbConnected.set(connected);
+  connectionPreferences = null;
+  bsbSavedPreferences.set(null);
+  for (const listener of connectionListeners) listener(connected);
+}
+
 export async function refreshBsbConnected(): Promise<boolean> {
+  const revision = connectionRevision;
   try {
-    const connected = Boolean(await invokeCore<boolean>("bigscreen_beyond_is_connected"));
-    handleBsbConnectionChange(connected);
-    return connected;
+    const connected = await invokeCore<boolean>("bigscreen_beyond_is_connected");
+    if (revision === connectionRevision) publishConnection(Boolean(connected));
   } catch {
     return bsbConnected();
   }
+  return bsbConnected();
+}
+
+export function onBsbConnectionChange(
+  listener: (connected: boolean) => void,
+  pollMs = 10_000
+): () => void {
+  if (!connectionReady) {
+    const onConnected = (payload: unknown) => {
+      if (typeof payload === "boolean") publishConnection(payload);
+      else if (payload && typeof payload === "object" && "connected" in payload) {
+        publishConnection(Boolean(payload.connected));
+      }
+    };
+    connectionUnsubs = [
+      onCoreEvent("bigscreen-beyond-connected-event", onConnected),
+      onCoreEvent("BIGSCREEN_BEYOND_CONNECTED", onConnected),
+    ];
+    connectionReady = refreshBsbConnected();
+    if (pollMs > 0) pollInterval = setInterval(() => void refreshBsbConnected(), pollMs);
+  }
+  connectionListeners.add(listener);
+  if (bsbConnected()) listener(true);
+  return () => {
+    connectionListeners.delete(listener);
+    if (connectionListeners.size) return;
+    for (const unsub of connectionUnsubs) unsub();
+    connectionUnsubs = [];
+    clearInterval(pollInterval);
+    pollInterval = undefined;
+    connectionReady = null;
+    connectionRevision++;
+    publishConnection(false);
+  };
+}
+
+export function bsbPreferencesOnConnect(): Promise<BsbSavedPreferences | null> {
+  return connectionPreferences ??= refreshBsbSavedPreferences();
 }
 
 export async function refreshBsbSavedPreferences(): Promise<BsbSavedPreferences | null> {
+  const revision = connectionRevision;
   try {
     const raw = await invokeCore<string | BsbSavedPreferences | null>(
       "bigscreen_beyond_get_saved_preferences"
     );
+    if (revision !== connectionRevision) return null;
     if (!raw) {
       bsbSavedPreferences.set(null);
       return null;
@@ -234,7 +288,7 @@ async function handleHmdConnected(): Promise<void> {
   } else if (fanCfg.enabled && !asleep && fanCfg.onSleepDisable) {
     fanTarget = fanCfg.onSleepDisableFanSpeed;
   } else {
-    const prefs = await refreshBsbSavedPreferences();
+    const prefs = await bsbPreferencesOnConnect();
     if (prefs && typeof prefs.fan_speed === "number" && Number.isFinite(prefs.fan_speed)) {
       fanTarget = prefs.fan_speed;
     }
@@ -252,9 +306,10 @@ async function handleHmdConnected(): Promise<void> {
 }
 
 function handleBsbConnectionChange(connected: boolean): void {
-  const prev = bsbConnected();
-  if (prev === connected) return;
-  bsbConnected.set(connected);
+  if (!connected) {
+    currentHardwareBrightness = 100;
+    bsbFanSafetyActive.set(false);
+  }
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;
@@ -321,9 +376,16 @@ async function handleSleepPreparation(): Promise<void> {
 function ensureSafetyEffect(): void {
   if (effectRegistered) return;
   effectRegistered = true;
+  let lastSafety = appSettings().bigscreenBeyondBrightnessFanSafety;
   effect(() => {
     if (activeEpoch() === 0) return;
-    // Track settings and fan automation config for unsafe speed floor clamping.
+    const safety = appSettings().bigscreenBeyondBrightnessFanSafety;
+    if (lastSafety !== safety) {
+      lastSafety = safety;
+      queueMicrotask(() => {
+        if (initialized && bsbConnected()) setBsbHardwareBrightnessForSafety(currentHardwareBrightness);
+      });
+    }
     void appSettings().bigscreenBeyondAllowUnsafeFanSpeed;
     void automationConfigs().BIGSCREEN_BEYOND_FAN_CONTROL;
     untracked(() => {
@@ -337,17 +399,8 @@ export async function initBigscreenBeyondService(options?: { poll?: boolean }): 
   initialized = true;
   ensureSafetyEffect();
 
-  const onConnected = (payload: unknown) => {
-    if (typeof payload === "boolean") {
-      handleBsbConnectionChange(payload);
-    } else if (payload && typeof payload === "object" && "connected" in payload) {
-      handleBsbConnectionChange(Boolean((payload as { connected: boolean }).connected));
-    }
-  };
-
   unsubscribers = [
-    onCoreEvent("bigscreen-beyond-connected-event", onConnected),
-    onCoreEvent("BIGSCREEN_BEYOND_CONNECTED", onConnected),
+    onBsbConnectionChange(handleBsbConnectionChange, options?.poll === false ? 0 : 10_000),
     onSleepModeChange((transition) => {
       void handleSleepTransition(transition.enabled);
     }),
@@ -357,13 +410,7 @@ export async function initBigscreenBeyondService(options?: { poll?: boolean }): 
   ];
 
   activeEpoch.update((n) => n + 1);
-  await refreshBsbConnected();
-
-  if (options?.poll !== false) {
-    pollInterval = setInterval(() => {
-      void refreshBsbConnected();
-    }, 10_000);
-  }
+  await connectionReady;
 }
 
 export function resetBigscreenBeyondForTest(): void {
@@ -371,10 +418,6 @@ export function resetBigscreenBeyondForTest(): void {
   initialized = false;
   ledTransitionTask?.cancel();
   ledTransitionTask = null;
-  if (pollInterval !== null) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;
@@ -386,7 +429,7 @@ export function resetBigscreenBeyondForTest(): void {
   fanSpeedRestoreValue = 50;
   currentHardwareBrightness = 100;
   lastLedColor = [0, 0, 0];
-  bsbConnected.set(false);
+  if (!connectionListeners.size) publishConnection(false);
   bsbFanSpeed.set(50);
   bsbLedColor.set([0, 0, 0]);
   bsbSavedPreferences.set(null);

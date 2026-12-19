@@ -228,47 +228,37 @@ export async function setLighthousePowerState(
         retryDelayMs
       );
     } catch {
-      reached = false;
-      if (options?.logReason) {
-        logLighthousePowerState([false], state, options.logReason, "SINGLE");
-      }
       return false;
     }
 
-    const expected: LighthouseDevicePowerState =
+    const expected =
       device.deviceType === "lighthouseV1" && state === "standby" ? "sleep" : state;
-    const confirmTimeoutMs = options?.confirmTimeoutMs ?? 0;
-
-    if (confirmTimeoutMs <= 0) {
-      // Optimistically reflect state if no explicit polling confirmation window is requested.
-      reached = true;
-    } else {
-      const replaced = () =>
-        transition !== undefined && transitions.get(device.id) !== transition;
-      const deadline = Date.now() + confirmTimeoutMs;
-      while (Date.now() < deadline) {
-        if (replaced()) {
-          reached = true;
-          break;
-        }
-        const live = lighthouseDevices().find((d) => d.id === device.id);
-        if (live?.powerState === expected) {
-          reached = true;
-          break;
-        }
-        await sleep(50);
+    reached = await new Promise<boolean>((resolve) => {
+      function finish(ok: boolean): void {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(ok);
       }
-      if (!reached && !replaced()) {
-        const current = lighthouseDevices().find((d) => d.id === device.id)?.powerState;
-        reached = expected === "on" && current === "booting";
+      const deviceId = device.id;
+      function check(devices: LighthouseDevice[], timedOut = false): void {
+        const current = devices.find((d) => d.id === deviceId);
+        if (!current || (transition !== undefined && transitions.get(deviceId) !== transition)) {
+          finish(false);
+        } else if (current.powerState === expected) {
+          finish(true);
+        } else if (timedOut) {
+          finish(expected === "on" && current.powerState === "booting");
+        }
       }
-    }
-
+      const unsubscribe = onLighthouseDevicesChange(check);
+      const timer = setTimeout(() => check(lighthouseDevices(), true), options?.confirmTimeoutMs ?? 10_000);
+      check(lighthouseDevices());
+    });
+    return reached;
+  } finally {
     if (options?.logReason) {
       logLighthousePowerState([reached], state, options.logReason, "SINGLE");
     }
-    return reached;
-  } finally {
     if (transition !== undefined && transitions.get(device.id) === transition) {
       transitions.delete(device.id);
       setDevices(
@@ -374,7 +364,11 @@ function ensureSettingsSyncEffect(): void {
         if (enabled) {
           void refreshLighthouseDevices();
         } else {
-          void resetLighthouse().catch(() => {});
+          queueMicrotask(() => {
+            if (initialized && !appSettings().lighthousePowerControl) {
+              void resetLighthouse().catch(() => {});
+            }
+          });
         }
       }
       if (!scanning && status === "ready" && enabled && synced) {
@@ -457,11 +451,10 @@ export function resetLighthouseForTest(): void {
   }
   unsubscribers = [];
   transitions.clear();
-  lastTransitionId = 0;
+  setDevices([]);
   deviceListeners.clear();
   lighthouseStatus.set("uninitialized");
   lighthouseScanning.set(false);
-  lighthouseDevices.set([]);
   disabledLighthouseIds.set(new Set());
   disabledDevicesSynced.set(false);
 }

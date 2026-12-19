@@ -198,21 +198,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// Read from the file the build reads, so a rotated key cannot leave this test passing
-    /// against the retired one.
-    fn updater_public_key() -> String {
-        let conf = include_str!("../../../src-core/tauri.conf.json");
-        let after = conf
-            .split_once(r#""pubkey": ""#)
-            .expect("tauri.conf.json must carry plugins.updater.pubkey")
-            .1;
-        after
-            .split_once('"')
-            .expect("the pubkey must be a quoted string")
-            .0
-            .to_string()
-    }
-
     fn arguments(raw: &[&str]) -> Result<Arguments, String> {
         parse_arguments(raw.iter().map(|s| s.to_string()))
     }
@@ -249,11 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn base64_decodes_the_shipped_public_key() {
-        let encoded = updater_public_key();
-        let text = String::from_utf8(base64_decode(&encoded).unwrap()).unwrap();
-        assert!(text.starts_with("untrusted comment: minisign public key:"));
-        assert!(public_key(&encoded).is_ok());
+    fn accepts_the_launcher_public_key_file() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src-shared-rust/elevated-sidecar-signing.pub"
+        );
+        assert!(public_key(path).is_ok());
     }
 
     /// The one test that would catch the two comment arguments being swapped. That compiles, and
@@ -317,11 +303,9 @@ mod tests {
 
     #[test]
     fn key_text_accepts_a_key_file_and_its_base64() {
-        let file = "untrusted comment: x\nRWRVwFT5RoqL7xHjslmUCuY52A61ZUXDIy7TUTsgRijuPNcWabFTxTIR";
+        let file = "untrusted comment: x\nkey";
         assert_eq!(key_text(file).unwrap(), file);
-        let encoded = updater_public_key();
-        let decoded = String::from_utf8(base64_decode(&encoded).unwrap()).unwrap();
-        assert_eq!(key_text(&encoded).unwrap(), decoded.trim());
+        assert_eq!(key_text("dW50cnVzdGVkIGNvbW1lbnQ6IHgKa2V5").unwrap(), file);
     }
 
     #[test]

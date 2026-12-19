@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { signal } from "nsh";
 import { connect as connectWebSocket, type WebSocketConnection } from "websocket";
 import type {
   UserStatus,
@@ -10,10 +10,12 @@ import {
   buildProfileRequestHeaders,
   getActiveInternalProfile,
   getVrchatUserAgent,
+  onVrchatSessionChange,
   patchCurrentVrchatUser,
   VRCHAT_API_BASE_URL,
   vrchatHttpRequest,
   vrchatStatus,
+  vrchatUser,
 } from "./vrchat-auth";
 
 export type VRChatSocketStatus = "CLOSED" | "OPENING" | "OPEN";
@@ -62,8 +64,7 @@ let openedAt: number | null = null;
 let cachedPipelineToken: string | null = null;
 let pipelineTokenFetchedAt = 0;
 
-const socketServiceActive = signal(false);
-let socketEffectInstalled = false;
+let unsubscribeSession: (() => void) | null = null;
 
 function createNativeSocketAdapter(url: string, headers: Record<string, string>): VrchatSocketLike {
   const handlers: {
@@ -167,7 +168,7 @@ function clearReconnectTimer(): void {
   }
 }
 
-async function resolvePipelineAuthToken(): Promise<string | null> {
+async function resolvePipelineAuthToken(generation: number): Promise<string | null> {
   const now = Date.now();
   if (cachedPipelineToken && now - pipelineTokenFetchedAt < PIPELINE_TOKEN_CACHE_MS) {
     return cachedPipelineToken;
@@ -182,6 +183,7 @@ async function resolvePipelineAuthToken(): Promise<string | null> {
       headers: buildProfileRequestHeaders(profile),
       timeoutMs: 10_000,
     });
+    if (generation !== connectionGeneration) return null;
     if (response.status >= 200 && response.status < 300 && response.body) {
       const parsed = JSON.parse(response.body) as { ok?: boolean; token?: string };
       if (parsed.ok === true && typeof parsed.token === "string" && parsed.token.length > 0) {
@@ -261,6 +263,7 @@ export function handleVrchatPipelineMessage(raw: string): void {
             ? content["created_at"]
             : new Date().toISOString(),
       };
+      if (notification.receiverUserId && notification.receiverUserId !== vrchatUser()?.id) return;
       for (const listener of Array.from(notificationListeners)) {
         try {
           listener(notification);
@@ -326,7 +329,7 @@ export function handleVrchatPipelineMessage(raw: string): void {
 
 function scheduleReconnect(): void {
   clearReconnectTimer();
-  if (!socketServiceActive() || vrchatStatus() !== "LOGGED_IN") return;
+  if (!unsubscribeSession || vrchatStatus() !== "LOGGED_IN") return;
   const failures = vrchatSocketConsecutiveFailures();
   const delay = Math.min(
     INITIAL_RECONNECT_DELAY_MS * Math.pow(2, Math.max(0, failures - 1)),
@@ -344,7 +347,7 @@ export async function connectVrchatSocket(): Promise<void> {
   const generation = ++connectionGeneration;
   vrchatSocketStatus.set("OPENING");
 
-  const token = await resolvePipelineAuthToken();
+  const token = await resolvePipelineAuthToken(generation);
   if (generation !== connectionGeneration) return;
   if (!token) {
     vrchatSocketStatus.set("CLOSED");
@@ -401,6 +404,9 @@ export async function connectVrchatSocket(): Promise<void> {
 
 export function disconnectVrchatSocket(): void {
   connectionGeneration++;
+  cachedPipelineToken = null;
+  pipelineTokenFetchedAt = 0;
+  vrchatSocketConsecutiveFailures.set(0);
   clearReconnectTimer();
   const socket = activeSocket;
   activeSocket = null;
@@ -415,32 +421,26 @@ export function disconnectVrchatSocket(): void {
   }
 }
 
+function syncSocketSession(): void {
+  disconnectVrchatSocket();
+  if (vrchatStatus() === "LOGGED_IN") void connectVrchatSocket();
+}
+
 export function initVrchatSocket(): void {
-  socketServiceActive.set(true);
-  if (!socketEffectInstalled) {
-    socketEffectInstalled = true;
-    effect(() => {
-      if (!socketServiceActive()) return;
-      const status = vrchatStatus();
-      cachedPipelineToken = null;
-      pipelineTokenFetchedAt = 0;
-      if (status === "LOGGED_IN") {
-        void connectVrchatSocket();
-      } else if (status === "LOGGED_OUT") {
-        vrchatSocketConsecutiveFailures.set(0);
-        disconnectVrchatSocket();
-      }
-    });
-  }
+  if (unsubscribeSession) return;
+  unsubscribeSession = onVrchatSessionChange(syncSocketSession);
+  syncSocketSession();
+}
+
+export function stopVrchatSocket(): void {
+  unsubscribeSession?.();
+  unsubscribeSession = null;
+  disconnectVrchatSocket();
 }
 
 export function resetVrchatSocketForTest(): void {
-  socketServiceActive.set(false);
-  disconnectVrchatSocket();
+  stopVrchatSocket();
   customSocketFactory = null;
-  cachedPipelineToken = null;
-  pipelineTokenFetchedAt = 0;
-  vrchatSocketConsecutiveFailures.set(0);
   notificationListeners.clear();
   friendEventListeners.clear();
   groupUpdateListeners.clear();

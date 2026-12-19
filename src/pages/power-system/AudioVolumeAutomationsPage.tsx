@@ -107,7 +107,6 @@ export function AudioVolumeAutomationsPage() {
 
   const commitSlotList = (nextList: AudioVolumeAutomation[]) => {
     updateAutomationConfig("AUDIO_DEVICE_AUTOMATIONS", {
-      enabled: true,
       [slotField(activeSlot())]: nextList,
     });
   };

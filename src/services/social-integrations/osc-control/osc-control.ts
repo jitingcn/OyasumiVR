@@ -1,4 +1,5 @@
 import { effect, signal } from "nsh";
+import type { AutomationConfigs } from "../../../models/automations";
 import type { OSCMethod } from "../../../models/core-bindings";
 import type {
   OSCBoolValue,
@@ -7,7 +8,9 @@ import type {
   OSCMessage,
   OSCStringValue,
 } from "../../../models/osc-message";
+import { sleep } from "../../../utils/promise-utils";
 import {
+  appSettings,
   automationConfigs,
   disableSleepMode,
   enableSleepMode,
@@ -15,12 +18,26 @@ import {
   triggerSleepPreparation,
   updateAutomationConfig,
 } from "../../foundation";
+import { logTurnedOffOpenVRDevices, turnOffOvrDevices } from "../../hardware-system/device-manager";
+import { lighthouseDevices, setLighthousePowerState } from "../../hardware-system/lighthouse";
+import { openvrDevices } from "../../hardware-system/openvr";
+import { setSystemMicMute } from "../../hardware-system/system-mic-mute-automation";
+import { setCct } from "../../sleep-display/cct-control";
+import { setHardwareBrightness } from "../../sleep-display/hardware-brightness/hardware-brightness-control";
+import { setSimpleBrightness } from "../../sleep-display/simple-brightness";
+import { setSoftwareBrightness } from "../../sleep-display/software-brightness";
+import { fetchAvatarContext } from "../avatar-context";
 import {
   onOscMessage,
+  oscVrchatAddress,
+  oscVrchatOscQueryAddress,
   registerOscMethod,
   sendOscBool,
+  sendOscInt,
   setOscMethodValue,
+  updateOscAvatarContext,
 } from "../osc";
+import { retriggerSleepingAnimations } from "../sleeping-animations-automation";
 
 export interface OscControlHandlers {
   setBrightness?: (value: number) => void | Promise<void>;
@@ -214,6 +231,41 @@ const UPSTREAM_EXTRA_OSC_METHODS: readonly OscControlMethodDefinition[] = [
   },
 ];
 
+async function turnOffDevices(deviceClass?: "GenericTracker" | "Controller"): Promise<void> {
+  if (deviceClass !== "GenericTracker") await sleep(2000);
+  if (!controlActive()) return;
+  const devices = openvrDevices().filter((d) =>
+    deviceClass ? d.class === deviceClass : d.canPowerOff
+  );
+  const dispatched = await turnOffOvrDevices(devices);
+  logTurnedOffOpenVRDevices(
+    dispatched, "OSC_CONTROL", deviceClass ? undefined : { allDevices: devices }
+  );
+}
+
+async function setLighthouses(on: boolean): Promise<void> {
+  const state = on ? "on" : appSettings().lighthousePowerOffState;
+  for (const device of lighthouseDevices()) {
+    if (on && device.powerState === "on") continue;
+    await setLighthousePowerState(device, state);
+  }
+}
+
+const defaultHandlers = {
+  setBrightness: setSimpleBrightness,
+  setHardwareBrightness,
+  setSoftwareBrightness,
+  setColorTemperature: setCct,
+  setSystemMicMute: async (muted: boolean) => {
+    await setSystemMicMute(muted);
+  },
+  turnOffAllTrackers: () => turnOffDevices("GenericTracker"),
+  turnOffAllControllers: () => turnOffDevices("Controller"),
+  turnOffAllDevices: () => turnOffDevices(),
+  turnOffAllLighthouses: () => setLighthouses(false),
+  turnOnAllLighthouses: () => setLighthouses(true),
+};
+
 let handlers: OscControlHandlers = {};
 let unsubMessages: (() => void) | null = null;
 const controlActive = signal(false);
@@ -245,27 +297,69 @@ function readString(message: OSCMessage): string | null {
   return (first as OSCStringValue).value;
 }
 
+const automationParameters = Object.entries({
+  SleepDetection: "SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR",
+  AutoAcceptVRCInviteRequests: "AUTO_ACCEPT_INVITE_REQUESTS",
+  VRCPlayerCountStatusAutomation: "CHANGE_STATUS_BASED_ON_PLAYER_COUNT",
+  VRCSleepingAnimations: "SLEEPING_ANIMATIONS",
+} as const);
+
+async function syncBoolean(name: string, enabled: boolean): Promise<void> {
+  const address = `/OyasumiVR/${name}`;
+  await Promise.all([
+    setOscMethodValue(name === "SleepMode" ? "/Oyasumi/SleepMode" : address, String(enabled)),
+    sendOscBool(address, enabled),
+    sendOscBool(`/avatar/parameters${address}`, enabled),
+    sendOscBool(`/avatar/parameters/Oyasumi/${name}`, enabled),
+  ]);
+}
+
 export async function resyncAllVrcOscParameters(): Promise<void> {
   const configs = automationConfigs();
   await Promise.all([
-    sendOscBool("/avatar/parameters/Oyasumi/SleepMode", sleepMode()),
-    sendOscBool(
-      "/avatar/parameters/OyasumiVR/Automation/SleepDetection",
-      configs.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled
+    syncBoolean("SleepMode", sleepMode()),
+    ...automationParameters.map(([name, key]) =>
+      syncBoolean(`Automation/${name}`, configs[key].enabled)
     ),
-    sendOscBool(
-      "/avatar/parameters/OyasumiVR/Automation/AutoAcceptVRCInviteRequests",
-      configs.AUTO_ACCEPT_INVITE_REQUESTS.enabled
-    ),
-    sendOscBool(
-      "/avatar/parameters/OyasumiVR/Automation/VRCPlayerCountStatusAutomation",
-      configs.CHANGE_STATUS_BASED_ON_PLAYER_COUNT.enabled
-    ),
-    sendOscBool(
-      "/avatar/parameters/OyasumiVR/Automation/VRCSleepingAnimations",
-      configs.SLEEPING_ANIMATIONS.enabled
-    ),
+    sendOscInt("/OyasumiVR/Command", 0),
+    sendOscInt("/avatar/parameters/OyasumiVR/Command", 0),
+    sendOscInt("/avatar/parameters/Oyasumi/Cmd", 0),
   ]);
+}
+
+let avatarRequest = 0;
+let loadingAvatar = false;
+let replayTimer: ReturnType<typeof setTimeout> | undefined;
+let queryAddress: string | null = null;
+let targetAddress: string | null = null;
+
+async function refreshAvatar(avatarId?: string): Promise<void> {
+  const request = ++avatarRequest;
+  clearTimeout(replayTimer);
+  const query = oscVrchatOscQueryAddress();
+  loadingAvatar = Boolean(query);
+  const context = query ? await fetchAvatarContext(query) : null;
+  if (request !== avatarRequest) return;
+  loadingAvatar = false;
+  const current = avatarId && context?.id !== avatarId ? null : context;
+  updateOscAvatarContext(current);
+  if (!query && !avatarId) return;
+  await resyncAllVrcOscParameters();
+  if (request !== avatarRequest || (current && !automationConfigs().SLEEPING_ANIMATIONS.enabled)) return;
+  replayTimer = setTimeout(async () => {
+    replayTimer = undefined;
+    if (query && !current) {
+      const retry = await fetchAvatarContext(query);
+      if (request !== avatarRequest) return;
+      if (retry && (!avatarId || retry.id === avatarId)) {
+        updateOscAvatarContext(retry);
+        await resyncAllVrcOscParameters();
+      } else if (!avatarId) {
+        return;
+      }
+    }
+    if (request === avatarRequest) await retriggerSleepingAnimations();
+  }, 3000);
 }
 
 export async function handleIncomingOscControlMessage(message: OSCMessage): Promise<boolean> {
@@ -279,7 +373,7 @@ export async function handleIncomingOscControlMessage(message: OSCMessage): Prom
     case "/OyasumiVR/SleepMode": {
       const enabled = readBool(message);
       if (enabled === null) return false;
-      await setOscMethodValue("/Oyasumi/SleepMode", String(enabled));
+      if (enabled === sleepMode()) return true;
       if (enabled) {
         enableSleepMode({ type: "OSC_CONTROL" });
       } else {
@@ -338,9 +432,8 @@ export async function handleIncomingOscControlMessage(message: OSCMessage): Prom
     case "/Oyasumi/ShutdownSequence":
     case "/OyasumiVR/ShutdownSequence": {
       const trigger = readBool(message);
-      if (trigger) {
-        await handlers.triggerShutdownSequence?.();
-      }
+      if (!handlers.triggerShutdownSequence) return false;
+      if (trigger) await handlers.triggerShutdownSequence();
       return trigger !== null;
     }
     case "/OyasumiVR/Automation/SleepDetection":
@@ -373,9 +466,11 @@ export async function handleIncomingOscControlMessage(message: OSCMessage): Prom
     }
     case "/OyasumiVR/Command":
     case "/Oyasumi/Cmd": {
+      if (message.values[0]?.kind !== "int") return false;
       const cmdId = readNumber(message);
-      if (cmdId === null) return false;
-      switch (Math.trunc(cmdId)) {
+      switch (cmdId) {
+        case 0:
+          return true;
         case 1:
           await setOscMethodValue("/OyasumiVR/Command", "0");
           await resyncAllVrcOscParameters();
@@ -395,15 +490,17 @@ export async function handleIncomingOscControlMessage(message: OSCMessage): Prom
         case 6:
           await handlers.turnOnAllLighthouses?.();
           break;
+        default:
+          return false;
       }
       return true;
     }
     case "/avatar/change": {
       const avatarId = readString(message);
-      if (avatarId) {
-        await handlers.onAvatarChange?.(avatarId);
-      }
-      return avatarId !== null;
+      if (!avatarId) return false;
+      await Promise.all([setOscMethodValue("/avatar/change", avatarId), refreshAvatar(avatarId)]);
+      await handlers.onAvatarChange?.(avatarId);
+      return true;
     }
     default:
       return false;
@@ -411,37 +508,68 @@ export async function handleIncomingOscControlMessage(message: OSCMessage): Prom
 }
 
 export async function initOscControlService(initialHandlers?: OscControlHandlers): Promise<void> {
-  if (initialHandlers) {
-    registerOscControlHandlers(initialHandlers);
-  }
-  controlActive.set(true);
-
-  if (!unsubMessages) {
-    unsubMessages = onOscMessage((message) => {
-      void handleIncomingOscControlMessage(message);
+  handlers = { ...defaultHandlers, ...handlers, ...initialHandlers };
+  if (unsubMessages) return;
+  unsubMessages = onOscMessage((message) => {
+    void handleIncomingOscControlMessage(message).catch((error) => {
+      console.error("[OSC] Control failed:", error);
     });
-  }
-
+  });
   const allMethods = [...OYASUMI_OSC_CONTROL_METHODS, ...UPSTREAM_EXTRA_OSC_METHODS];
-  for (const def of allMethods) {
-    await registerOscMethod(def.method, {
-      aliases: def.aliases,
-      isVRCAvatarParameter: def.isVRCAvatarParameter,
-    });
-  }
+  await Promise.all(allMethods.map((def) => {
+    if (def.method.address === "/Oyasumi/ShutdownSequence" && !handlers.triggerShutdownSequence) {
+      return;
+    }
+    return registerOscMethod(def.method, def);
+  }));
+  controlActive.set(true);
 
   if (!syncEffectInstalled) {
     syncEffectInstalled = true;
     effect(() => {
       if (!controlActive()) return;
+      const query = oscVrchatOscQueryAddress();
+      const target = oscVrchatAddress();
+      const queryChanged = query !== queryAddress;
+      const targetChanged = target !== targetAddress;
+      queryAddress = query;
+      targetAddress = target;
+      if (queryChanged) void refreshAvatar();
+      else if (targetChanged && target && !loadingAvatar) void resyncAllVrcOscParameters();
+    });
+    let previousSleep: boolean | undefined;
+    let previousConfigs: AutomationConfigs | undefined;
+    effect(() => {
+      if (!controlActive()) {
+        previousSleep = undefined;
+        previousConfigs = undefined;
+        return;
+      }
       const sleeping = sleepMode();
-      void setOscMethodValue("/Oyasumi/SleepMode", String(sleeping));
+      const configs = automationConfigs();
+      if (previousConfigs || (!oscVrchatAddress() && !oscVrchatOscQueryAddress())) {
+        if (previousSleep !== sleeping) void syncBoolean("SleepMode", sleeping);
+        for (const [name, key] of automationParameters) {
+          if (previousConfigs?.[key].enabled !== configs[key].enabled) {
+            void syncBoolean(`Automation/${name}`, configs[key].enabled);
+          }
+        }
+      }
+      previousSleep = sleeping;
+      previousConfigs = configs;
     });
   }
 }
 
 export function resetOscControlForTest(): void {
   controlActive.set(false);
+  ++avatarRequest;
+  loadingAvatar = false;
+  clearTimeout(replayTimer);
+  replayTimer = undefined;
+  queryAddress = null;
+  targetAddress = null;
+  updateOscAvatarContext(null);
   unsubMessages?.();
   unsubMessages = null;
   handlers = {};

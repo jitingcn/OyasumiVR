@@ -268,6 +268,8 @@ export class MqttClient {
   private messageListeners = new Set<(topic: string, payload: string) => void>();
   private closeListeners = new Set<(reason?: string) => void>();
   private connected = false;
+  private generation = 0;
+  private cancelHandshake?: () => void;
 
   async connect(
     url: string,
@@ -275,23 +277,55 @@ export class MqttClient {
     factory: MqttTransportFactory = createWebSocketMqttTransport
   ): Promise<void> {
     this.disconnect();
+    const generation = this.generation;
+    let timeout: number | undefined;
+    try {
+      await Promise.race([
+        this.open(url, options, factory, generation),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("MQTT connection timed out")), 5000);
+        }),
+      ]);
+    } catch (error) {
+      if (this.generation === generation) this.disconnect();
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async open(
+    url: string,
+    options: MqttConnectOptions,
+    factory: MqttTransportFactory,
+    generation: number
+  ): Promise<void> {
     const transport = await factory(url);
+    if (this.generation !== generation) {
+      transport.close();
+      throw new Error("MQTT connection cancelled");
+    }
     this.transport = transport;
     this.rxBuffer = new Uint8Array(0);
+    let awaitingPing = false;
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (err?: Error) => {
         if (settled) return;
         settled = true;
+        this.cancelHandshake = undefined;
         if (err) reject(err);
         else resolve();
       };
 
+      this.cancelHandshake = () => finish(new Error("MQTT connection cancelled"));
       transport.onData((chunk) => {
-        this.rxBuffer = concatBytes([this.rxBuffer, chunk]);
-        const { packets, remaining } = decodeMqttPackets(this.rxBuffer);
-        this.rxBuffer = new Uint8Array(remaining);
+        if (this.transport !== transport) return;
+        const { packets, remaining } = decodeMqttPackets(
+          this.rxBuffer.length ? concatBytes([this.rxBuffer, chunk]) : chunk
+        );
+        this.rxBuffer = remaining;
         for (const packet of packets) {
           if (packet.type === "CONNACK") {
             if (packet.returnCode === 0) {
@@ -300,7 +334,11 @@ export class MqttClient {
             } else {
               finish(new Error(`MQTT CONNACK rejected (${packet.returnCode})`));
             }
-          } else if (packet.type === "PUBLISH") {
+          } else if (packet.type === "PINGRESP") {
+            awaitingPing = false;
+          } else if (packet.type === "SUBACK" && packet.returnCodes.includes(0x80)) {
+            this.fail(transport, "MQTT subscription rejected");
+          } else if (packet.type === "PUBLISH" && this.connected) {
             for (const listener of Array.from(this.messageListeners)) {
               listener(packet.topic, packet.payload);
             }
@@ -309,14 +347,9 @@ export class MqttClient {
       });
 
       transport.onClose((reason) => {
-        this.connected = false;
-        this.stopPing();
-        if (!settled) {
-          finish(new Error(reason || "MQTT disconnected before CONNACK"));
-        }
-        for (const listener of Array.from(this.closeListeners)) {
-          listener(reason);
-        }
+        if (this.transport !== transport) return;
+        finish(new Error(reason || "MQTT disconnected before CONNACK"));
+        this.fail(transport, reason);
       });
 
       void transport.send(encodeConnectPacket(options)).catch((err) => {
@@ -324,12 +357,23 @@ export class MqttClient {
       });
     });
 
-    const keepAliveMs = Math.max(10_000, ((options.keepAliveSec ?? 60) * 1000) / 2);
+    if (this.transport !== transport) throw new Error("MQTT disconnected");
+    const keepAliveMs = Math.max(1000, (options.keepAliveSec ?? 60) * 500);
     this.pingTimer = setInterval(() => {
-      if (this.connected && this.transport) {
-        void this.transport.send(encodePingReqPacket()).catch(() => undefined);
+      if (awaitingPing) {
+        this.fail(transport, "MQTT ping timed out");
+        return;
       }
+      awaitingPing = true;
+      void transport.send(encodePingReqPacket()).catch(() => this.fail(transport, "MQTT ping failed"));
     }, keepAliveMs);
+  }
+
+  private fail(transport: MqttTransport, reason?: string): void {
+    if (this.transport !== transport) return;
+    this.connected = false;
+    this.disconnect();
+    for (const listener of this.closeListeners) listener(reason);
   }
 
   async publish(topic: string, payload: string, retain = true): Promise<void> {
@@ -359,15 +403,43 @@ export class MqttClient {
   }
 
   disconnect(): void {
+    this.generation++;
+    this.cancelHandshake?.();
     this.stopPing();
-    if (this.transport) {
+    const transport = this.transport;
+    this.transport = null;
+    if (transport) {
       if (this.connected) {
-        void this.transport.send(encodeDisconnectPacket()).catch(() => undefined);
+        void transport.send(encodeDisconnectPacket()).catch(() => undefined);
       }
-      this.transport.close();
-      this.transport = null;
+      transport.close();
     }
     this.connected = false;
+  }
+
+  async end(availabilityTopic: string): Promise<void> {
+    const transport = this.transport;
+    if (!transport || !this.connected) {
+      this.disconnect();
+      return;
+    }
+    this.connected = false;
+    this.stopPing();
+    let timeout: number | undefined;
+    try {
+      await Promise.race([
+        transport.send(encodePublishPacket(availabilityTopic, "offline", { retain: true }))
+          .then(() => transport.send(encodeDisconnectPacket())),
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, 1000);
+        }),
+      ]);
+    } catch {
+      // Closing without DISCONNECT leaves the retained offline will in effect.
+    } finally {
+      clearTimeout(timeout);
+      if (this.transport === transport) this.disconnect();
+    }
   }
 
   private stopPing(): void {

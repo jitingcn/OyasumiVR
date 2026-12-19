@@ -31,6 +31,15 @@ import {
   showToast,
 } from "../foundation";
 import {
+  emitSteamFrameFadeEnded,
+  steamFrameConnections as steamFrameConnectionStates,
+  steamFramePairings,
+  steamFrameSupportedModels,
+  updateSteamFramePairings,
+  updateSteamFrameSupportedModels,
+  upsertSteamFrameConnection,
+} from "../sleep-display/runtime-state";
+import {
   onOpenvrDevicesChange,
   openvrDevices,
   setOpenvrDeviceOverrides,
@@ -39,13 +48,11 @@ import {
 
 const SETTINGS_KEY_STEAM_FRAME_PAIRING = "STEAM_FRAME_PAIRING";
 
-export const steamFrameSupportedModels = signal<SupportedModel[]>([]);
+export { steamFrameConnectionStates, steamFramePairings, steamFrameSupportedModels };
 export const steamFrameHeadsets = signal<Candidate[]>([]);
-export const steamFramePairings = signal<SteamFramePairing[]>([]);
-export const steamFrameConnectionStates = signal<Record<string, SteamFrameConnectionState>>({});
 export const steamFrameReinstalls = signal<Record<string, "running">>({});
 
-const fadeEndedListeners = new Set<(event: SteamFrameFadeEnded) => void>();
+export { onSteamFrameFadeEnded } from "../sleep-display/runtime-state";
 const setupStageListeners = new Set<
   (event: { attemptId: string; stage: SteamFrameSetupStage }) => void
 >();
@@ -149,7 +156,7 @@ async function persistPairings(pairings: SteamFramePairing[]): Promise<void> {
     version: 1,
     pairings: encrypted,
   };
-  setStoreKey("settings", SETTINGS_KEY_STEAM_FRAME_PAIRING, payload, { immediate: true });
+  await setStoreKey("settings", SETTINGS_KEY_STEAM_FRAME_PAIRING, payload, { immediate: true });
 }
 
 function mutatePairings(
@@ -158,15 +165,9 @@ function mutatePairings(
   const next = savingQueue
     .catch(() => undefined)
     .then(async () => {
-      const previous = steamFramePairings();
-      const updated = apply(previous);
-      steamFramePairings.set(updated);
-      try {
-        await persistPairings(updated);
-      } catch (err) {
-        steamFramePairings.set(previous);
-        throw err;
-      }
+      const updated = apply(steamFramePairings());
+      await persistPairings(updated);
+      updateSteamFramePairings(updated);
       syncControllerOverrides();
     });
   savingQueue = next;
@@ -200,7 +201,7 @@ export async function refreshSteamFrameSupportedModels(): Promise<SupportedModel
   try {
     const models = await invokeCore<SupportedModel[]>("steam_frame_get_supported_models");
     if (Array.isArray(models)) {
-      steamFrameSupportedModels.set(models);
+      updateSteamFrameSupportedModels(models);
     }
   } catch {
     // Keep existing list on error.
@@ -462,11 +463,11 @@ function timeUpdatedNotice(state: SteamFrameConnectionState): SteamFrameConnecti
 
 function applyConnectionState(raw: SteamFrameConnectionState): void {
   const state = timeUpdatedNotice(raw);
-  steamFrameConnectionStates.update((prev) => ({
-    ...prev,
-    [state.pairingId]: state,
-  }));
-  syncControllerOverrides();
+  const previous = steamFrameConnectionStates()[state.pairingId];
+  upsertSteamFrameConnection(state);
+  if (previous?.status !== state.status || !deepEqual(previous?.controllers, state.controllers)) {
+    syncControllerOverrides();
+  }
 
   const pairing = steamFramePairings().find((p) => p.id === state.pairingId);
   if (!pairing) return;
@@ -483,15 +484,6 @@ function applyConnectionState(raw: SteamFrameConnectionState): void {
   if (Object.keys(patch).length > 0) {
     void updateSteamFramePairing(pairing.deviceId, patch).catch(() => {});
   }
-}
-
-export function onSteamFrameFadeEnded(
-  listener: (event: SteamFrameFadeEnded) => void
-): () => void {
-  fadeEndedListeners.add(listener);
-  return () => {
-    fadeEndedListeners.delete(listener);
-  };
 }
 
 export function onSteamFrameSetupStage(
@@ -515,7 +507,7 @@ async function loadSavedPairings(): Promise<void> {
     if (!privateKey || !token) continue;
     loaded.push({ ...item, privateKey, token });
   }
-  steamFramePairings.set(loaded);
+  updateSteamFramePairings(loaded);
 }
 
 export async function initSteamFrameService(): Promise<void> {
@@ -532,14 +524,7 @@ export async function initSteamFrameService(): Promise<void> {
   };
   const onFadeEnded = (payload: unknown) => {
     if (payload && typeof payload === "object" && "pairingId" in payload) {
-      const evt = payload as SteamFrameFadeEnded;
-      for (const listener of Array.from(fadeEndedListeners)) {
-        try {
-          listener(evt);
-        } catch (err) {
-          console.error("[SteamFrame] fadeEnded listener failed:", err);
-        }
-      }
+      emitSteamFrameFadeEnded(payload as SteamFrameFadeEnded);
     }
   };
   const onSetupStage = (payload: unknown) => {
@@ -562,7 +547,9 @@ export async function initSteamFrameService(): Promise<void> {
     onCoreEvent("STEAM_FRAME_FADE_ENDED", onFadeEnded),
     onCoreEvent("steam-frame-setup-stage-event", onSetupStage),
     onCoreEvent("STEAM_FRAME_SETUP_STAGE", onSetupStage),
-    onOpenvrDevicesChange(() => syncControllerOverrides()),
+    onOpenvrDevicesChange(() => {
+      if (steamFramePairings().length) syncControllerOverrides();
+    }),
   ];
 
   await refreshSteamFrameConnectionStates();
@@ -582,11 +569,10 @@ export function resetSteamFrameForTest(): void {
   noticeTimers.clear();
   updatedNotices.clear();
   controllerTurnOffs.clear();
-  fadeEndedListeners.clear();
   setupStageListeners.clear();
   lastAppliedOverrides = {};
   savingQueue = Promise.resolve();
-  steamFrameSupportedModels.set([]);
+  steamFrameSupportedModels.set([{ manufacturer: "Valve", model: "Steam Frame" }]);
   steamFrameHeadsets.set([]);
   steamFramePairings.set([]);
   steamFrameConnectionStates.set({});

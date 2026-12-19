@@ -179,7 +179,7 @@ fn project(pose: &Matrix, tip: &Matrix, panel: Geometry) -> Option<[f32; 2]> {
 pub use runtime::{MultiOverlayHost, Overlay, OverlaySurfaceHandle};
 
 #[cfg(windows)]
-pub use runtime::{D3d11Uploader, create_d3d11_device};
+pub use runtime::{D3d11Mirror, D3d11Uploader, create_d3d11_device};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod runtime;

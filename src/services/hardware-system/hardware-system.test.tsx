@@ -1,3 +1,4 @@
+import { platform } from "nsh";
 import { afterEach, beforeEach, describe, expect, test } from "nsh/test";
 import {
   DEVICE_MANAGER_TAG_COLORS,
@@ -27,7 +28,7 @@ import {
   updateAppSettings,
   updateAutomationConfig,
 } from "../foundation";
-import { vrchatProcessActive } from "../social-integrations/vrchat-api/vrchat";
+import { vrchatProcessActive, vrchatWorld } from "../social-integrations/vrchat-api/vrchat";
 import {
   activeWindowsPowerPolicy,
   applyOpenvrDeviceUpdate,
@@ -91,10 +92,13 @@ import {
   setBsbFanSpeed,
   setDeviceDisabled,
   setDeviceNickname,
+  setDefaultMicControllerBehavior,
+  setLighthousePowerState,
   setMsiAfterburnerPath,
   setShutdownSequenceTimingsForTest,
   setSleepModeLastSetForTest,
   showMainWindow,
+  shutdownSequenceCountdown,
   shutdownSequenceRunning,
   shutdownSequenceStage,
   shutdownSequenceStages,
@@ -179,8 +183,9 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(() => {
-  vrchatProcessActive.set(false);
   resetHardwareSystemForTest();
+  vrchatProcessActive.set(false);
+  vrchatWorld.set({ loaded: false, players: [] });
   resetSleepModeForTest();
   resetEventLogForTest();
   resetAppSettings();
@@ -190,8 +195,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vrchatProcessActive.set(false);
   resetHardwareSystemForTest();
+  vrchatProcessActive.set(false);
+  vrchatWorld.set({ loaded: false, players: [] });
   resetSleepModeForTest();
   resetEventLogForTest();
   resetAppSettings();
@@ -214,6 +220,12 @@ describe("OpenVR + DeviceManager + Turn-off dispatch", () => {
           return "ready";
         case "lighthouse_get_devices":
           return [makeLighthouse()];
+        case "lighthouse_set_device_power_state":
+          emitTestCoreEvent("lighthouse-device-power-state-changed-event", {
+            deviceId: args?.deviceId,
+            powerState: args?.powerState,
+          });
+          return null;
         case "run_command":
           return VALID_CONSOLE_OUTPUT;
         default:
@@ -296,6 +308,56 @@ describe("OpenVR + DeviceManager + Turn-off dispatch", () => {
 });
 
 describe("Power Automations", () => {
+  test("requires observed BLE power and accepts V1 sleep for standby", async () => {
+    const id = "LH-V1";
+    setTestCommandHandler((command) => {
+      if (command === "lighthouse_get_devices") {
+        return [makeLighthouse({ id, deviceType: "lighthouseV1" })];
+      }
+      return null;
+    });
+    updateAppSettings({ lighthousePowerControl: true, v1LighthouseIdentifiers: { [id]: "12345678" } });
+    await initLighthouseService({ autoScan: false });
+    expect(await setLighthousePowerState(id, "standby", { confirmTimeoutMs: 1 })).toBe(false);
+    expect(lighthouseDevices()[0].powerState).toBe("on");
+    const pending = setLighthousePowerState(id, "standby", { confirmTimeoutMs: 200 });
+    await flushMicrotasks();
+    expect(lighthouseDevices()[0].transitioningToPowerState).toBe("standby");
+    emitTestCoreEvent("lighthouse-device-power-state-changed-event", {
+      deviceId: id,
+      powerState: "sleep",
+    });
+    expect(await pending).toBe(true);
+    expect(lighthouseDevices()[0].transitioningToPowerState).toBe(undefined);
+  });
+
+  test("a recent SteamVR start does not suppress power-off on stop", async () => {
+    const states: unknown[] = [];
+    setTestCommandHandler((command, args) => {
+      if (command === "lighthouse_get_devices") return [makeLighthouse({ powerState: "sleep" })];
+      if (command === "lighthouse_set_device_power_state") {
+        states.push(args?.powerState);
+        emitTestCoreEvent("lighthouse-device-power-state-changed-event", {
+          deviceId: args?.deviceId,
+          powerState: args?.powerState,
+        });
+      }
+      return null;
+    });
+    await initLighthouseService({ autoScan: false });
+    initDeviceManagerService();
+    updateAutomationConfig("DEVICE_POWER_AUTOMATIONS", {
+      turnOnDevicesOnSteamVRStart: { devices: [], types: ["LIGHTHOUSE"], tagIds: [] },
+      turnOffDevicesOnSteamVRStop: { devices: [], types: ["LIGHTHOUSE"], tagIds: [] },
+    });
+    initTurnOffDevicesOnSleepModeEnableAutomation({ steamvrDebounceMs: 1 });
+    applyOpenvrStatusUpdate("INITIALIZED");
+    await flushMicrotasks();
+    applyOpenvrStatusUpdate("INACTIVE");
+    await flushMicrotasks();
+    expect(states).toEqual(["on", "sleep"]);
+  });
+
   test("turns off devices on sleep enable, below battery threshold, when charging, and switches Windows power policy", async () => {
     const calls: CommandCall[] = [];
     let activeGuid = "GUID-BALANCED";
@@ -455,6 +517,10 @@ describe("Shutdown Sequence", () => {
       }
       if (command === "lighthouse_set_device_power_state") {
         order.push("turn_off_lighthouse");
+        emitTestCoreEvent("lighthouse-device-power-state-changed-event", {
+          deviceId: args?.deviceId,
+          powerState: args?.powerState,
+        });
         return null;
       }
       if (command === "quit_steamvr") {
@@ -575,8 +641,93 @@ describe("Shutdown Sequence", () => {
           Array.isArray(c.args?.args) &&
           c.args?.args.includes("/a")
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(eventLog().logs.some((e) => e.type === "shutdownSequenceCancelled")).toBe(true);
+  });
+
+  test("cancels the countdown before dispatch on systems without scheduled shutdown", async () => {
+    const commands: string[] = [];
+    setTestCommandHandler((command, args) => {
+      if (command === "windows_shutdown") commands.push(command);
+      if (command === "run_command" && args?.command === "shutdown") commands.push("abort");
+      return null;
+    });
+    updateAutomationConfig("SHUTDOWN_AUTOMATIONS", {
+      quitSteamVR: false,
+      powerDownWindows: true,
+      powerDownWindowsMode: "SHUTDOWN",
+    });
+    const run = runShutdownSequence("MANUAL", { powerDownCountdownSec: 2 });
+    await flushMicrotasks();
+    expect(shutdownSequenceCountdown()).toBe(2);
+    await cancelShutdownSequence();
+    expect(await run).toBe(false);
+    expect(commands).toEqual(platform.os === "windows" ? ["windows_shutdown", "abort"] : []);
+  });
+
+  test("reports a dispatched tracker that stays connected", async () => {
+    let dispatched = false;
+    setTestCommandHandler((command) => {
+      if (command === "openvr_power_off_openhouse_device") dispatched = true;
+      return null;
+    });
+    initDeviceManagerService();
+    applyOpenvrDeviceUpdate(makeTracker());
+    updateAutomationConfig("SHUTDOWN_AUTOMATIONS", {
+      quitSteamVR: false,
+      powerDownWindows: false,
+      turnOffDevices: { types: ["TRACKER"], tagIds: [], devices: [] },
+    });
+    await runShutdownSequence("MANUAL", { deviceWaitMs: 1, postStageDelayMs: 0 });
+    expect(dispatched).toBe(true);
+    expect(eventLog().logs.some((e) =>
+      e.type === "shutdownSequenceStepFailed" && e.step === "TURNING_OFF_DEVICES"
+    )).toBe(true);
+  });
+
+  test("starts the alone timer only after losing company in the same active loaded instance", async () => {
+    let quits = 0;
+    setTestCommandHandler((command) => {
+      if (command === "quit_steamvr") quits++;
+      return null;
+    });
+    updateAutomationConfig("SHUTDOWN_AUTOMATIONS", {
+      triggerWhenAlone: true,
+      triggerWhenAloneDuration: 60_000,
+      triggerWhenAloneOnlyWhenSleepModeActive: false,
+      powerDownWindows: false,
+      quitSteamVR: true,
+    });
+    initShutdownAutomationsService({ poll: false });
+    setShutdownSequenceTimingsForTest({ postStageDelayMs: 0 });
+    const me = { userId: "1", displayName: "Me" };
+    const friend = { userId: "2", displayName: "Friend" };
+    const later = new Date(Date.now() + 120_000);
+    const together = { instanceId: "room", players: [me, friend], loaded: true };
+    const alone = { ...together, players: [me] };
+    vrchatWorld.set(together);
+    evaluateShutdownTriggers();
+    vrchatProcessActive.set(true);
+    vrchatWorld.set({ ...alone, loaded: false });
+    evaluateShutdownTriggers();
+    vrchatWorld.set(alone);
+    evaluateShutdownTriggers(later);
+    vrchatWorld.set(together);
+    evaluateShutdownTriggers();
+    vrchatWorld.set({ ...alone, instanceId: "other" });
+    evaluateShutdownTriggers(later);
+    expect(shutdownSequenceRunning()).toBe(false);
+    vrchatWorld.set(together);
+    evaluateShutdownTriggers();
+    vrchatWorld.set(alone);
+    evaluateShutdownTriggers();
+    expect(shutdownSequenceRunning()).toBe(false);
+    evaluateShutdownTriggers(later);
+    await flushMicrotasks();
+    expect(quits).toBe(1);
+    expect(eventLog().logs.some((e) =>
+      e.type === "shutdownSequenceStarted" && e.reason === "VRC_ALONE_TRIGGER"
+    )).toBe(true);
   });
 
   test("triggers shutdown sequence automatically when sleep duration threshold elapses", async () => {
@@ -609,7 +760,10 @@ describe("Shutdown Sequence", () => {
 
     enableSleepMode({ type: "MANUAL" });
     setSleepModeLastSetForTest(Date.now() - 120_000);
+    updateAutomationConfig("SHUTDOWN_AUTOMATIONS", { triggerOnSleepDuration: 30_000 });
     evaluateShutdownTriggers(new Date());
+    expect(shutdownSequenceRunning()).toBe(false);
+    evaluateShutdownTriggers(new Date(Date.now() + 31_000));
     await flushMicrotasks();
 
     expect(calls.some((c) => c.command === "quit_steamvr")).toBe(true);
@@ -652,7 +806,8 @@ describe("GPU Automations (NVML + MSI Afterburner)", () => {
     });
 
     await initElevatedSidecarService({ autoEnable: false });
-    await initNvmlService({ poll: false });
+    await initNvmlService();
+    await refreshNvml();
     initGpuAutomationsService();
 
     expect(elevatedSidecarActive()).toBe(true);
@@ -769,7 +924,7 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
     expect(captureDevices().length).toBe(1);
 
     updateAutomationConfig("AUDIO_DEVICE_AUTOMATIONS", {
-      enabled: true,
+      enabled: false,
       onSleepEnableAutomations: [
         {
           type: "SET_VOLUME",
@@ -861,7 +1016,7 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
 
     await initAudioDeviceService();
     updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-      enabled: true,
+      enabled: false,
       audioDevicePersistentId: "DEFAULT_CAPTURE",
       onSleepModeEnableState: "MUTE",
       onSleepModeDisableState: "UNMUTE",
@@ -899,6 +1054,55 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
         (e) => e.type === "changedSystemMicMuteState" && e.muted === true
       )
     ).toBe(true);
+  });
+
+  test("push to talk starts muted and distinct VRChat joins apply the selected action", async () => {
+    const mutes: unknown[] = [];
+    setTestCommandHandler((command, args) => {
+      if (command === "get_audio_devices") {
+        return [{
+          id: "mic", name: "Mic", deviceType: "Capture", mute: false,
+          volume: 1, default: true, defaultCommunications: true,
+        }];
+      }
+      if (command === "set_audio_device_mute") mutes.push(args?.mute);
+      return null;
+    });
+    await initAudioDeviceService();
+    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+      audioDevicePersistentId: "DEFAULT_CAPTURE",
+      controllerBinding: true,
+      controllerBindingBehavior: "PUSH_TO_TALK",
+      vrchatWorldJoinBehaviour: "UNMUTE",
+    });
+    initOpenvrInputService();
+    applyOpenvrStatusUpdate("INITIALIZED");
+    initSystemMicMuteAutomationService();
+    expect(systemMicMuted()).toBe(true);
+    await flushMicrotasks();
+    vrchatWorld.set({ instanceId: "first", loaded: false, players: [] });
+    await flushMicrotasks();
+    expect(systemMicMuted()).toBe(false);
+    vrchatWorld.set({ instanceId: "first", loaded: true, players: [] });
+    await flushMicrotasks();
+    expect(mutes).toEqual([true, false]);
+    setDefaultMicControllerBehavior("TOGGLE");
+    setDefaultMicControllerBehavior("PUSH_TO_TALK");
+    expect(systemMicMuted()).toBe(true);
+    emitTestCoreEvent("open-vr-input-event", {
+      action: OVRInputEventAction.MuteMicrophone,
+      pressed: true,
+      timeAgo: 0,
+      device: makeController(),
+    });
+    expect(systemMicMuted()).toBe(false);
+    applyOpenvrStatusUpdate("INACTIVE");
+    expect(systemMicMuted()).toBe(true);
+    await toggleSystemMicMute();
+    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", { vrchatWorldJoinBehaviour: "MUTE" });
+    vrchatWorld.set({ instanceId: "second", loaded: true, players: [] });
+    await flushMicrotasks();
+    expect(systemMicMuted()).toBe(true);
   });
 
   test("enforces Bigscreen Beyond 40% fan safety floor and runs fan/LED automations", async () => {
@@ -1079,6 +1283,22 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
 });
 
 describe("OpenVR Input, Hotkeys, System Tray, Quit-with-SteamVR, Updater, Steam, and Steam Frame", () => {
+  test("waits for an active shutdown sequence before quitting with SteamVR", async () => {
+    setTestCommandHandler(() => null);
+    updateAppSettings({ quitWithSteamVR: true });
+    let quits = 0;
+    onQuitRequested(() => { quits++; });
+    initQuitWithSteamvrService({ gracePeriodMs: 0 });
+    applyOpenvrStatusUpdate("INITIALIZED");
+    shutdownSequenceStage.set("QUITTING_STEAMVR");
+    applyOpenvrStatusUpdate("INACTIVE");
+    await flushMicrotasks();
+    expect(quits).toBe(0);
+    shutdownSequenceStage.set("IDLE");
+    await flushMicrotasks();
+    expect(quits).toBe(1);
+  });
+
   test("dispatches OpenVR input, hotkeys, tray state, quit-with-SteamVR, updater guard, Steam, and Steam Frame", async () => {
     const calls: CommandCall[] = [];
     setTestCommandHandler((command, args) => {

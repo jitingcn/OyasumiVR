@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use nalgebra::{Quaternion, UnitQuaternion};
 
 use super::current_time_ms;
@@ -9,11 +11,12 @@ const MAX_EVENT_AGE_MS: u128 = 5000; // 5 seconds
 #[derive(Clone, Copy)]
 struct YawEvent {
     yaw: f64,
+    movement: f64,
     timestamp: u128,
 }
 
 pub struct GestureDetector {
-    events: Vec<YawEvent>,
+    events: VecDeque<YawEvent>,
     last_detection: u128,
 }
 
@@ -26,7 +29,7 @@ impl Default for GestureDetector {
 impl GestureDetector {
     pub fn new() -> Self {
         Self {
-            events: Vec::new(),
+            events: VecDeque::new(),
             last_detection: 0,
         }
     }
@@ -41,35 +44,7 @@ impl GestureDetector {
         let yaw = (2.0 * q.as_ref().imag().y.atan2(q.as_ref().scalar()))
             * (180.0 / std::f64::consts::PI)
             + 180.0;
-        let event = YawEvent {
-            yaw,
-            timestamp: current_time_ms(),
-        };
-        self.events.push(event);
-        let oldest_time = event.timestamp.saturating_sub(MAX_EVENT_AGE_MS);
-        let old_event_count = self
-            .events
-            .iter()
-            .take_while(|e| e.timestamp < oldest_time)
-            .count();
-        self.events.drain(..old_event_count);
-
-        let mut movements = Vec::with_capacity(self.events.len().saturating_sub(1));
-        for pair in self.events.windows(2) {
-            let yaw_diff = pair[1].yaw - pair[0].yaw;
-            let yaw_diff = if yaw_diff > 180.0 {
-                yaw_diff - 360.0
-            } else if yaw_diff < -180.0 {
-                yaw_diff + 360.0
-            } else {
-                yaw_diff
-            };
-            movements.push(yaw_diff);
-        }
-
-        let now = current_time_ms();
-        if now.saturating_sub(self.last_detection) >= 5000 && self.detect_head_shake(&movements) {
-            self.last_detection = now;
+        if self.record_yaw(yaw, current_time_ms()) {
             GestureDetectedEvent(GestureDetected {
                 gesture: "head_shake".to_string(),
             })
@@ -77,28 +52,46 @@ impl GestureDetector {
         }
     }
 
-    fn detect_head_shake(&self, movements: &[f64]) -> bool {
-        let mut offset_dir = 1.0;
-        let change_dir_a = self.detect_angular_change(movements, -15.0);
-        let change_dir_b = self.detect_angular_change(movements, 15.0);
-        let start = if let Some(idx) = change_dir_a {
-            idx
-        } else if let Some(idx) = change_dir_b {
-            offset_dir = -1.0;
-            idx
+    fn record_yaw(&mut self, yaw: f64, now: u128) -> bool {
+        let oldest = now.saturating_sub(MAX_EVENT_AGE_MS);
+        while self.events.front().is_some_and(|e| e.timestamp < oldest) {
+            self.events.pop_front();
+        }
+        let diff = self.events.back().map_or(0.0, |last| yaw - last.yaw);
+        let movement = if diff > 180.0 {
+            diff - 360.0
+        } else if diff < -180.0 {
+            diff + 360.0
+        } else {
+            diff
+        };
+        self.events.push_back(YawEvent {
+            yaw,
+            movement,
+            timestamp: now,
+        });
+        if now.saturating_sub(self.last_detection) < 5000 || self.events.len() < 4 {
+            return false;
+        }
+        // The first movement starts outside the retained window.
+        let (start, dir) = if let Some(idx) = self.detect_angular_change(1, -15.0) {
+            (idx, 1.0)
+        } else if let Some(idx) = self.detect_angular_change(1, 15.0) {
+            (idx, -1.0)
         } else {
             return false;
         };
-        let rest = &movements[start..];
-        let Some(second) = self.detect_angular_change(rest, 30.0 * offset_dir) else {
+        let Some(second) = self.detect_angular_change(start, 30.0 * dir) else {
             return false;
         };
-        let rest = &rest[second..];
-        self.detect_angular_change(rest, -15.0 * offset_dir)
-            .is_some()
+        if self.detect_angular_change(second, -15.0 * dir).is_none() {
+            return false;
+        }
+        self.last_detection = now;
+        true
     }
 
-    fn detect_angular_change(&self, data: &[f64], mut offset: f64) -> Option<usize> {
+    fn detect_angular_change(&self, start: usize, mut offset: f64) -> Option<usize> {
         let sign = if offset < 0.0 {
             offset = -offset;
             -1.0
@@ -106,8 +99,8 @@ impl GestureDetector {
             1.0
         };
         let mut delta = 0.0;
-        for (i, &item) in data.iter().enumerate() {
-            delta += item * sign;
+        for (i, event) in self.events.iter().enumerate().skip(start) {
+            delta += event.movement * sign;
             if delta < 0.0 {
                 delta = 0.0;
             }
@@ -116,5 +109,24 @@ impl GestureDetector {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shake_crosses_yaw_wrap_and_accumulates_during_cooldown() {
+        let mut detector = GestureDetector::new();
+        for (time, yaw) in [(5000, 5.0), (5100, 345.0), (5200, 20.0)] {
+            assert!(!detector.record_yaw(yaw, time));
+        }
+        assert!(detector.record_yaw(5.0, 5300));
+        assert!(!detector.record_yaw(345.0, 10_100));
+        assert!(!detector.record_yaw(20.0, 10_200));
+        assert!(!detector.record_yaw(5.0, 10_299));
+        assert!(detector.record_yaw(5.0, 10_300));
+        assert!(!detector.record_yaw(5.0, 15_301));
     }
 }

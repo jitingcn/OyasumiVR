@@ -1030,28 +1030,6 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
 
         <SettingList testID="troubleshooting-tweaks-card">
           <SettingRow
-            title={t("settings.troubleshooting.tweaks.overlayGpuAcceleration.title")}
-            description={t("settings.troubleshooting.tweaks.overlayGpuAcceleration.description")}
-            onResetDefault={
-              appSettings().overlayGpuAcceleration !== defaults.overlayGpuAcceleration
-                ? () =>
-                    updateAppSettings({
-                      overlayGpuAcceleration: defaults.overlayGpuAcceleration,
-                    })
-                : undefined
-            }
-          >
-            <Switch
-              testID="troubleshoot-overlay-gpu-switch"
-              accessibilityLabel={t("settings.troubleshooting.tweaks.overlayGpuAcceleration.title")}
-              checked={appSettings().overlayGpuAcceleration}
-              onChange={(event) => updateAppSettings({ overlayGpuAcceleration: event.checked })}
-            />
-          </SettingRow>
-
-          <Divider />
-
-          <SettingRow
             title={t("settings.troubleshooting.tweaks.openVrInitDelayFix.title")}
             description={t("settings.troubleshooting.tweaks.openVrInitDelayFix.description")}
             onResetDefault={

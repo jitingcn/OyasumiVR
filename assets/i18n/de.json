@@ -2196,6 +2196,10 @@
     }
   },
   "toasts": {
+    "clearEventLogFailed": "Das Ereignisprotokoll konnte nicht geleert werden.",
+    "exitFailed": "Änderungen konnten vor dem Beenden nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es erneut.",
+    "hotkeyUnavailable": "{shortcut} konnte nicht registriert werden. Die Tastenkombination ist möglicherweise schon belegt.",
+    "startupFailed": "Nicht alle Dienste konnten gestartet werden. Starte OyasumiVR neu.",
     "pulsoid": {
       "loginFailed": {
         "message": "Die Anmeldung mit deinen Pulsoid Account ist fehlgeschlagen. Bitte versuche es später erneut. Sollte dieses Problem öfter auftretten, dann verständige bitte unseren Support.\n\n{errorDetails}",

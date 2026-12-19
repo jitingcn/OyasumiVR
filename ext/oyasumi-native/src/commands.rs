@@ -500,8 +500,19 @@ pub(crate) async fn dispatch(
         }
         "write_store_json" => {
             let store_name: String = req(&args, &["storeName", "store_name"])?;
-            let value: Value = req(&args, &["value"])?;
-            store_safety::commands::write_store_json(store_name, value).await?;
+            let snapshot = opt(&args, &["snapshot"])?.unwrap_or(false);
+            let mut args = args;
+            let value = args
+                .get_mut("value")
+                .ok_or("missing required argument 'value'")?
+                .take();
+            store_safety::commands::write_store_json(store_name, value, snapshot).await?;
+            Ok(Value::Null)
+        }
+        "store_safety_clear_history" => {
+            let store_name: String = req(&args, &["storeName", "store_name"])?;
+            let keys: Vec<String> = opt(&args, &["keys"])?.unwrap_or_default();
+            store_safety::commands::store_safety_clear_history(store_name, keys).await?;
             Ok(Value::Null)
         }
         "store_safety_save_snapshot" => {
@@ -692,23 +703,21 @@ pub(crate) async fn dispatch(
             let duration_ms: Option<u64> = opt(&args, &["duration"])?;
             let immediate: bool = opt(&args, &["immediate"])?.unwrap_or(false);
             let duration = duration_ms.map(Duration::from_millis);
-            let id = oyasumi_vr_overlay::generate_uuid_v4();
             let (reply_tx, reply_rx) = oneshot::channel();
-            overlay_tx
-                .send(OverlayCommand::AddNotification {
-                    id: Some(id.clone()),
-                    message,
-                    duration,
-                    immediate,
-                    reply: Some(reply_tx),
-                })
-                .await
-                .map_err(|e| format!("VR overlay channel closed: {e}"))?;
-            let confirmed_id = match tokio::time::timeout(Duration::from_secs(2), reply_rx).await {
-                Ok(Ok(confirmed)) => confirmed,
-                _ => id,
+            let request = OverlayCommand::AddNotification {
+                id: None,
+                message,
+                duration,
+                immediate,
+                reply: reply_tx,
             };
-            ok_json(json!({ "notificationId": confirmed_id }))
+            if overlay_tx.try_send(request).is_err() {
+                return Ok(Value::Null);
+            }
+            match tokio::time::timeout(Duration::from_secs(2), reply_rx).await {
+                Ok(Ok(Some(id))) => Ok(json!({ "notificationId": id })),
+                _ => Ok(Value::Null),
+            }
         }
         "overlay_clear_notification" => {
             let id: String = req(&args, &["notificationId", "notification_id", "id"])?;

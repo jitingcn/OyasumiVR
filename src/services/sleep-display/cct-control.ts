@@ -1,4 +1,4 @@
-import { computed, effect, signal, untracked } from "nsh";
+import { computed, effect, signal } from "nsh";
 import {
   SET_BRIGHTNESS_OR_CCT_OPTIONS_DEFAULTS,
   STEAM_FRAME_WAITING_SET_MS,
@@ -31,8 +31,6 @@ import {
   acquireDisplayRuntimeBridge,
   knownDevices,
   onKnownDevicesChange,
-  onOpenVrDevicesChange,
-  onOpenVrStatusChange,
   onSteamFrameStateChange,
   openVrDevices,
   openVrStatus,
@@ -383,22 +381,15 @@ function ensureSoftwareModeEffect(): void {
   effect(() => {
     if (activeEpoch() === 0) return;
     const nextSoftware = cctSoftwareMode();
-    untracked(() => {
-      if (lastSoftwareMode === null) {
-        lastSoftwareMode = nextSoftware;
-        return;
+    if (nextSoftware === lastSoftwareMode) return;
+    lastSoftwareMode = nextSoftware;
+    queueMicrotask(() => {
+      if (!activeEpoch() || nextSoftware !== cctSoftwareMode()) return;
+      if (nextSoftware && activeCctDriver() === steamVrCctControlDriver) {
+        void steamVrCctControlDriver.setCct(NEUTRAL_CCT_KELVIN);
       }
-      if (nextSoftware === lastSoftwareMode) return;
-      const prevDriver = activeCctDriver();
-      lastSoftwareMode = nextSoftware;
-      if (nextSoftware) {
-        if (prevDriver === steamVrCctControlDriver) {
-          void steamVrCctControlDriver.setCct(NEUTRAL_CCT_KELVIN);
-        }
-        syncCctDriverState();
-      } else {
-        syncCctDriverState();
-      }
+      syncCctDriverState();
+      if (!nextSoftware) steamFrameCctControlDriver.onStateUpdated();
     });
   });
 }
@@ -478,15 +469,12 @@ export function initCctControlService(): () => void {
   lastSoftwareMode = cctSoftwareMode();
   activeEpoch.update((n) => n + 1);
 
-  const stopFrame = steamFrameCctControlDriver.ensureListening();
   const unsubs = [
     steamFrameCctControlDriver.onCctUpdate((kelvin) => {
       if (cctSoftwareMode()) return;
       if (activeCctDriver() !== steamFrameCctControlDriver) return;
       cctValue.set(clamp(Math.round(kelvin), MIN_CCT_KELVIN, MAX_CCT_KELVIN));
     }),
-    onOpenVrStatusChange(() => syncCctDriverState()),
-    onOpenVrDevicesChange(() => syncCctDriverState()),
     onKnownDevicesChange(() => syncCctDriverState()),
     onSteamFrameStateChange(() => syncCctDriverState()),
     onCoreEvent<number>("setColorTemperature", (value) => {
@@ -496,6 +484,7 @@ export function initCctControlService(): () => void {
     }),
   ];
 
+  const stopFrame = steamFrameCctControlDriver.ensureListening();
   syncCctDriverState();
   steamFrameCctControlDriver.onStateUpdated();
 

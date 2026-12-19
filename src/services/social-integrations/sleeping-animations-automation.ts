@@ -112,6 +112,7 @@ export async function initSleepingAnimationsAutomation(): Promise<void> {
     unsubscribers.push(
       onCoreEvent<SleepingPose>("sleeping-pose-update-event", handlePoseUpdate),
       onCoreEvent<SleepingPose | { pose: SleepingPose }>("sleeping_pose_changed", handlePoseUpdate),
+      onCoreEvent<SleepingPose | { pose: SleepingPose }>("SLEEPING_POSE_CHANGED", handlePoseUpdate),
       onSleepModeChange((transition) => {
         const config = automationConfigs().SLEEPING_ANIMATIONS;
         const scripts = resolvePoseScripts(config);

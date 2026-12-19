@@ -31,8 +31,10 @@ import {
   enableElevatedFeatures,
   enabledLighthouseDevices,
   getSteamFramePairingForDevice,
-  gpuAutomationsEnabled,
+  gpuSidecarRequired,
+  initDeviceManagerService,
   initHardwareSystemServices,
+  initSteamFrameService,
   knownDevices,
   LIGHTHOUSE_CONSOLE_ERROR_STATUSES,
   lighthouseConsoleStatus,
@@ -40,6 +42,7 @@ import {
   msiAfterburnerStatus,
   nvmlStatus,
   observedDeviceIds,
+  onQuitRequested,
   openvrDevices,
   openvrStatus,
   resetHardwareSystemForTest,
@@ -68,6 +71,7 @@ import {
   hardwareBrightnessTransitionTarget,
   initSleepDisplayServices,
   resetSleepDisplayForTest,
+  setAdvancedBrightnessMode,
   setCct,
   setHardwareBrightness,
   setSimpleBrightness,
@@ -86,6 +90,8 @@ import {
   registerOverlayActionHandlers,
   registerOverlayStateProviders,
   resetSocialIntegrationsForTest,
+  stopMqttService,
+  stopVrchatService,
 } from "./social-integrations";
 
 /** Active desktop route (`RouteId` + optional `deviceId`). */
@@ -122,11 +128,7 @@ function mapOverlayDevice(d: ReturnType<typeof openvrDevices>[number]): OverlayD
 export async function bootstrapApp(): Promise<void> {
   if (bootstrapPromise) return bootstrapPromise;
   bootstrapPromise = (async () => {
-    try {
-      await initCore();
-    } catch {
-      // Headless unit tests may run without native core background services.
-    }
+    await initCore();
     await initStores();
     initAppSettings();
     initAutomationConfigs();
@@ -134,6 +136,8 @@ export async function bootstrapApp(): Promise<void> {
     initSleepModeState();
 
     stopCallbacks.push(initDeepLinkHandler());
+    initDeviceManagerService();
+    await initSteamFrameService();
     stopCallbacks.push(initSleepDisplayServices());
     await initHardwareSystemServices();
 
@@ -215,6 +219,19 @@ export async function bootstrapApp(): Promise<void> {
     });
 
     registerMqttProviders({
+      getAdvancedMode: brightnessAdvancedMode,
+      setAdvancedMode: setAdvancedBrightnessMode,
+      getHardwareBounds: hardwareBrightnessBounds,
+      getHardwareAvailable: hardwareBrightnessAvailable,
+      getCctAvailable: cctEnabled,
+      getOpenvrActive: () => openvrStatus() === "INITIALIZED",
+      getLighthouses: enabledLighthouseDevices,
+      setLighthouseOn: (device, on) =>
+        setLighthousesPowerState(
+          [device],
+          on ? "on" : appSettings().lighthousePowerOffState,
+          "MANUAL"
+        ).then(() => undefined),
       getSimpleBrightness: () => simpleBrightness(),
       setSimpleBrightness: (v) => setSimpleBrightness(v),
       getHardwareBrightness: () => hardwareBrightness(),
@@ -240,10 +257,11 @@ export async function bootstrapApp(): Promise<void> {
       triggerShutdownSequence: () => runShutdownSequence("MANUAL").then(() => undefined),
     });
 
+    stopCallbacks.push(onQuitRequested(stopMqttService), onQuitRequested(stopVrchatService));
     stopCallbacks.push(await initSocialIntegrationServices());
     stopCallbacks.push(
       initMessageCenterMonitors({
-        isGpuAutomationsEnabled: () => gpuAutomationsEnabled(),
+        isGpuAutomationsEnabled: gpuSidecarRequired,
         isElevatedSidecarActive: () => elevatedSidecarActive(),
         getElevatedSidecarOperation: () => elevatedSidecarOperation(),
         getElevatedSidecarFailure: () => elevatedSidecarFailure(),

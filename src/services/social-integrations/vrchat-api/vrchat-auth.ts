@@ -1,4 +1,4 @@
-import { computed, signal } from "nsh";
+import { batch, computed, signal } from "nsh";
 import {
   getActiveVRChatProfile,
   getVRChatAccountSecret,
@@ -17,7 +17,7 @@ import type {
 import { deepClone } from "../../../utils/object-utils";
 import { protectSecret, unprotectSecret } from "../../../utils/secrets";
 import { vrcStatusMessagesMatch } from "../../../utils/status-utils";
-import { getStoreKey, invokeCore, runtimeInfo, setStoreKey } from "../../foundation";
+import { closeModal, getStoreKey, invokeCore, openModal, runtimeInfo, setStoreKey } from "../../foundation";
 
 export const VRCHAT_API_BASE_URL = "https://api.vrchat.cloud/api/1";
 export const SETTINGS_KEY_VRCHAT_API = "VRCHAT_API";
@@ -47,17 +47,6 @@ export type VRChatVerify2FAResult =
   | { status: "LOGGED_IN"; user: VRChatCurrentUser }
   | { status: "ERROR"; error: string };
 
-export type VRChatProfileSessionPatch = Partial<
-  Pick<
-    VRChatAccountProfile,
-    | "authCookie"
-    | "twoFactorCookie"
-    | "twoFactorCookieLoginIdentifierHash"
-    | "pendingTwoFactorLoginIdentifier"
-    | "rememberCredentials"
-    | "rememberedCredentials"
-  >
->;
 
 export class VRChatHttpError extends Error {
   constructor(
@@ -128,11 +117,31 @@ export const vrchatActiveProfile = computed<VRChatAccountProfile | null>(() => {
   return active ? toPublicProfile(active) : null;
 });
 
-const protectedSecretsByProfileId = new Map<string, { plain: string; protected: string }>();
+const protectedSecrets = new WeakMap<VRChatAccountProfile, string>();
+const sessionListeners = new Set<() => void>();
 let settingsPersistChain: Promise<void> = Promise.resolve();
-let pendingTwoFactorMethod: VRChatVerify2FAMethod | null = null;
-let pendingTwoFactorLoginIdentifierHash: string | null = null;
+let challenge: VRChatAccountProfile | null = null;
+let attempt = 0;
+let retryTimer: number | undefined;
 let lastUserUpdateAt = 0;
+
+export function onVrchatSessionChange(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => sessionListeners.delete(listener);
+}
+
+export function cancelVrchatLogin(): void {
+  attempt++;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  challenge = null;
+  vrchat2faRequired.set(null);
+}
+
+export function stopVrchatAuth(): Promise<void> {
+  cancelVrchatLogin();
+  return settingsPersistChain;
+}
 
 export function getVrchatUserAgent(): string {
   const info = runtimeInfo();
@@ -266,6 +275,8 @@ export function buildProfileRequestHeaders(
 }
 
 async function protectProfileSecret(profile: VRChatAccountProfile): Promise<string | null> {
+  const cached = protectedSecrets.get(profile);
+  if (cached) return cached;
   const secret = getVRChatAccountSecret(profile);
   const hasAny =
     secret.authCookie !== null ||
@@ -275,13 +286,9 @@ async function protectProfileSecret(profile: VRChatAccountProfile): Promise<stri
     secret.rememberCredentials ||
     secret.rememberedCredentials !== null;
   if (!hasAny) return null;
-  const plain = JSON.stringify(secret);
-  const cached = protectedSecretsByProfileId.get(profile.id);
-  if (cached?.plain === plain) return cached.protected;
-  const stored = await protectSecret(plain);
-  if (stored) {
-    protectedSecretsByProfileId.set(profile.id, { plain, protected: stored });
-  }
+  const stored = await protectSecret(JSON.stringify(secret));
+  if (!stored) throw new Error("Failed to protect VRChat profile");
+  protectedSecrets.set(profile, stored);
   return stored;
 }
 
@@ -308,43 +315,38 @@ async function persistSettings(settings: VRChatApiSettings): Promise<void> {
     profiles: storedProfiles,
     activeProfileId: settings.activeProfileId,
   };
-  setStoreKey("settings", SETTINGS_KEY_VRCHAT_API, toStore);
+  await setStoreKey("settings", SETTINGS_KEY_VRCHAT_API, toStore, { immediate: true });
 }
 
-async function mutateSettings(
-  mutator: (current: VRChatApiSettings) => VRChatApiSettings
-): Promise<VRChatApiSettings> {
-  let updated = settingsSignal();
+function mutateSettings(
+  mutator: (current: VRChatApiSettings) => VRChatApiSettings,
+  committed?: () => void,
+  loginAttempt?: number
+): Promise<void> {
   const run = settingsPersistChain.then(async () => {
-    updated = mutator(settingsSignal());
-    settingsSignal.set(updated);
-    await persistSettings(updated);
+    if (loginAttempt !== undefined && loginAttempt !== attempt) return;
+    const current = settingsSignal();
+    const updated = mutator(current);
+    if (updated !== current) {
+      await persistSettings(updated);
+      if (loginAttempt !== undefined && loginAttempt !== attempt) {
+        await persistSettings(current);
+        return;
+      }
+    }
+    batch(() => {
+      settingsSignal.set(updated);
+      committed?.();
+    });
   });
   settingsPersistChain = run.catch(() => undefined);
-  await run;
-  return updated;
+  return run;
 }
 
-async function patchProfile(profileId: string, patch: Partial<VRChatAccountProfile>): Promise<void> {
-  await mutateSettings((current) => ({
-    ...current,
-    profiles: current.profiles.map((profile) =>
-      profile.id === profileId ? { ...profile, ...patch, id: profile.id } : profile
-    ),
-  }));
-}
-
-async function captureCookiesFromResponse(
-  response: NativeHttpResponse,
-  profileId: string
-): Promise<void> {
+function captureCookies(response: NativeHttpResponse, draft: VRChatAccountProfile): void {
   const cookies = extractSetCookieValues(response.headers);
-  const patch: VRChatProfileSessionPatch = {};
-  if (cookies["auth"]) patch.authCookie = cookies["auth"];
-  if (cookies["twoFactorAuth"]) patch.twoFactorCookie = cookies["twoFactorAuth"];
-  if (Object.keys(patch).length > 0) {
-    await patchProfile(profileId, patch);
-  }
+  if ("auth" in cookies) draft.authCookie = cookies.auth || null;
+  if ("twoFactorAuth" in cookies) draft.twoFactorCookie = cookies.twoFactorAuth || null;
 }
 
 function parseJsonBody<T>(body: string): T | null {
@@ -359,7 +361,6 @@ function parseJsonBody<T>(body: string): T | null {
 function detectTwoFactorMethod(methods: unknown[]): VRChatVerify2FAMethod | null {
   const normalized = methods.map((m) => String(m).toLowerCase());
   if (normalized.includes("totp")) return "totp";
-  if (normalized.includes("otp")) return "otp";
   if (normalized.includes("emailotp")) return "emailotp";
   return null;
 }
@@ -368,57 +369,37 @@ function isValidCurrentUser(data: unknown): data is VRChatCurrentUser {
   if (!data || typeof data !== "object") return false;
   const candidate = data as Record<string, unknown>;
   return (
-    typeof candidate["id"] === "string" &&
+    typeof candidate["id"] === "string" && candidate["id"].length > 0 &&
+    typeof candidate["username"] === "string" &&
     typeof candidate["displayName"] === "string"
   );
 }
 
 function adoptProfileIdentity(
   settings: VRChatApiSettings,
+  draft: VRChatAccountProfile,
   user: VRChatCurrentUser
 ): VRChatApiSettings {
-  const active = getActiveVRChatProfile(settings);
-  if (!active) return settings;
-  const existing = settings.profiles.find(
-    (profile) => !profile.draft && profile.id !== active.id && profile.userId === user.id
-  );
-  const mergedBase: VRChatAccountProfile = {
-    ...active,
+  const saved = settings.profiles.find((p) => !p.draft && p.userId === user.id);
+  const profile: VRChatAccountProfile = {
+    ...draft,
+    id: saved?.id ?? draft.sourceProfileId ?? draft.id,
     sourceProfileId: null,
     restoreProfileId: null,
-    protectedSecret: null,
-    secretLocked: false,
+    pendingTwoFactorLoginIdentifier: null,
     userId: user.id,
-    username: user.username ?? active.username ?? null,
+    username: user.username ?? draft.username,
     displayName: user.displayName,
     draft: false,
   };
-  if (!existing) {
-    return {
-      ...settings,
-      activeProfileId: mergedBase.id,
-      profiles: [
-        mergedBase,
-        ...settings.profiles.filter((p) => p.id !== active.id && !p.draft),
-      ],
-    };
+  if (saved && protectedSecrets.has(saved) &&
+      (Object.keys(profile) as (keyof VRChatAccountProfile)[]).every((key) => saved[key] === profile[key])) {
+    return saved.id === settings.activeProfileId ? settings : { ...settings, activeProfileId: saved.id };
   }
-  const merged: VRChatAccountProfile = {
-    ...existing,
-    ...mergedBase,
-    id: existing.id,
-    rememberCredentials: mergedBase.rememberCredentials || existing.rememberCredentials,
-    rememberedCredentials: mergedBase.rememberedCredentials ?? existing.rememberedCredentials,
-  };
   return {
     ...settings,
-    activeProfileId: existing.id,
-    profiles: [
-      merged,
-      ...settings.profiles.filter(
-        (p) => p.id !== active.id && p.id !== existing.id && !p.draft
-      ),
-    ],
+    activeProfileId: profile.id,
+    profiles: [profile, ...settings.profiles.filter((p) => !p.draft && p.id !== profile.id)],
   };
 }
 
@@ -450,7 +431,7 @@ async function fetchCurrentUser(
   const data = parseJsonBody<Record<string, unknown>>(response.body);
   if (response.status === 401) {
     const errorObj = data?.["error"] as { message?: string } | undefined;
-    const message = errorObj?.message ?? "";
+    const message = typeof errorObj?.message === "string" ? errorObj.message : "";
     if (message.includes("Check your email")) {
       return { status: "ERROR", error: "CHECK_EMAIL" };
     }
@@ -463,13 +444,17 @@ async function fetchCurrentUser(
     return { status: "ERROR", error: "AUTHENTICATION_REJECTED" };
   }
 
-  if (response.status < 200 || response.status >= 300 || !data) {
+  if (response.status === 429) return { status: "ERROR", error: "RATE_LIMITED" };
+  if (response.status < 200 || response.status >= 300 || !data || typeof data !== "object") {
     return { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
   }
 
-  await captureCookiesFromResponse(response, profile.id);
-
-  if (Array.isArray(data["requiresTwoFactorAuth"])) {
+  if ("requiresTwoFactorAuth" in data) {
+    if (!Array.isArray(data.requiresTwoFactorAuth)) {
+      return { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
+    }
+    captureCookies(response, profile);
+    if (!profile.authCookie) return { status: "ERROR", error: "MISSING_AUTH_COOKIE" };
     const method = detectTwoFactorMethod(data["requiresTwoFactorAuth"]);
     if (!method) {
       return { status: "ERROR", error: "UNSUPPORTED_2FA_METHOD" };
@@ -481,18 +466,44 @@ async function fetchCurrentUser(
     return { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
   }
 
+  if (profile.userId && profile.userId !== data.id) {
+    return { status: "ERROR", error: "PROFILE_MISMATCH" };
+  }
+  captureCookies(response, profile);
+  if (!profile.authCookie) return { status: "ERROR", error: "MISSING_AUTH_COOKIE" };
   return { status: "LOGGED_IN", user: data };
 }
 
-async function completeLogin(user: VRChatCurrentUser): Promise<void> {
-  await mutateSettings((current) => adoptProfileIdentity(current, user));
+function publishSession(user: VRChatCurrentUser | null): void {
+  challenge = null;
   vrchatUser.set(user);
   vrchat2faRequired.set(null);
   vrchatSessionExpired.set(false);
-  pendingTwoFactorMethod = null;
-  pendingTwoFactorLoginIdentifierHash = null;
-  lastUserUpdateAt = Date.now();
-  vrchatStatus.set("LOGGED_IN");
+  lastUserUpdateAt = user ? Date.now() : 0;
+  vrchatStatus.set(user ? "LOGGED_IN" : "LOGGED_OUT");
+  for (const listener of sessionListeners) listener();
+}
+
+const cancelled = { status: "ERROR", error: "CANCELLED" } as const;
+
+async function finishAttempt(
+  id: number,
+  draft: VRChatAccountProfile,
+  result: VRChatLoginResult
+): Promise<VRChatLoginResult> {
+  if (id !== attempt) return cancelled;
+  if (result.status === "2FA_REQUIRED") {
+    challenge = draft;
+    vrchat2faRequired.set(result.method);
+  } else if (result.status === "LOGGED_IN") {
+    await mutateSettings(
+      (current) => adoptProfileIdentity(current, draft, result.user),
+      () => publishSession(result.user),
+      id
+    );
+    if (id !== attempt) return cancelled;
+  }
+  return result;
 }
 
 async function loadProfilesFromStore(): Promise<VRChatApiSettings> {
@@ -517,16 +528,14 @@ async function loadProfilesFromStore(): Promise<VRChatApiSettings> {
       }
       try {
         const secret = parseVRChatAccountSecret(JSON.parse(decrypted));
-        protectedSecretsByProfileId.set(normalized.id, {
-          plain: decrypted,
-          protected: normalized.protectedSecret,
-        });
-        return normalizeVRChatAccountProfile({
+        const profile = normalizeVRChatAccountProfile({
           ...normalized,
-          ...secret,
+          ...getVRChatAccountSecret({ ...normalized, ...secret }),
           protectedSecret: null,
           secretLocked: false,
         });
+        protectedSecrets.set(profile, normalized.protectedSecret);
+        return profile;
       } catch {
         return normalizeVRChatAccountProfile({
           ...normalized,
@@ -548,312 +557,284 @@ async function loadProfilesFromStore(): Promise<VRChatApiSettings> {
   };
 }
 
-export async function initVrchatAuth(): Promise<void> {
-  vrchatStatus.set("PRE_INIT");
-  const loaded = await loadProfilesFromStore();
-  settingsSignal.set(loaded);
+async function loginWithCredentials(
+  id: number,
+  credentials: VRChatCredentials,
+  remember: boolean,
+  target?: VRChatAccountProfile
+): Promise<VRChatLoginResult> {
+  const hash = await hashLoginIdentifier(credentials.username);
+  if (id !== attempt) return cancelled;
+  const identifier = credentials.username.trim().toLowerCase();
+  const profiles = settingsSignal().profiles;
+  const saved = target ?? profiles.find((profile) =>
+    !profile.draft && !profile.secretLocked &&
+    (profile.twoFactorCookieLoginIdentifierHash === hash ||
+      profile.username?.toLowerCase() === identifier ||
+      profile.rememberedCredentials?.username.toLowerCase() === identifier)
+  );
+  const reuseCookie = saved?.twoFactorCookieLoginIdentifierHash === hash ||
+    (!saved?.twoFactorCookieLoginIdentifierHash &&
+      saved?.rememberedCredentials?.username.toLowerCase() === identifier &&
+      saved?.rememberedCredentials?.password === credentials.password);
+  const draft = normalizeVRChatAccountProfile({
+    id: saved?.id ?? generateProfileId(),
+    userId: saved?.userId,
+    username: credentials.username,
+    twoFactorCookie: reuseCookie ? saved?.twoFactorCookie : null,
+    twoFactorCookieLoginIdentifierHash: hash,
+    rememberCredentials: remember,
+    rememberedCredentials: remember ? credentials : null,
+  });
+  const result = await fetchCurrentUser(draft, { credentials, includeTwoFactorCookie: reuseCookie });
+  return finishAttempt(id, draft, result);
+}
 
-  const active = getActiveVRChatProfile(loaded);
-  if (!active?.authCookie) {
-    vrchatUser.set(null);
-    vrchat2faRequired.set(null);
-    vrchatStatus.set("LOGGED_OUT");
+async function restoreProfile(id: number, profile: VRChatAccountProfile): Promise<VRChatLoginResult> {
+  if (profile.authCookie) {
+    const draft = { ...profile };
+    const result = await fetchCurrentUser(draft);
+    if (id !== attempt) return cancelled;
+    if (result.status !== "ERROR" ||
+        (result.error !== "MISSING_CREDENTIALS" && result.error !== "INVALID_CREDENTIALS")) {
+      return finishAttempt(id, draft, result);
+    }
+  }
+  if (profile.rememberCredentials && profile.rememberedCredentials) {
+    return loginWithCredentials(id, profile.rememberedCredentials, true, profile);
+  }
+  return { status: "ERROR", error: "LOGIN_REQUIRED" };
+}
+
+async function restoreSession(id: number, profile: VRChatAccountProfile): Promise<void> {
+  let result: VRChatLoginResult;
+  try {
+    result = await restoreProfile(id, profile);
+  } catch {
+    result = { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
+  }
+  if (id !== attempt) return;
+  if (result.status === "LOGGED_IN") {
+    closeModal("vrchatLogin");
     return;
   }
+  vrchatStatus.set("LOGGED_OUT");
+  if (result.status === "2FA_REQUIRED") {
+    openModal("vrchatLogin");
+    return;
+  }
+  const transient = result.error === "UNEXPECTED_RESPONSE" || result.error === "RATE_LIMITED";
+  const temporaryRejection = result.error === "AUTHENTICATION_REJECTED" || result.error === "CHECK_EMAIL";
+  if (transient || temporaryRejection) {
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (id === attempt) void restoreSession(id, profile);
+    }, 60_000);
+    if (transient) return;
+  }
+  vrchatSessionExpired.set(!temporaryRejection);
+  openModal("vrchatLogin", { initialError: result.error });
+}
 
-  try {
-    const result = await fetchCurrentUser(active);
-    if (result.status === "LOGGED_IN") {
-      await completeLogin(result.user);
-      return;
+export async function initVrchatAuth(): Promise<void> {
+  cancelVrchatLogin();
+  const id = attempt;
+  vrchatStatus.set("PRE_INIT");
+  const loaded = await loadProfilesFromStore();
+  if (id !== attempt) return;
+  const pending = getActiveVRChatProfile(loaded);
+  const previous = pending?.draft
+    ? loaded.profiles.find((p) => p.id === pending.restoreProfileId && !p.secretLocked && !p.draft)
+    : undefined;
+  const active = pending?.draft && !pending.authCookie ? previous : pending;
+  batch(() => {
+    settingsSignal.set({
+      ...loaded,
+      profiles: loaded.profiles.filter((p) => !p.draft),
+      activeProfileId: pending?.draft ? previous?.id ?? null : loaded.activeProfileId,
+    });
+    if (vrchatUser()) publishSession(null);
+    vrchatSessionExpired.set(false);
+    if (!active) vrchatStatus.set("LOGGED_OUT");
+  });
+  if (previous && active !== previous) {
+    await restoreSession(id, previous);
+    if (id !== attempt || !vrchatUser()) return;
+    if (active?.authCookie) {
+      const draft = { ...active };
+      try {
+        const result = await finishAttempt(id, draft, await fetchCurrentUser(draft));
+        if (result.status === "2FA_REQUIRED") openModal("vrchatLogin");
+      } catch {
+        return;
+      }
     }
-    if (result.status === "2FA_REQUIRED") {
-      pendingTwoFactorMethod = result.method;
-      vrchat2faRequired.set(result.method);
-      vrchatStatus.set("LOGGED_OUT");
-      return;
-    }
-    if (
-      result.error === "INVALID_CREDENTIALS" ||
-      result.error === "MISSING_CREDENTIALS" ||
-      result.error === "AUTHENTICATION_REJECTED"
-    ) {
-      vrchatSessionExpired.set(true);
-    }
-    vrchatUser.set(null);
-    vrchatStatus.set("LOGGED_OUT");
-  } catch {
-    vrchatUser.set(null);
-    vrchatStatus.set("LOGGED_OUT");
+  } else if (active) {
+    await restoreSession(id, active);
   }
 }
 
 export async function login(
   username: string,
   password: string,
-  remember = false
+  remember = false,
+  profileId?: string
 ): Promise<VRChatLoginResult> {
-  const loginIdentifierHash = await hashLoginIdentifier(username);
-  await mutateSettings((current) => {
-    const existing = current.profiles.find(
-      (profile) =>
-        !profile.draft &&
-        (profile.twoFactorCookieLoginIdentifierHash === loginIdentifierHash ||
-          (profile.username && profile.username.toLowerCase() === username.trim().toLowerCase()))
-    );
-    if (existing) {
-      return {
-        ...current,
-        activeProfileId: existing.id,
-        profiles: current.profiles.filter((p) => !p.draft),
-      };
-    }
-    const draft = normalizeVRChatAccountProfile({
-      id: generateProfileId(),
-      username: username.trim(),
-      draft: true,
-    });
-    return {
-      ...current,
-      activeProfileId: draft.id,
-      profiles: [draft, ...current.profiles.filter((p) => !p.draft)],
-    };
-  });
-
-  const profile = getActiveInternalProfile();
-  if (!profile) {
-    return { status: "ERROR", error: "NO_ACTIVE_PROFILE" };
+  cancelVrchatLogin();
+  const target = profileId ? settingsSignal().profiles.find((p) => p.id === profileId) : undefined;
+  if (profileId && (!target || target.secretLocked)) {
+    return { status: "ERROR", error: "UNKNOWN_PROFILE" };
   }
-
-  await patchProfile(profile.id, {
-    rememberCredentials: remember,
-    rememberedCredentials: remember ? { username, password } : null,
-    pendingTwoFactorLoginIdentifier: null,
-  });
-
-  const refreshedProfile = getActiveInternalProfile()!;
-  const reuseTwoFactorCookie =
-    !!refreshedProfile.twoFactorCookie &&
-    refreshedProfile.twoFactorCookieLoginIdentifierHash === loginIdentifierHash;
-
-  const result = await fetchCurrentUser(refreshedProfile, {
-    credentials: { username, password },
-    includeTwoFactorCookie: reuseTwoFactorCookie,
-  });
-
-  if (result.status === "2FA_REQUIRED") {
-    pendingTwoFactorMethod = result.method;
-    pendingTwoFactorLoginIdentifierHash = loginIdentifierHash;
-    vrchat2faRequired.set(result.method);
-    vrchatStatus.set("LOGGED_OUT");
-    await patchProfile(profile.id, {
-      twoFactorCookieLoginIdentifierHash: loginIdentifierHash,
-      pendingTwoFactorLoginIdentifier: username,
-    });
-    return result;
-  }
-
-  if (result.status === "LOGGED_IN") {
-    await patchProfile(profile.id, {
-      twoFactorCookieLoginIdentifierHash: loginIdentifierHash,
-      pendingTwoFactorLoginIdentifier: null,
-    });
-    await completeLogin(result.user);
-    return result;
-  }
-
-  vrchat2faRequired.set(null);
-  vrchatStatus.set("LOGGED_OUT");
-  return result;
+  return loginWithCredentials(attempt, { username: username.trim(), password }, remember, target);
 }
 
 export async function verify2FA(
   code: string,
   method?: VRChatVerify2FAMethod
 ): Promise<VRChatVerify2FAResult> {
-  const profile = getActiveInternalProfile();
-  if (!profile?.authCookie) {
+  const activeMethod = method ?? vrchat2faRequired();
+  if (!challenge?.authCookie || !activeMethod) {
     return { status: "ERROR", error: "MISSING_AUTH_COOKIE" };
   }
-  const activeMethod = method ?? pendingTwoFactorMethod ?? vrchat2faRequired() ?? "totp";
+  const id = ++attempt;
+  const draft = { ...challenge };
   const response = await vrchatHttpRequest({
     url: `${VRCHAT_API_BASE_URL}/auth/twofactorauth/${activeMethod}/verify`,
     method: "POST",
-    headers: buildProfileRequestHeaders(profile, {
-      includeAuthCookie: true,
-      includeTwoFactorCookie: false,
-    }),
+    headers: buildProfileRequestHeaders(draft, { includeTwoFactorCookie: false }),
     body: JSON.stringify({ code }),
   });
-
+  if (id !== attempt) return cancelled;
   const data = parseJsonBody<{ verified?: boolean }>(response.body);
-  if (data?.verified === false) {
-    return { status: "ERROR", error: "INVALID_CODE" };
-  }
+  if (response.status === 429) return { status: "ERROR", error: "RATE_LIMITED" };
+  if (data?.verified === false) return { status: "ERROR", error: "INVALID_CODE" };
   if (response.status === 401) {
+    cancelVrchatLogin();
     return { status: "ERROR", error: "LOGIN_SESSION_EXPIRED" };
-  }
-  if (response.status === 429) {
-    return { status: "ERROR", error: "RATE_LIMITED" };
   }
   if (response.status < 200 || response.status >= 300 || data?.verified !== true) {
     return { status: "ERROR", error: "UNEXPECTED_RESPONSE" };
   }
-
-  await captureCookiesFromResponse(response, profile.id);
-  await patchProfile(profile.id, {
-    pendingTwoFactorLoginIdentifier: null,
-    ...(pendingTwoFactorLoginIdentifierHash
-      ? { twoFactorCookieLoginIdentifierHash: pendingTwoFactorLoginIdentifierHash }
-      : {}),
-  });
-
-  const updatedProfile = getActiveInternalProfile()!;
-  const userResult = await fetchCurrentUser(updatedProfile);
-  if (userResult.status === "LOGGED_IN") {
-    await completeLogin(userResult.user);
-    return { status: "LOGGED_IN", user: userResult.user };
+  captureCookies(response, draft);
+  challenge = null;
+  vrchat2faRequired.set(null);
+  let current = await fetchCurrentUser(draft).catch(() => null);
+  if (!current || (current.status === "ERROR" && current.error === "UNEXPECTED_RESPONSE")) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    if (id !== attempt) return cancelled;
+    current = await fetchCurrentUser(draft);
   }
-  return {
-    status: "ERROR",
-    error: userResult.status === "ERROR" ? userResult.error : "UNEXPECTED_RESPONSE",
-  };
+  const result = await finishAttempt(id, draft, current);
+  if (result.status === "2FA_REQUIRED") return { status: "ERROR", error: "INVALID_CODE" };
+  return result;
 }
 
 export async function logout(): Promise<void> {
-  const active = getActiveInternalProfile();
-  vrchatUser.set(null);
-  vrchat2faRequired.set(null);
-  vrchatSessionExpired.set(false);
-  pendingTwoFactorMethod = null;
-  pendingTwoFactorLoginIdentifierHash = null;
-  vrchatStatus.set("LOGGED_OUT");
-
-  if (active?.authCookie) {
-    await vrchatHttpRequest({
-      url: `${VRCHAT_API_BASE_URL}/logout`,
-      method: "PUT",
-      headers: buildProfileRequestHeaders(active),
-      timeoutMs: 10_000,
-    }).catch(() => undefined);
-  }
-
+  cancelVrchatLogin();
   await mutateSettings((current) => ({
     ...current,
     activeProfileId: null,
-    profiles: current.profiles.filter((profile) => !profile.draft),
-  }));
+    profiles: current.profiles.filter((p) => !p.draft),
+  }), () => publishSession(null));
 }
 
 export async function switchProfile(profileId: string): Promise<VRChatLoginResult> {
-  const settings = settingsSignal();
-  const target = settings.profiles.find((p) => p.id === profileId && !p.draft);
-  if (!target) {
-    return { status: "ERROR", error: "UNKNOWN_PROFILE" };
+  const target = settingsSignal().profiles.find((p) => p.id === profileId && !p.draft);
+  if (!target || target.secretLocked) return { status: "ERROR", error: "UNKNOWN_PROFILE" };
+  cancelVrchatLogin();
+  const user = vrchatUser();
+  if (user && target.id === settingsSignal().activeProfileId) {
+    return { status: "LOGGED_IN", user };
   }
-
-  vrchatUser.set(null);
-  vrchat2faRequired.set(null);
-  vrchatStatus.set("LOGGED_OUT");
-
-  await mutateSettings((current) => ({
-    ...current,
-    activeProfileId: profileId,
-    profiles: current.profiles.filter((p) => !p.draft),
-  }));
-
-  const active = getActiveInternalProfile()!;
-  if (active.authCookie) {
-    const result = await fetchCurrentUser(active);
-    if (result.status === "LOGGED_IN") {
-      await completeLogin(result.user);
-      return result;
-    }
-    if (result.status === "2FA_REQUIRED") {
-      pendingTwoFactorMethod = result.method;
-      vrchat2faRequired.set(result.method);
-      return result;
-    }
-  }
-
-  if (active.rememberedCredentials) {
-    return login(
-      active.rememberedCredentials.username,
-      active.rememberedCredentials.password,
-      active.rememberCredentials
-    );
-  }
-
-  vrchatSessionExpired.set(true);
-  return { status: "ERROR", error: "LOGIN_REQUIRED" };
+  return restoreProfile(attempt, target);
 }
 
-export async function deleteProfile(profileId: string): Promise<void> {
-  const target = settingsSignal().profiles.find((p) => p.id === profileId);
-  const wasActive = settingsSignal().activeProfileId === profileId;
-
-  if (wasActive) {
-    vrchatUser.set(null);
-    vrchat2faRequired.set(null);
-    vrchatSessionExpired.set(false);
-    vrchatStatus.set("LOGGED_OUT");
-  }
-
-  if (target?.authCookie) {
-    await vrchatHttpRequest({
-      url: `${VRCHAT_API_BASE_URL}/logout`,
-      method: "PUT",
-      headers: buildProfileRequestHeaders(target),
-      timeoutMs: 10_000,
-    }).catch(() => undefined);
-  }
-
-  protectedSecretsByProfileId.delete(profileId);
+async function forgetProfiles(profileId?: string): Promise<void> {
+  cancelVrchatLogin();
+  const removed = settingsSignal().profiles.filter((p) => profileId === undefined || p.id === profileId);
   await mutateSettings((current) => ({
     ...current,
-    activeProfileId: current.activeProfileId === profileId ? null : current.activeProfileId,
-    profiles: current.profiles.filter((p) => p.id !== profileId),
-  }));
+    activeProfileId: profileId === undefined || current.activeProfileId === profileId ? null : current.activeProfileId,
+    profiles: profileId === undefined ? [] : current.profiles.filter((p) => p.id !== profileId),
+  }), () => {
+    if (!settingsSignal().activeProfileId) publishSession(null);
+  });
+  await Promise.all(removed.filter((p) => p.authCookie).map((profile) =>
+    vrchatHttpRequest({
+      url: `${VRCHAT_API_BASE_URL}/logout`,
+      method: "PUT",
+      headers: buildProfileRequestHeaders(profile),
+      timeoutMs: 10_000,
+    }).catch(() => undefined)
+  ));
+}
+
+export function deleteProfile(profileId: string): Promise<void> {
+  return forgetProfiles(profileId);
+}
+
+export function forgetAllVrchatProfiles(): Promise<void> {
+  return forgetProfiles();
 }
 
 export function patchCurrentVrchatUser(patch: Partial<VRChatCurrentUser>): void {
   const current = vrchatUser();
-  if (!current) return;
-  vrchatUser.set({ ...current, ...patch });
+  if (!current || (patch.id !== undefined && patch.id !== current.id)) return;
+  vrchatUser.set({ ...current, ...patch, id: current.id });
   lastUserUpdateAt = Date.now();
 }
 
 export function markVrchatSessionExpired(): void {
-  vrchatSessionExpired.set(true);
+  const active = getActiveInternalProfile();
+  if (!active || !vrchatUser() || challenge) return;
+  cancelVrchatLogin();
+  batch(() => {
+    publishSession(null);
+    vrchatSessionExpired.set(true);
+  });
+  void restoreSession(attempt, active);
 }
 
 export function getLastVrchatUserUpdateAt(): number {
   return lastUserUpdateAt;
 }
 
-export async function loadRememberedCredentials(): Promise<VRChatCredentials | null> {
-  const active = getActiveInternalProfile();
-  return active?.rememberedCredentials ? { ...active.rememberedCredentials } : null;
+export function getVrchatLoginPrefill(profileId?: string): VRChatCredentials | null {
+  const profile = profileId
+    ? settingsSignal().profiles.find((p) => p.id === profileId)
+    : challenge ?? getActiveInternalProfile();
+  if (!profile || profile.secretLocked) return null;
+  if (profile.rememberCredentials && profile.rememberedCredentials) {
+    return { ...profile.rememberedCredentials };
+  }
+  return { username: profile.pendingTwoFactorLoginIdentifier ?? profile.username ?? "", password: "" };
 }
 
-export async function forgetRememberedCredentials(): Promise<void> {
+export async function loadRememberedCredentials(): Promise<VRChatCredentials | null> {
   const active = getActiveInternalProfile();
-  if (!active) return;
-  await patchProfile(active.id, {
-    rememberCredentials: false,
-    rememberedCredentials: null,
-  });
+  return active?.rememberCredentials && active.rememberedCredentials ? { ...active.rememberedCredentials } : null;
+}
+
+export async function forgetRememberedCredentials(profileId = settingsSignal().activeProfileId): Promise<void> {
+  if (!profileId) return;
+  cancelVrchatLogin();
+  await mutateSettings((current) => ({
+    ...current,
+    profiles: current.profiles.map((p) =>
+      p.id === profileId && !p.secretLocked
+        ? { ...p, rememberCredentials: false, rememberedCredentials: null }
+        : p
+    ),
+  }));
 }
 
 export function resetVrchatAuthForTest(): void {
+  cancelVrchatLogin();
   settingsSignal.set(deepClone(VRCHAT_API_SETTINGS_DEFAULT));
   vrchatStatus.set("LOGGED_OUT");
   vrchatUser.set(null);
   vrchat2faRequired.set(null);
   vrchatSessionExpired.set(false);
-  protectedSecretsByProfileId.clear();
   settingsPersistChain = Promise.resolve();
-  pendingTwoFactorMethod = null;
-  pendingTwoFactorLoginIdentifierHash = null;
   lastUserUpdateAt = 0;
 }

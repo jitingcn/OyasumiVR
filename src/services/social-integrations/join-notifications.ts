@@ -6,6 +6,7 @@ import { automationConfigs, sleepMode } from "../foundation";
 import { playSoundConfig, sendNotification } from "./notifications";
 import {
   listFriends,
+  onVrchatSessionChange,
   vrchatFriends,
   vrchatProcessActive,
   vrchatUser,
@@ -20,7 +21,6 @@ export interface JoinNotificationsOptions {
 }
 
 interface QueuedJoinNotification {
-  id: string;
   type: "join" | "leave";
   displayName?: string;
   sound: boolean;
@@ -34,12 +34,17 @@ let wasAlone = true;
 let notAloneSince = 0;
 let lastInstanceId: string | undefined;
 let lastWorldLoaded = false;
-let queuedIds = new Set<string>();
+let generation = 0;
 let deliveryChain: Promise<void> = Promise.resolve();
 let deliveryDelayMs = 500;
 let aloneCheckDelayMs = 1000;
 let cooldownMs = 3000;
-let idSeq = 0;
+function cancelDeliveries(): void {
+  generation++;
+  deliveryChain = Promise.resolve();
+}
+
+onVrchatSessionChange(cancelDeliveries);
 
 function matchesPlayerMode(
   mode: JoinNotificationsMode,
@@ -69,16 +74,13 @@ function matchesPlayerMode(
   }
 }
 
-function enqueueDelivery(item: Omit<QueuedJoinNotification, "id">): void {
-  const id = `jn-${++idSeq}`;
-  queuedIds.add(id);
-
+function enqueueDelivery(item: QueuedJoinNotification, gen: number): void {
   const dispatch = async () => {
+    if (gen !== generation) return;
     if (deliveryDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, deliveryDelayMs));
     }
-    if (!queuedIds.has(id)) return;
-    queuedIds.delete(id);
+    if (gen !== generation) return;
 
     const config = automationConfigs().JOIN_NOTIFICATIONS;
     if (item.displayName) {
@@ -87,7 +89,7 @@ function enqueueDelivery(item: Omit<QueuedJoinNotification, "id">): void {
       });
       await sendNotification("OyasumiVR", message, { duration: 5000 });
     }
-    if (item.sound) {
+    if (item.sound && gen === generation) {
       await playSoundConfig(item.type === "join" ? config.joinSound : config.leaveSound);
     }
     if (cooldownMs > 0) {
@@ -105,6 +107,7 @@ async function handlePlayerEvent(
   initialLoad: boolean
 ): Promise<void> {
   if (initialLoad) return;
+  const gen = generation;
   const world = vrchatWorld();
   if (!world.loaded || !vrchatProcessActive()) return;
 
@@ -137,11 +140,12 @@ async function handlePlayerEvent(
     if (vrchatWorld().players.length > 1) return;
   }
 
+  if (gen !== generation) return;
   enqueueDelivery({
     type,
     displayName: shouldNotify ? displayName : undefined,
     sound: shouldPlaySound,
-  });
+  }, gen);
 }
 
 export function initJoinNotifications(options: JoinNotificationsOptions = {}): void {
@@ -170,13 +174,10 @@ export function initJoinNotifications(options: JoinNotificationsOptions = {}): v
       const cfg = automationConfigs().JOIN_NOTIFICATIONS;
       const user = vrchatUser();
 
-      if (!vrcActive) {
-        queuedIds.clear();
-      }
-      if (world.instanceId !== lastInstanceId || world.loaded !== lastWorldLoaded) {
+      if (!vrcActive || world.instanceId !== lastInstanceId || world.loaded !== lastWorldLoaded) {
         lastInstanceId = world.instanceId;
         lastWorldLoaded = world.loaded;
-        queuedIds.clear();
+        cancelDeliveries();
       }
       const nowAlone = world.players.length <= 1;
       if (wasAlone && !nowAlone) {
@@ -191,7 +192,11 @@ export function initJoinNotifications(options: JoinNotificationsOptions = {}): v
         cfg.leaveSoundMode,
       ].some((mode) => joinModeNeedsFriends(mode, cfg.playerIds));
       if (user && needsFriends && vrchatFriends().length === 0) {
-        void listFriends().catch(() => undefined);
+        queueMicrotask(() => {
+          if (activeSignal() && user.id === vrchatUser()?.id) {
+            void listFriends().catch(() => undefined);
+          }
+        });
       }
     });
   }
@@ -207,8 +212,7 @@ export function resetJoinNotificationsForTest(): void {
   unsubJoin = null;
   unsubLeave?.();
   unsubLeave = null;
-  queuedIds.clear();
-  deliveryChain = Promise.resolve();
+  cancelDeliveries();
   wasAlone = true;
   notAloneSince = 0;
   lastInstanceId = undefined;

@@ -2,8 +2,12 @@ import { computed, signal, Text, View } from "nsh";
 import { t } from "../i18n";
 import { UserStatus } from "../models";
 import {
+  cancelVrchatLogin,
   closeModal,
   deleteProfile,
+  forgetRememberedCredentials,
+  getModalProps,
+  getVrchatLoginPrefill,
   isModalOpen,
   login,
   logout,
@@ -14,7 +18,6 @@ import {
   vrchatProfiles,
   vrchatStatus,
   vrchatUser,
-  type VRChatVerify2FAMethod,
 } from "../services";
 import {
   Alert,
@@ -28,7 +31,6 @@ import {
   Icon,
   IconButton,
   Input,
-  SegmentedControl,
   SettingRow,
   StatusDot,
   Switch,
@@ -56,8 +58,9 @@ function resolveLoginErrorMessage(code: string): string {
       return t("comp.vrchat-login-modal.errors.CHECK_EMAIL");
     case "INVALID_CREDENTIALS":
     case "MISSING_CREDENTIALS":
-    case "AUTHENTICATION_REJECTED":
       return t("comp.vrchat-login-modal.errors.INVALID_CREDENTIALS");
+    case "LOGIN_REQUIRED":
+    case "PROFILE_MISMATCH":
     case "LOGIN_SESSION_EXPIRED":
     case "MISSING_AUTH_COOKIE":
       return t("comp.vrchat-login-modal.errors.LOGIN_SESSION_EXPIRED");
@@ -76,26 +79,33 @@ function resolveLoginErrorMessage(code: string): string {
 
 /** Global VRChat authentication, 2FA verification, and saved account switcher modal. */
 export function VrchatLoginModal() {
-  const username = signal("");
-  const password = signal("");
+  const enteredUsername = signal<string | null>(null);
+  const enteredPassword = signal<string | null>(null);
+  const selectedProfileId = signal<string | undefined>(undefined);
   const remember = signal(true);
   const twoFactorCode = signal("");
-  const selectedMethodOverride = signal<VRChatVerify2FAMethod | null>(null);
   const addingAccount = signal(false);
   const submitting = signal(false);
   const errorMessage = signal<string | null>(null);
   const pendingForgetProfile = signal<{ id: string; label: string } | null>(null);
 
   const isOpen = computed(() => isModalOpen("vrchatLogin"));
-  const active2faMethod = computed<VRChatVerify2FAMethod>(
-    () => selectedMethodOverride() ?? vrchat2faRequired() ?? "totp"
+  const prefill = computed(() =>
+    isOpen() && (!addingAccount() || selectedProfileId()) && (!vrchatUser() || selectedProfileId())
+      ? getVrchatLoginPrefill(selectedProfileId())
+      : null
   );
+  const username = computed(() => enteredUsername() ?? prefill()?.username ?? "");
+  const password = computed(() => enteredPassword() ?? prefill()?.password ?? "");
+  const showTwoFactorStep = computed(() => vrchat2faRequired() !== null);
   const showLoggedInAccount = computed(
-    () => vrchatStatus() === "LOGGED_IN" && vrchatUser() !== null && !addingAccount()
+    () => vrchatStatus() === "LOGGED_IN" && vrchatUser() !== null && !addingAccount() && !showTwoFactorStep()
   );
-  const showTwoFactorStep = computed(
-    () => !showLoggedInAccount() && vrchat2faRequired() !== null
-  );
+  const visibleError = computed(() => {
+    const initial = getModalProps<{ initialError?: string }>("vrchatLogin")?.initialError;
+    return errorMessage() ?? (initial && !submitting() && !showTwoFactorStep() && enteredUsername() === null
+      ? resolveLoginErrorMessage(initial) : null);
+  });
   const sortedProfiles = computed(() =>
     [...vrchatProfiles()].sort((a, b) => {
       const labelA = (a.displayName ?? a.username ?? "").toLowerCase();
@@ -115,9 +125,11 @@ export function VrchatLoginModal() {
   });
 
   const resetFormState = () => {
-    password.set("");
+    enteredUsername.set(null);
+    enteredPassword.set(null);
+    selectedProfileId.set(undefined);
+    remember.set(true);
     twoFactorCode.set("");
-    selectedMethodOverride.set(null);
     addingAccount.set(false);
     errorMessage.set(null);
     submitting.set(false);
@@ -125,6 +137,7 @@ export function VrchatLoginModal() {
   };
 
   const handleClose = () => {
+    cancelVrchatLogin();
     resetFormState();
     closeModal("vrchatLogin");
   };
@@ -139,13 +152,12 @@ export function VrchatLoginModal() {
     submitting.set(true);
     errorMessage.set(null);
     try {
-      const result = await login(user, pass, remember());
+      const result = await login(user, pass, remember(), selectedProfileId());
       if (result.status === "LOGGED_IN") {
         handleClose();
       } else if (result.status === "2FA_REQUIRED") {
-        selectedMethodOverride.set(result.method);
         twoFactorCode.set("");
-      } else {
+      } else if (result.error !== "CANCELLED") {
         errorMessage.set(resolveLoginErrorMessage(result.error));
       }
     } catch {
@@ -164,10 +176,11 @@ export function VrchatLoginModal() {
     submitting.set(true);
     errorMessage.set(null);
     try {
-      const result = await verify2FA(code, active2faMethod());
+      const result = await verify2FA(code);
       if (result.status === "LOGGED_IN") {
         handleClose();
-      } else {
+      } else if (result.error !== "CANCELLED") {
+        twoFactorCode.set("");
         errorMessage.set(resolveLoginErrorMessage(result.error));
       }
     } catch {
@@ -182,14 +195,13 @@ export function VrchatLoginModal() {
     errorMessage.set(null);
     try {
       const result = await switchProfile(profileId);
-      if (result.status === "LOGGED_IN") {
-        addingAccount.set(false);
-      } else if (result.status === "2FA_REQUIRED") {
-        selectedMethodOverride.set(result.method);
-        addingAccount.set(false);
-      } else {
-        errorMessage.set(resolveLoginErrorMessage(result.error));
+      if (result.status === "ERROR" && result.error === "CANCELLED") return;
+      resetFormState();
+      if (result.status !== "LOGGED_IN") {
+        selectedProfileId.set(profileId);
+        addingAccount.set(true);
       }
+      if (result.status === "ERROR") errorMessage.set(resolveLoginErrorMessage(result.error));
     } catch {
       errorMessage.set(t("comp.vrchat-login-modal.errors.UNEXPECTED_RESPONSE"));
     } finally {
@@ -202,7 +214,9 @@ export function VrchatLoginModal() {
     errorMessage.set(null);
     try {
       await logout();
-      addingAccount.set(false);
+      resetFormState();
+    } catch {
+      errorMessage.set(resolveLoginErrorMessage("UNEXPECTED_RESPONSE"));
     } finally {
       submitting.set(false);
     }
@@ -212,7 +226,31 @@ export function VrchatLoginModal() {
     const target = pendingForgetProfile();
     if (!target) return;
     pendingForgetProfile.set(null);
-    await deleteProfile(target.id);
+    submitting.set(true);
+    try {
+      await deleteProfile(target.id);
+      resetFormState();
+    } catch {
+      errorMessage.set(resolveLoginErrorMessage("UNEXPECTED_RESPONSE"));
+    } finally {
+      submitting.set(false);
+    }
+  };
+
+  const changeRemember = async (checked: boolean) => {
+    const profileId = selectedProfileId() ?? (!addingAccount() ? vrchatActiveProfile()?.id : undefined);
+    if (!checked && profileId && prefill()?.password) {
+      submitting.set(true);
+      try {
+        await forgetRememberedCredentials(profileId);
+      } catch {
+        errorMessage.set(resolveLoginErrorMessage("UNEXPECTED_RESPONSE"));
+        return;
+      } finally {
+        submitting.set(false);
+      }
+    }
+    remember.set(checked);
   };
 
   return (
@@ -231,8 +269,8 @@ export function VrchatLoginModal() {
         }}
       >
         <View class="gap-4">
-          <If when={errorMessage() !== null}>
-            <Alert testID="vrc-login-error" tone="destructive" description={errorMessage()!} />
+          <If when={visibleError() !== null}>
+            <Alert testID="vrc-login-error" tone="destructive" description={visibleError()!} />
           </If>
 
           <If when={showLoggedInAccount()}>
@@ -367,9 +405,10 @@ export function VrchatLoginModal() {
                   variant="outline"
                   size="sm"
                   icon="plus"
+                  disabled={submitting()}
                   label={t("comp.vrchat-accounts-modal.add")}
                   onPress={() => {
-                    errorMessage.set(null);
+                    resetFormState();
                     addingAccount.set(true);
                   }}
                 />
@@ -387,24 +426,12 @@ export function VrchatLoginModal() {
             <View class="gap-3" testID="vrc-2fa-form">
               <If when={username().trim().length > 0}>
                 <Text class="text-(length:--type-sm) font-medium text-foreground">
-                  {t("comp.vrchat-login-tfa-modal.loggingInAs", { username: username().trim() })}
+                  {t("comp.vrchat-login-tfa-modal.loggingInAs")} {username().trim()}
                 </Text>
               </If>
               <Text class="text-(length:--type-sm) text-muted-foreground">
                 {t("comp.vrchat-login-tfa-modal.description")}
               </Text>
-
-              <SegmentedControl<VRChatVerify2FAMethod>
-                testID="vrc-2fa-method"
-                fullWidth
-                value={active2faMethod()}
-                onChange={(event) => selectedMethodOverride.set(event.value)}
-                options={[
-                  { value: "totp", label: "TOTP" },
-                  { value: "otp", label: "OTP" },
-                  { value: "emailotp", label: "Email OTP" },
-                ]}
-              />
 
               <Field label={t("comp.vrchat-login-tfa-modal.title")}>
                 <Input
@@ -426,9 +453,8 @@ export function VrchatLoginModal() {
                   size="sm"
                   label={t("shared.modals.cancel")}
                   onPress={() => {
-                    vrchat2faRequired.set(null);
-                    twoFactorCode.set("");
-                    errorMessage.set(null);
+                    cancelVrchatLogin();
+                    resetFormState();
                   }}
                 />
                 <Button
@@ -447,7 +473,7 @@ export function VrchatLoginModal() {
           <If when={!showLoggedInAccount() && !showTwoFactorStep()}>
             <View class="gap-3" testID="vrc-login-form">
               <If when={sortedProfiles().length > 0 && !addingAccount()}>
-                <View class="gap-2">
+                <View class="gap-2" testID="vrc-saved-accounts">
                   <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
                     {t("comp.vrchat-accounts-modal.description")}
                   </Text>
@@ -510,7 +536,12 @@ export function VrchatLoginModal() {
                   leadingIcon="user"
                   value={username()}
                   placeholder={t("comp.vrchat-login-modal.username")}
-                  onChange={(event) => username.set(event.value)}
+                  onChange={(event) => {
+                    if (enteredPassword() === null && event.value !== prefill()?.username) {
+                      enteredPassword.set("");
+                    }
+                    enteredUsername.set(event.value);
+                  }}
                 />
               </Field>
 
@@ -521,7 +552,7 @@ export function VrchatLoginModal() {
                   masked
                   value={password()}
                   placeholder={t("comp.vrchat-login-modal.password")}
-                  onChange={(event) => password.set(event.value)}
+                  onChange={(event) => enteredPassword.set(event.value)}
                   onSubmit={() => {
                     if (canSubmitLogin()) void handleLoginSubmit();
                   }}
@@ -537,7 +568,8 @@ export function VrchatLoginModal() {
                     testID="vrc-remember-checkbox"
                     checked={remember()}
                     accessibilityLabel={t("comp.vrchat-login-modal.rememberCredentials")}
-                    onChange={(event) => remember.set(event.checked)}
+                    disabled={submitting()}
+                    onChange={(event) => void changeRemember(event.checked)}
                   />
                 </SettingRow>
               </Card>
@@ -555,14 +587,14 @@ export function VrchatLoginModal() {
               </View>
 
               <View class="flex-row items-center justify-end gap-2 pt-1">
-                <If when={addingAccount() && vrchatStatus() === "LOGGED_IN"}>
+                <If when={addingAccount()}>
                   <Button
                     variant="secondary"
                     size="sm"
                     label={t("shared.modals.back")}
                     onPress={() => {
-                      addingAccount.set(false);
-                      errorMessage.set(null);
+                      cancelVrchatLogin();
+                      resetFormState();
                     }}
                   />
                 </If>

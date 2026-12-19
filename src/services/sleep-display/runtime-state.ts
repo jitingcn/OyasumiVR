@@ -10,7 +10,13 @@ import {
   type SteamFramePairing,
   type SupportedModel,
 } from "../../models";
-import { invokeCore, onCoreEvent } from "../foundation";
+import { onCoreEvent } from "../foundation";
+import {
+  onOpenvrDevicesChange,
+  onOpenvrStatusChange,
+  openvrDevices,
+  openvrStatus,
+} from "../hardware-system/openvr";
 
 export const openVrStatus = signal<OpenVRStatus>("INACTIVE");
 export const openVrDevices = signal<OVRDevice[]>([]);
@@ -68,6 +74,11 @@ function notifyKnownDevices(devices: DMKnownDevice[]): void {
   }
 }
 
+export function updateSteamFrameSupportedModels(models: SupportedModel[]): void {
+  steamFrameSupportedModels.set(models);
+  notifySteamFrameState();
+}
+
 function notifySteamFrameState(): void {
   for (const listener of Array.from(steamFrameStateListeners)) {
     listener();
@@ -118,19 +129,20 @@ export function upsertOpenVrDevice(raw: OVRDevice | CoreOVRDevice): OVRDevice[] 
 }
 
 export function updateKnownDevices(devices: DMKnownDevice[]): void {
-  knownDevices.set([...devices]);
-  notifyKnownDevices(knownDevices());
+  if (knownDevices() === devices) return;
+  knownDevices.set(devices);
+  notifyKnownDevices(devices);
 }
 
 export function updateSteamFramePairings(pairings: SteamFramePairing[]): void {
-  steamFramePairings.set([...pairings]);
+  steamFramePairings.set(pairings);
   notifySteamFrameState();
 }
 
 export function updateSteamFrameConnections(
   connections: Record<string, SteamFrameConnectionState>
 ): void {
-  steamFrameConnections.set({ ...connections });
+  steamFrameConnections.set(connections);
   notifySteamFrameState();
 }
 
@@ -194,126 +206,36 @@ export function onSteamFrameFadeEnded(listener: (event: SteamFrameFadeEnded) => 
   };
 }
 
-function parseOpenVrStatus(payload: unknown): OpenVRStatus | null {
-  if (payload === "INACTIVE" || payload === "INITIALIZING" || payload === "INITIALIZED") {
-    return payload;
-  }
-  if (payload && typeof payload === "object" && "status" in payload) {
-    return parseOpenVrStatus((payload as { status: unknown }).status);
-  }
-  return null;
-}
-
-function handleDeviceEventPayload(payload: unknown): void {
-  if (!payload) return;
-  if (Array.isArray(payload)) {
-    updateOpenVrDevices(payload as OVRDevice[]);
-    return;
-  }
-  if (typeof payload === "object") {
-    if ("devices" in payload && Array.isArray((payload as { devices: unknown }).devices)) {
-      updateOpenVrDevices((payload as { devices: OVRDevice[] }).devices);
-      return;
-    }
-    if ("device" in payload && (payload as { device: unknown }).device) {
-      upsertOpenVrDevice((payload as { device: CoreOVRDevice }).device);
-      return;
-    }
-    if ("index" in payload && "class" in payload) {
-      upsertOpenVrDevice(payload as CoreOVRDevice);
-    }
-  }
-}
-
 export function initDisplayRuntimeState(): () => void {
-  let statusReceived = false;
-  let deviceSession = 0;
-  let disposed = false;
-
-  const onStatus = (payload: unknown) => {
-    const parsed = parseOpenVrStatus(payload);
-    if (!parsed) return;
-    statusReceived = true;
-    deviceSession += 1;
-    updateOpenVrStatus(parsed);
-  };
+  function publishDevices(devices: OVRDevice[]): void {
+    if (devices !== openvrDevices()) return;
+    const previous = openVrDevices().find((d) => d.class === "HMD" && d.isConnected);
+    const hmd = devices.find((d) => d.class === "HMD" && d.isConnected);
+    for (const device of devices) {
+      if (device.canPowerOff) powerControlledKeys.add(powerControlKey(device));
+    }
+    openVrDevices.set(devices);
+    notifyDevices(devices);
+    if (previous?.index !== hmd?.index || previous?.serialNumber !== hmd?.serialNumber ||
+        previous?.manufacturerName !== hmd?.manufacturerName || previous?.modelNumber !== hmd?.modelNumber ||
+        previous?.displayMinAnalogGain !== hmd?.displayMinAnalogGain ||
+        previous?.displayMaxAnalogGain !== hmd?.displayMaxAnalogGain ||
+        previous?.displaySupportsAnalogGain !== hmd?.displaySupportsAnalogGain) {
+      notifySteamFrameState();
+    }
+  }
 
   const unsubs = [
-    onCoreEvent("ovr-status-update-event", onStatus),
-    onCoreEvent("openvr_status_changed", onStatus),
-    onCoreEvent("ovr-device-update-event", handleDeviceEventPayload),
-    onCoreEvent("device_update", handleDeviceEventPayload),
-    onCoreEvent<number>("ovr-analog-gain-update-event", (gain) => emitAnalogGainUpdate(gain)),
-    onCoreEvent<SteamFrameConnectionState>("steam-frame-connection-state-event", (state) => {
-      if (state && typeof state === "object" && typeof state.pairingId === "string") {
-        upsertSteamFrameConnection(state);
-      }
-    }),
-    onCoreEvent<SteamFrameFadeEnded>("steam-frame-fade-ended-event", (event) => {
-      if (event && typeof event === "object" && typeof event.operation === "string") {
-        emitSteamFrameFadeEnded(event);
-      }
-    }),
+    onOpenvrStatusChange(updateOpenVrStatus),
+    onOpenvrDevicesChange(publishDevices),
+    onCoreEvent<number>("ovr-analog-gain-update-event", emitAnalogGainUpdate),
   ];
-
-  void (async () => {
-    try {
-      const status = await invokeCore<OpenVRStatus>("openvr_status");
-      if (!disposed && !statusReceived) {
-        const parsed = parseOpenVrStatus(status);
-        if (parsed) updateOpenVrStatus(parsed);
-      }
-    } catch {
-      // Headless tests may omit openvr_status mock.
-    }
-
-    try {
-      const snapshotSession = deviceSession;
-      const devices = await invokeCore<CoreOVRDevice[]>("openvr_get_devices");
-      if (
-        !disposed &&
-        snapshotSession === deviceSession &&
-        openVrStatus() === "INITIALIZED" &&
-        Array.isArray(devices)
-      ) {
-        for (const device of devices) {
-          if (!openVrDevices().some((current) => current.index === device.index)) {
-            upsertOpenVrDevice(device);
-          }
-        }
-      }
-    } catch {
-      // Headless tests may omit openvr_get_devices mock.
-    }
-
-    try {
-      const models = await invokeCore<SupportedModel[]>("steam_frame_get_supported_models");
-      if (!disposed && Array.isArray(models) && models.length > 0) {
-        steamFrameSupportedModels.set(models);
-        notifySteamFrameState();
-      }
-    } catch {
-      // Keep default supported model list.
-    }
-
-    try {
-      const states = await invokeCore<SteamFrameConnectionState[]>(
-        "steam_frame_get_connection_states"
-      );
-      if (!disposed && Array.isArray(states) && states.length > 0) {
-        const map: Record<string, SteamFrameConnectionState> = {};
-        for (const state of states) {
-          map[state.pairingId] = state;
-        }
-        updateSteamFrameConnections(map);
-      }
-    } catch {
-      // Headless tests may omit steam_frame_get_connection_states mock.
-    }
-  })();
+  if (openvrStatus() !== "INACTIVE") {
+    updateOpenVrStatus(openvrStatus());
+    publishDevices(openvrDevices());
+  }
 
   return () => {
-    disposed = true;
     for (const unsub of unsubs) unsub();
   };
 }

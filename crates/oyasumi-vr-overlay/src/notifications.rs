@@ -18,6 +18,7 @@ pub const NOTIFICATION_SORT_ORDER: u32 = 150;
 pub const NOTIFICATION_LERP_ALPHA: f32 = 0.04;
 pub const DEFAULT_NOTIFICATION_DURATION: Duration = Duration::from_millis(3000);
 pub const NOTIFICATION_FOLLOW_IDLE_GRACE: Duration = Duration::from_millis(1000);
+const MAX_NOTIFICATIONS: usize = 32;
 
 /// Serializable notification item exposed to UI surfaces and state snapshots.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,8 +129,13 @@ impl NotificationQueue {
             duration: dur,
             expires_at: None,
         };
+        if immediate || self.items.len() == MAX_NOTIFICATIONS {
+            self.expire(now);
+        }
+        if self.items.len() == MAX_NOTIFICATIONS {
+            self.items.remove(1);
+        }
         if immediate {
-            let _ = self.expire(now);
             if let Some(prev_front) = self.items.first_mut() {
                 prev_front.expires_at = None;
             }
@@ -199,6 +205,11 @@ impl NotificationQueue {
 
     pub fn active(&self) -> Vec<NotificationItem> {
         self.items.iter().map(|entry| entry.item.clone()).collect()
+    }
+
+    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+    pub(crate) fn visible(&self) -> Vec<NotificationItem> {
+        self.items.iter().take(3).map(|e| e.item.clone()).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -283,7 +294,6 @@ impl NotificationOverlayController {
         removed
     }
 
-    /// Reset pose smoothing state when OpenVR is reconnected.
     pub fn reset_pose(&mut self) {
         self.current_transform = None;
         self.updated_position_once = false;
@@ -329,6 +339,9 @@ impl NotificationOverlayController {
                 next.to_hmd_matrix34()
             })
         } else {
+            if self.updated_position_once {
+                self.reset_pose();
+            }
             None
         };
 
@@ -472,6 +485,11 @@ mod tests {
 
         let after_grace = ctrl.tick(Some(&head1), None, t0 + Duration::from_millis(2001));
         assert!(after_grace.transform.is_none());
+
+        let resumed = t0 + Duration::from_millis(2100);
+        ctrl.add_notification("Next", None, resumed);
+        let frame = ctrl.tick(Some(&head1), None, resumed);
+        assert!(approx(frame.transform.unwrap()[0][3], 1.0));
     }
 
     #[test]
@@ -490,6 +508,38 @@ mod tests {
 
         let generated = ctrl.add_notification_with_id(Some(String::new()), "Fallback", None, t0);
         assert_eq!(generated.len(), 36);
+    }
+
+    #[test]
+    fn overflow_keeps_front_deadline_and_newest_backlog_even_on_preemption() {
+        let now = Instant::now();
+        let mut queue = NotificationQueue::new();
+        for index in 0..34 {
+            queue.add_notification(index.to_string(), None, now);
+        }
+        let items = queue.active();
+        assert_eq!(items.len(), 32);
+        assert_eq!(items[0].message, "0");
+        assert_eq!(items[1].message, "3");
+        assert_eq!(items[31].message, "33");
+        let later = now + Duration::from_secs(1);
+        queue.add_notification("last", None, later);
+        assert_eq!(
+            queue.next_expiration(),
+            Some(now + DEFAULT_NOTIFICATION_DURATION)
+        );
+        let urgent = queue.add_notification_with_options(None, "urgent", None, true, later);
+        let items = queue.active();
+        assert_eq!(items.len(), 32);
+        assert_eq!(items[0].id, urgent);
+        assert_eq!(items[1].message, "0");
+        assert_eq!(items[2].message, "5");
+        assert_eq!(items[31].message, "last");
+        assert!(queue.clear_notification(&urgent, later));
+        assert_eq!(
+            queue.next_expiration(),
+            Some(later + DEFAULT_NOTIFICATION_DURATION)
+        );
     }
 
     #[test]

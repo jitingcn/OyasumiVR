@@ -90,7 +90,7 @@ export function SettingsNotificationsPage(_props: SettingsPageProps) {
             description={t("settings.notifications.provider.description")}
             onResetDefault={
               appSettings().notificationProvider !== defaults.notificationProvider
-                ? () => setNotificationProvider(defaults.notificationProvider)
+                ? () => void setNotificationProvider(defaults.notificationProvider)
                 : undefined
             }
           >
@@ -101,7 +101,7 @@ export function SettingsNotificationsPage(_props: SettingsPageProps) {
               value={appSettings().notificationProvider}
               onChange={(event) => {
                 if (event.value && isNotificationProvider(event.value)) {
-                  setNotificationProvider(event.value);
+                  void setNotificationProvider(event.value);
                 }
               }}
               class="w-48"

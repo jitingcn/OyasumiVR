@@ -1,5 +1,5 @@
 use crate::Models::PingResponse;
-use crate::{afterburner, nvml, Models::NvmlStatus};
+use crate::{afterburner, nvml};
 use log::info;
 use std::time::Duration;
 
@@ -10,6 +10,14 @@ use super::oyasumi_elevated_sidecar::{
     SetMsiAfterburnerProfileRequest, SetMsiAfterburnerProfileResponse,
 };
 use tonic::{Request, Response, Status};
+
+async fn blocking<T: Send + 'static>(
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Status> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|e| Status::internal(format!("sidecar task failed: {e}")))
+}
 
 #[derive(Debug, Default)]
 pub struct OyasumiElevatedSidecarServerImpl {}
@@ -36,9 +44,8 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<RemovePrivilegedLauncherResponse>, Status> {
-        let disposition = tokio::task::spawn_blocking(crate::cleanup::remove_privileged_launcher)
-            .await
-            .map_err(|e| Status::internal(format!("cleanup task failed: {e}")))?
+        let disposition = blocking(crate::cleanup::remove_privileged_launcher)
+            .await?
             .map_err(Status::internal)?;
         match disposition {
             crate::cleanup::CleanupDisposition::RemoveInstallation { .. } => {
@@ -70,7 +77,7 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<NvmlStatusResponse>, Status> {
-        let status: NvmlStatus = nvml::nvml_status().await;
+        let status = blocking(nvml::nvml_status).await?;
         Ok(Response::new(NvmlStatusResponse {
             status: status.into(),
         }))
@@ -80,7 +87,7 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<NvmlDevicesResponse>, Status> {
-        let devices = nvml::nvml_get_devices();
+        let devices = blocking(nvml::nvml_get_devices).await?;
         Ok(Response::new(NvmlDevicesResponse { devices }))
     }
 
@@ -89,7 +96,10 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         request: Request<NvmlPowerManagementLimitRequest>,
     ) -> Result<Response<NvmlPowerManagementLimitResponse>, Status> {
         let request = request.into_inner();
-        let result = nvml::nvml_set_power_management_limit(request.uuid, request.power_limit).await;
+        let result = blocking(move || {
+            nvml::nvml_set_power_management_limit(request.uuid, request.power_limit)
+        })
+        .await?;
         let success = result.is_ok();
         let error = result.err();
         Ok(Response::new(NvmlPowerManagementLimitResponse {
@@ -103,7 +113,10 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         request: Request<SetMsiAfterburnerProfileRequest>,
     ) -> Result<Response<SetMsiAfterburnerProfileResponse>, Status> {
         let request = request.into_inner();
-        let result = afterburner::set_afterburner_profile(request.executable_path, request.profile);
+        let result = blocking(move || {
+            afterburner::set_afterburner_profile(request.executable_path, request.profile)
+        })
+        .await?;
         let success = result.is_ok();
         let error = result.err();
         Ok(Response::new(SetMsiAfterburnerProfileResponse {

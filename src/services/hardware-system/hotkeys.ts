@@ -93,7 +93,7 @@ async function safeRegisterShortcut(hotkeyString: string): Promise<boolean> {
     const ok = await GlobalShortcut.register(normalized, () => {
       void handleHotkeyStringPressed(hotkeyString);
     });
-    activeShortcuts.set(hotkeyString, normalized);
+    if (ok) activeShortcuts.set(hotkeyString, normalized);
     return ok;
   } catch {
     return false;
@@ -278,26 +278,22 @@ export function registerHotkey(
   return enqueue(async () => {
     const normalized = normalizeShortcutForNsh(hotkeyString);
     if (!normalized) return false;
-
     const current = deepClone(registeredHotkeys());
+    const binding = Object.keys(current).find((key) => normalizeShortcutForNsh(key) === normalized) ?? hotkeyString;
+    if (!activeShortcuts.has(binding) && !(await safeRegisterShortcut(binding))) return false;
     for (const [existingShortcut, ids] of Object.entries(current)) {
-      if (existingShortcut === hotkeyString) continue;
+      if (existingShortcut === binding || !ids.includes(hotkeyId)) continue;
       const filtered = ids.filter((id) => id !== hotkeyId);
       if (filtered.length === 0) {
         delete current[existingShortcut];
-        if (!hotkeysPaused()) safeUnregisterShortcut(existingShortcut);
+        if (activeShortcuts.has(existingShortcut)) safeUnregisterShortcut(existingShortcut);
       } else {
         current[existingShortcut] = filtered;
       }
     }
 
-    const hadShortcut = Boolean(current[hotkeyString]);
-    current[hotkeyString] = Array.from(new Set([...(current[hotkeyString] ?? []), hotkeyId]));
+    current[binding] = Array.from(new Set([...(current[binding] ?? []), hotkeyId]));
     registeredHotkeys.set(current);
-
-    if (!hadShortcut && !hotkeysPaused()) {
-      await safeRegisterShortcut(hotkeyString);
-    }
 
     if (save) {
       lastSyncedSettingsHotkeys = deepClone(current);
@@ -317,7 +313,7 @@ export function unregisterHotkey(hotkeyId: HotkeyId, save = true): Promise<void>
       const filtered = ids.filter((id) => id !== hotkeyId);
       if (filtered.length === 0) {
         delete current[shortcut];
-        if (!hotkeysPaused()) safeUnregisterShortcut(shortcut);
+        if (activeShortcuts.has(shortcut)) safeUnregisterShortcut(shortcut);
       } else {
         current[shortcut] = filtered;
       }
@@ -344,7 +340,7 @@ export function resumeHotkeys(): Promise<void> {
     if (!hotkeysPaused()) return;
     hotkeysPaused.set(false);
     for (const hotkeyString of Object.keys(registeredHotkeys())) {
-      await safeRegisterShortcut(hotkeyString);
+      if (!activeShortcuts.has(hotkeyString)) await safeRegisterShortcut(hotkeyString);
     }
   });
 }

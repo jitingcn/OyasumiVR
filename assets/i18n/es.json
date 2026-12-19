@@ -2464,6 +2464,10 @@
     "sleepMode": "Modo sueño"
   },
   "toasts": {
+    "clearEventLogFailed": "No se pudo borrar el registro de eventos.",
+    "exitFailed": "No se pudieron guardar los cambios antes de salir. Comprueba el espacio en disco e inténtalo de nuevo.",
+    "hotkeyUnavailable": "No se pudo registrar {shortcut}. Puede que ya esté en uso.",
+    "startupFailed": "No se pudieron iniciar todos los servicios. Reinicia OyasumiVR para volver a intentarlo.",
     "pulsoid": {
       "loginFailed": {
         "message": "No se ha podido iniciar sesión con su cuenta de Pulsoid. Vuelve a intentarlo más tarde. Si el problema persiste, ponte en contacto con el servicio de asistencia!\n\n{errorDetails}",

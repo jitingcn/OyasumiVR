@@ -15,15 +15,16 @@ import {
   invokeCore,
   logEvent,
   onSleepModeChange,
-  onSleepPreparation,
+  sleepMode,
   updateAutomationConfig,
 } from "../foundation";
-import { elevatedSidecarActive } from "./elevated-sidecar";
+import { elevatedSidecarActive, ensureGpuSidecar } from "./elevated-sidecar";
 import {
   NVML_ERROR_STATUSES,
   nvmlDevices,
   nvmlStatus,
   onNvmlDevicesChange,
+  refreshNvml,
   setGpuPowerManagementLimit,
 } from "./nvml";
 
@@ -76,7 +77,7 @@ export const gpuAutomationsEnabled = computed<boolean>(() => {
 });
 
 let msiValidationGeneration = 0;
-let validatedMsiPath: string | undefined;
+let transitionQueue = Promise.resolve();
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 
@@ -168,36 +169,35 @@ export async function setMsiAfterburnerPath(
   path: string,
   save = true
 ): Promise<ExecutableReferenceStatus> {
-  const generation = ++msiValidationGeneration;
-  validatedMsiPath = undefined;
-  msiAfterburnerStatus.set("CHECKING");
-
-  if (save) {
+  if (save && path !== automationConfigs().MSI_AFTERBURNER.msiAfterburnerPath) {
     updateAutomationConfig("MSI_AFTERBURNER", { msiAfterburnerPath: path });
   }
-  if (generation !== msiValidationGeneration) return msiAfterburnerStatus();
+  msiAfterburnerStatus.set("CHECKING");
+  await runAfterburner(path, 0);
+  return msiAfterburnerStatus();
+}
 
-  if (!path.endsWith("MSIAfterburner.exe")) {
-    msiAfterburnerStatus.set("NOT_FOUND");
-    return "NOT_FOUND";
+async function runAfterburner(path: string, profile: number): Promise<boolean> {
+  const generation = ++msiValidationGeneration;
+  let status: ExecutableReferenceStatus;
+  if (!/(?:^|[\\/])MSIAfterburner\.exe$/i.test(path)) {
+    status = "NOT_FOUND";
+  } else if (!elevatedSidecarActive() && !(await ensureGpuSidecar())) {
+    status = "UNKNOWN_ERROR";
+  } else {
+    if (generation !== msiValidationGeneration) return false;
+    try {
+      const applied = await invokeCore<boolean>("msi_afterburner_set_profile", {
+        executablePath: path,
+        profile,
+      });
+      status = applied ? "SUCCESS" : "UNKNOWN_ERROR";
+    } catch (err) {
+      status = classifyMsiAfterburnerError(err);
+    }
   }
-
-  try {
-    await invokeCore("msi_afterburner_set_profile", {
-      executablePath: path,
-      profile: 0,
-    });
-  } catch (err) {
-    if (generation !== msiValidationGeneration) return msiAfterburnerStatus();
-    const status = classifyMsiAfterburnerError(err);
-    msiAfterburnerStatus.set(status);
-    return status;
-  }
-
-  if (generation !== msiValidationGeneration) return msiAfterburnerStatus();
-  validatedMsiPath = path;
-  msiAfterburnerStatus.set("SUCCESS");
-  return "SUCCESS";
+  if (generation === msiValidationGeneration) msiAfterburnerStatus.set(status);
+  return status === "SUCCESS";
 }
 
 function msiAfterburnerMessagePosted(): boolean {
@@ -212,48 +212,14 @@ export async function setMsiAfterburnerProfile(
   if (profile < 1 || profile > 5) return false;
   const path = automationConfigs().MSI_AFTERBURNER.msiAfterburnerPath;
 
-  if (msiAfterburnerStatus() === "UNKNOWN" && path) {
-    await setMsiAfterburnerPath(path, false);
-  }
-
-  const generation = msiValidationGeneration;
-  const logFailure = () => {
-    logEvent({
-      type: "msiAfterburnerProfileSet",
-      profile,
-      reason,
-      failure: msiAfterburnerMessagePosted() ? "SEE_MESSAGE_CENTRE" : "UNKNOWN",
-    });
-  };
-
-  if (msiAfterburnerStatus() !== "SUCCESS" || validatedMsiPath !== path) {
-    logFailure();
-    return false;
-  }
-
-  try {
-    await invokeCore("msi_afterburner_set_profile", {
-      executablePath: path,
-      profile,
-    });
-  } catch (err) {
-    if (
-      generation !== msiValidationGeneration ||
-      path !== automationConfigs().MSI_AFTERBURNER.msiAfterburnerPath
-    ) {
-      return false;
-    }
-    msiAfterburnerStatus.set(classifyMsiAfterburnerError(err));
-    logFailure();
-    return false;
-  }
-
+  const applied = await runAfterburner(path, profile);
   logEvent({
     type: "msiAfterburnerProfileSet",
     profile,
     reason,
+    failure: applied ? undefined : msiAfterburnerMessagePosted() ? "SEE_MESSAGE_CENTRE" : "UNKNOWN",
   });
-  return true;
+  return applied;
 }
 
 async function applyPowerLimit(
@@ -299,34 +265,30 @@ async function applyPowerLimit(
 
 async function handleSleepChange(asleep: boolean): Promise<void> {
   const configs = automationConfigs();
-  const reason: EventLogGpuPowerLimitChanged["reason"] = asleep
-    ? "SLEEP_MODE_ENABLED"
-    : "SLEEP_MODE_DISABLED";
+  const limits = configs.GPU_POWER_LIMITS;
+  const msi = configs.MSI_AFTERBURNER;
+  const step = asleep ? limits.onSleepEnable : limits.onSleepDisable;
+  const profile = asleep ? msi.onSleepEnableProfile : msi.onSleepDisableProfile;
+  const applyLimit = limits.enabled && step.enabled;
+  const applyProfile = msi.enabled && profile > 0;
+  if ((!applyLimit && !applyProfile) || asleep !== sleepMode()) return;
 
-  if (configs.GPU_POWER_LIMITS.enabled) {
-    const step = asleep
-      ? configs.GPU_POWER_LIMITS.onSleepEnable
-      : configs.GPU_POWER_LIMITS.onSleepDisable;
-    if (step.enabled) {
-      await applyPowerLimit(step, reason);
-    }
+  const reason = asleep ? "SLEEP_MODE_ENABLED" : "SLEEP_MODE_DISABLED";
+  if (applyLimit) {
+    if ((await ensureGpuSidecar()) && nvmlStatus() !== "InitComplete") await refreshNvml();
+    if (asleep !== sleepMode()) return;
+    const current = automationConfigs().GPU_POWER_LIMITS;
+    const currentStep = asleep ? current.onSleepEnable : current.onSleepDisable;
+    if (current.enabled && currentStep.enabled) await applyPowerLimit(currentStep, reason);
   }
-
-  if (configs.MSI_AFTERBURNER.enabled) {
-    const profile = asleep
-      ? configs.MSI_AFTERBURNER.onSleepEnableProfile
-      : configs.MSI_AFTERBURNER.onSleepDisableProfile;
-    if (profile > 0) {
-      await setMsiAfterburnerProfile(profile, reason);
+  if (applyProfile && asleep === sleepMode()) {
+    const current = automationConfigs().MSI_AFTERBURNER;
+    if (current.enabled) {
+      await setMsiAfterburnerProfile(
+        asleep ? current.onSleepEnableProfile : current.onSleepDisableProfile,
+        reason
+      );
     }
-  }
-}
-
-async function handleSleepPreparation(): Promise<void> {
-  // Ensure default GPU selection stays current before sleep transitions run.
-  if (automationConfigs().GPU_POWER_LIMITS.selectedDeviceId === null) {
-    const first = gpuDevices().find((d) => d.supportsPowerLimiting);
-    if (first) selectPowerLimitingDevice(first);
   }
 }
 
@@ -335,20 +297,19 @@ export function initGpuAutomationsService(): void {
   initialized = true;
 
   const autoSelect = () => {
-    if (automationConfigs().GPU_POWER_LIMITS.selectedDeviceId === null) {
-      const first = gpuDevices().find((d) => d.supportsPowerLimiting);
-      if (first) selectPowerLimitingDevice(first);
-    }
+    const config = automationConfigs().GPU_POWER_LIMITS;
+    if (!config.enabled || config.selectedDeviceId !== null) return;
+    const first = gpuDevices().find((d) => d.supportsPowerLimiting);
+    if (first) updateAutomationConfig("GPU_POWER_LIMITS", { selectedDeviceId: first.id });
   };
   autoSelect();
 
   unsubscribers = [
-    onNvmlDevicesChange(() => autoSelect()),
+    onNvmlDevicesChange(autoSelect),
     onSleepModeChange((transition) => {
-      void handleSleepChange(transition.enabled);
-    }),
-    onSleepPreparation(() => {
-      void handleSleepPreparation();
+      transitionQueue = transitionQueue
+        .then(() => handleSleepChange(transition.enabled))
+        .catch((err) => console.error("[GPU] Sleep transition failed:", err));
     }),
   ];
 }
@@ -360,6 +321,6 @@ export function resetGpuAutomationsForTest(): void {
   }
   unsubscribers = [];
   msiValidationGeneration += 1;
-  validatedMsiPath = undefined;
+  transitionQueue = Promise.resolve();
   msiAfterburnerStatus.set("UNKNOWN");
 }

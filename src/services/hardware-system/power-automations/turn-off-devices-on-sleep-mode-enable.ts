@@ -17,7 +17,8 @@ import { onOpenvrStatusChange, openvrStatus } from "../openvr";
 const seenLighthouseIds = new Set<string>();
 let unsubscribers: Array<() => void> = [];
 let steamvrDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-let lastSteamvrTriggerAt = 0;
+let lastSteamvrStartAt = 0;
+let lastSteamvrStopAt = 0;
 let initialized = false;
 
 async function turnOnSelectedLighthouses(
@@ -140,17 +141,23 @@ export function initTurnOffDevicesOnSleepModeEnableAutomation(options?: {
     onOpenvrStatusChange((next, prev) => {
       const isStop = prev === "INITIALIZED" && next === "INACTIVE";
       const isStart = (prev === "INACTIVE" || prev === "INITIALIZING") && next === "INITIALIZED";
-      if (!isStop && !isStart) return;
       if (steamvrDebounceTimer !== null) {
         clearTimeout(steamvrDebounceTimer);
+        steamvrDebounceTimer = null;
       }
+      if (!isStop && !isStart) return;
       steamvrDebounceTimer = setTimeout(() => {
         steamvrDebounceTimer = null;
         const now = Date.now();
-        if (debounceMs > 0 && now - lastSteamvrTriggerAt < 5000) return;
-        lastSteamvrTriggerAt = now;
-        if (isStop) void handleSteamvrStop();
-        else if (isStart) void handleSteamvrStart();
+        if (isStop) {
+          if (now - lastSteamvrStopAt < 5000) return;
+          lastSteamvrStopAt = now;
+          void handleSteamvrStop();
+        } else {
+          if (now - lastSteamvrStartAt < 5000) return;
+          lastSteamvrStartAt = now;
+          void handleSteamvrStart();
+        }
       }, debounceMs);
     }),
     onLighthouseDevicesChange((devices) => {
@@ -176,5 +183,6 @@ export function resetTurnOffDevicesOnSleepModeEnableForTest(): void {
   }
   unsubscribers = [];
   seenLighthouseIds.clear();
-  lastSteamvrTriggerAt = 0;
+  lastSteamvrStartAt = 0;
+  lastSteamvrStopAt = 0;
 }

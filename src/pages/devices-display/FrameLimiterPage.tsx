@@ -1,4 +1,4 @@
-import { computed, Image, openUrl, signal, Text, View, type ImageAsset } from "nsh";
+import { computed, effect, Image, openUrl, signal, Text, untracked, View, type ImageAsset } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import cvrIcon from "../../../assets/images/cvr_icon.png";
 import resoniteIcon from "../../../assets/images/resonite_icon.png";
@@ -13,10 +13,12 @@ import {
 import {
   activeFrameLimits,
   automationConfigs,
+  mainWindowOpen,
   openvrDevices,
   openvrStatus,
   setFrameLimitForAppId,
   updateAutomationConfig,
+  watchActiveFrameLimits,
 } from "../../services";
 import {
   Accordion,
@@ -66,6 +68,11 @@ export function FrameLimiterPage() {
   const customError = signal<string | null>(null);
 
   const frameLimitConfig = computed(() => automationConfigs().FRAME_LIMIT_AUTOMATIONS);
+
+  effect(() => {
+    if (!mainWindowOpen() || openvrStatus() !== "INITIALIZED" || !frameLimitConfig().configs.length) return;
+    return untracked(watchActiveFrameLimits);
+  });
 
   const hmdHz = computed<number | undefined>(() => {
     const hmd = openvrDevices().find((d) => d.class === "HMD" && d.isConnected);

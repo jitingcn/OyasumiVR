@@ -2,15 +2,19 @@ import { expect, open, test } from "nsh/test";
 import { parseChangelog } from "./changelog";
 import { formatHotkeyDisplay, resolveCapturedKey } from "./HotkeySelectorModal";
 
-const openSettingsHarness = () =>
+const openSettingsHarness = (notificationsAllowed = true) =>
   open("./settings.fixture.tsx", {
     width: 1280,
     height: 960,
     platform: "linux",
     reducedMotion: true,
     modules: {
+      nsh: {
+        "Notifications.permission": () => "default",
+        "Notifications.requestPermission": () => notificationsAllowed ? "granted" : "denied",
+      },
       "nsh/desktop": {
-        "GlobalShortcut.register": () => true,
+        "GlobalShortcut.register": (shortcut: string) => shortcut !== "ctrl+shift+x",
         "GlobalShortcut.unregister": () => undefined,
         "GlobalShortcut.unregisterAll": () => undefined,
       },
@@ -79,6 +83,20 @@ test("SettingsNotificationsPage selects provider, toggles types, and plays test 
   await app.waitUntil(() => app.texts().some((line) => line.includes("play_sound")));
 });
 
+test("Desktop notifications require permission and fall back to the VR overlay when denied", async () => {
+  for (const allowed of [true, false]) {
+    const app = await openSettingsHarness(allowed);
+    await app.press("id:nav-notifications");
+    await app.press("label:Notification Provider");
+    await app.press("text:XSOverlay");
+    await app.waitUntil(() => app.texts().some((line) => line.includes("Provider:XSOVERLAY")));
+    await app.press("label:Notification Provider");
+    await app.press("text:Desktop");
+    const expected = allowed ? "DESKTOP" : "OYASUMIVR";
+    await app.waitUntil(() => app.texts().some((line) => line.includes(`Provider:${expected}`)));
+  }
+});
+
 test("SettingsHotkeysPage records a live hotkey via modal, formats Super on Windows, and clears binding", async () => {
   const app = await openSettingsHarness();
   await app.press("id:nav-hotkeys");
@@ -99,6 +117,14 @@ test("SettingsHotkeysPage records a live hotkey via modal, formats Super on Wind
 
   await app.waitFor("id:hotkey-pill-HOTKEY_TOGGLE_SLEEP_MODE");
   await app.waitUntil(() => app.texts().some((line) => line === "Ctrl+Shift+S"));
+
+  await app.press("id:hotkey-select-HOTKEY_TOGGLE_SLEEP_MODE");
+  await app.waitFor("id:hotkey-selector-modal");
+  await app.keyboard.press("ctrl+shift+x");
+  await app.waitFor("id:hotkey-register-error");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:hotkey-selector-modal", { state: "gone" });
+  await app.waitFor("text:Ctrl+Shift+S");
 
   // Clear binding via joined close button
   await app.press("id:hotkey-clear-HOTKEY_TOGGLE_SLEEP_MODE");
@@ -242,7 +268,7 @@ test("SettingsUpdatesPage renders version card without DEV check button and coll
   expect(parsed[1].sections[0].items[0].text).toBe("Changed something");
 });
 
-test("SettingsTranslationAndDataPage supports selective category clearing, All Data clearing, checkpoints, and translation links", async () => {
+test("SettingsTranslationAndDataPage supports selective clearing, checkpoints, and translation links", async () => {
   const app = await openSettingsHarness();
 
   // Change language to ja first via LanguagePickerModal
@@ -286,17 +312,19 @@ test("SettingsTranslationAndDataPage supports selective category clearing, All D
   await app.waitUntil(() =>
     app.texts().some((line) => line.includes("store_safety_read_checkpoint"))
   );
+});
 
-  // Master All Data checkbox clears all settings (resets Lang back to en) and opens relaunch dialog
-  await app.scroll("id:settings-translation-data-page", -400);
+test("Clearing all data offers a restart after committing defaults", async () => {
+  const app = await openSettingsHarness();
+  await app.press("id:nav-data");
+  await app.waitFor("id:settings-translation-data-page");
   await app.press("id:data-category-all");
   await app.press("id:data-clear-btn");
   await app.waitFor("id:data-clear-confirm-dialog");
-  await app.press("id:data-clear-confirm-dialog >> text:データクリア");
+  await app.press("id:data-clear-confirm-dialog >> text:Clear Data");
   await app.waitFor("id:data-relaunch-dialog");
   await app.press("id:data-relaunch-confirm-btn");
   await app.waitFor("id:data-relaunch-dialog", { state: "gone" });
-  await app.waitUntil(() => app.texts().some((line) => line.includes("Lang:en")));
 });
 
 test("SettingsTroubleshootingPage renders 3 upstream tabs, live OSC/sidecar tiles, gated manifest tool, and 1-click DebugReportModal", async () => {

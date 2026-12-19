@@ -89,6 +89,7 @@ import {
 import { FirstRunOnboardingModal } from "./FirstRunOnboardingModal";
 import { MessageCenterDrawer } from "./MessageCenterDrawer";
 import { ShutdownSequenceModal } from "./ShutdownSequenceModal";
+import { UpdateAvailableModal } from "./UpdateAvailableModal";
 import { VrchatLoginModal } from "./VrchatLoginModal";
 
 export interface DesktopShellProps {
@@ -1433,6 +1434,7 @@ export function DesktopShell(props: DesktopShellProps) {
       <VrchatLoginModal />
       <ShutdownSequenceModal />
       <FirstRunOnboardingModal />
+      <UpdateAvailableModal />
       <ToastHost />
     </View>
   );

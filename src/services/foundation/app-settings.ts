@@ -6,10 +6,44 @@ import {
   type OneTimeFlag,
 } from "../../models";
 import { deepClone } from "../../utils/object-utils";
+import { protectMqttPassword, unprotectSecret } from "../../utils/secrets";
 import { getStoreKey, setStoreKey } from "./store";
 
 /** Reactive `AppSettings` signal synchronized with `settings.dat`. */
 export const appSettings = signal<AppSettings>(deepClone(APP_SETTINGS_DEFAULT));
+
+export async function resolveMqttPassword(host: string, draft?: string): Promise<string | null> {
+  if (draft !== undefined) return draft || null;
+  const saved = appSettings();
+  if (host !== saved.mqttHost || !saved.mqttProtectedPassword) return null;
+  const password = await unprotectSecret(saved.mqttProtectedPassword);
+  if (!password) throw new Error("Could not unlock MQTT password");
+  return password;
+}
+
+type BrokerSettings = Pick<AppSettings,
+  "mqttHost" | "mqttPort" | "mqttEnabled" | "mqttSecureSocket" | "mqttUsername"
+>;
+
+export async function saveMqttSettings(config: BrokerSettings, draft?: string): Promise<void> {
+  const encrypted = draft ? await protectMqttPassword(draft) : null;
+  const previous = appSettings();
+  const mqttProtectedPassword =
+    draft === undefined && config.mqttHost === previous.mqttHost
+      ? previous.mqttProtectedPassword
+      : encrypted;
+  const broker = { ...config, mqttPassword: null, mqttProtectedPassword };
+  const next = { ...previous, ...broker };
+  await setStoreKey("settings", "APP_SETTINGS", next, { immediate: true });
+  const current = appSettings();
+  if (current === previous) {
+    appSettings.set(next);
+  } else if (current.mqttHost === previous.mqttHost && current.mqttProtectedPassword === previous.mqttProtectedPassword) {
+    const merged = { ...current, ...broker };
+    appSettings.set(merged);
+    setStoreKey("settings", "APP_SETTINGS", merged);
+  }
+}
 
 /** Loads `APP_SETTINGS` from the persistent store and syncs the active UI locale. */
 export function initAppSettings(): AppSettings {
@@ -22,7 +56,12 @@ export function initAppSettings(): AppSettings {
 
 /** Applies a partial patch to `appSettings` and persists it to `settings.dat`. */
 export function updateAppSettings(patch: Partial<AppSettings>): AppSettings {
-  const next: AppSettings = { ...appSettings(), ...patch };
+  if (patch.mqttPassword) throw new Error("Use saveMqttSettings to change the MQTT password");
+  const current = appSettings();
+  const next: AppSettings = { ...current, ...patch, mqttPassword: null };
+  if (next.mqttHost !== current.mqttHost || patch.mqttPassword === null) {
+    next.mqttProtectedPassword = null;
+  }
   appSettings.set(next);
   if (patch.userLanguage !== undefined) {
     setAppLocale(patch.userLanguage);

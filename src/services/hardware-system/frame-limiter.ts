@@ -6,6 +6,7 @@ import {
   type FrameLimitConfigOption,
   type FrameLimiterAppPreset,
 } from "../../models";
+import { deepEqual } from "../../utils/object-utils";
 import {
   automationConfigs,
   logEvent,
@@ -26,7 +27,8 @@ export type { FrameLimiterAppPreset };
 
 export const activeFrameLimits = signal<Record<number, FrameLimitConfigOption | null>>({});
 
-let pollInterval: ReturnType<typeof setInterval> | null = null;
+let pollingEnabled = true;
+let refreshRevision = 0;
 let hmdConnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lastHmdIndex: number | null = null;
 let unsubscribers: Array<() => void> = [];
@@ -62,16 +64,33 @@ export async function refreshActiveFrameLimits(): Promise<
   Record<number, FrameLimitConfigOption | null>
 > {
   if (openvrStatus() !== "INITIALIZED") return activeFrameLimits();
-  const appIds = automationConfigs().FRAME_LIMIT_AUTOMATIONS.configs.map((c) => c.appId);
+  const revision = ++refreshRevision;
+  const apps = automationConfigs().FRAME_LIMIT_AUTOMATIONS.configs;
   const entries = await Promise.all(
-    appIds.map(async (id) => [id, await getActiveFrameLimitForAppId(id)] as const)
+    apps.map(async ({ appId }) => [appId, await getActiveFrameLimitForAppId(appId)] as const)
   );
+  if (revision !== refreshRevision || openvrStatus() !== "INITIALIZED") return activeFrameLimits();
   const next: Record<number, FrameLimitConfigOption | null> = {};
   for (const [id, val] of entries) {
     next[id] = val;
   }
-  activeFrameLimits.set(next);
+  if (!deepEqual(activeFrameLimits(), next)) activeFrameLimits.set(next);
   return next;
+}
+
+export function watchActiveFrameLimits(): () => void {
+  let stopped = false;
+  let timer: number | undefined;
+  const refresh = async () => {
+    await refreshActiveFrameLimits();
+    if (!stopped && pollingEnabled) timer = setTimeout(refresh, 1000);
+  };
+  void refresh();
+  return () => {
+    stopped = true;
+    refreshRevision++;
+    clearTimeout(timer);
+  };
 }
 
 export async function setFrameLimitForAppId(
@@ -80,6 +99,7 @@ export async function setFrameLimitForAppId(
 ): Promise<void> {
   if (openvrStatus() !== "INITIALIZED") return;
   if (value === "DISABLED") return;
+  refreshRevision++;
 
   if (value === "AUTO") {
     activeFrameLimits.update((prev) => {
@@ -180,21 +200,13 @@ export function initFrameLimiterService(options?: { poll?: boolean }): void {
     }),
   ];
 
-  if (options?.poll !== false) {
-    pollInterval = setInterval(() => {
-      if (openvrStatus() === "INITIALIZED") {
-        void refreshActiveFrameLimits();
-      }
-    }, 1000);
-  }
+  pollingEnabled = options?.poll !== false;
 }
 
 export function resetFrameLimiterForTest(): void {
   initialized = false;
-  if (pollInterval !== null) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
+  refreshRevision++;
+  pollingEnabled = true;
   if (hmdConnectTimer !== null) {
     clearTimeout(hmdConnectTimer);
     hmdConnectTimer = null;

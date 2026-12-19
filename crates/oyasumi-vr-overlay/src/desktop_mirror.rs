@@ -17,9 +17,11 @@ mod platform {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use openvr_overlay::{D3d11Mirror, D3d11Uploader, OverlaySurfaceHandle};
     use windows::Foundation::TypedEventHandler;
     use windows::Graphics::Capture::{
-        Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+        Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+        GraphicsCaptureSession,
     };
     use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
     use windows::Graphics::SizeInt32;
@@ -342,7 +344,9 @@ mod platform {
         device: ID3D11Device,
         context: ID3D11DeviceContext,
         capture_device: IDirect3DDevice,
-        staging: Option<ID3D11Texture2D>,
+        staging: Option<([u32; 2], ID3D11Texture2D)>,
+        converter: Option<D3d11Mirror>,
+        uploader: Option<D3d11Uploader>,
         client: Option<Client>,
         rgba: Vec<u8>,
         down: bool,
@@ -358,11 +362,30 @@ mod platform {
 
         pub fn open_pid(pid: u32) -> Result<Self, String> {
             Target::open(pid)
-                .and_then(Self::start)
+                .and_then(|target| Self::start(target, None))
                 .map_err(|e| e.to_string())
         }
 
-        fn start(target: Target) -> WinResult<Self> {
+        pub fn open_for_overlay(pid: u32, uploader: &D3d11Uploader) -> Result<Self, String> {
+            let target = Target::open(pid).map_err(|e| e.to_string())?;
+            let mut mirror = match Self::start(target, Some(uploader)) {
+                Ok(mut mirror) => {
+                    match D3d11Mirror::new(uploader) {
+                        Ok(converter) => mirror.converter = Some(converter),
+                        Err(err) => log::debug!("desktop GPU conversion unavailable: {err}"),
+                    }
+                    mirror
+                }
+                Err(err) => {
+                    log::debug!("WGC on SteamVR adapter failed, using default adapter: {err}");
+                    Self::open_pid(pid)?
+                }
+            };
+            mirror.uploader = Some(uploader.clone_for_pixels([1, 1])?);
+            Ok(mirror)
+        }
+
+        fn start(target: Target, uploader: Option<&D3d11Uploader>) -> WinResult<Self> {
             target.visible()?;
             // SAFETY: Match an existing STA if present; one successful init pairs with Apartment drop.
             unsafe {
@@ -381,26 +404,30 @@ mod platform {
                 ));
             }
             let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-            let mut device = None;
-            let mut context = None;
-            // SAFETY: `target.hwnd` is validated; COM output slots receive owned references.
-            let item: GraphicsCaptureItem = unsafe {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_HARDWARE,
-                    Default::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut context),
-                )?;
-                interop.CreateForWindow(target.hwnd)?
-            };
+            // SAFETY: `target.hwnd` was validated and belongs to the requested process.
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(target.hwnd)? };
             target.visible()?;
-            let device = device.ok_or(E_POINTER)?;
-            let context = context.ok_or(E_POINTER)?;
+            let (device, context) = if let Some(up) = uploader {
+                (up.device().clone(), up.context().clone())
+            } else {
+                let mut device = None;
+                let mut context = None;
+                // SAFETY: Default hardware adapter and writable device/context output slots.
+                unsafe {
+                    D3D11CreateDevice(
+                        None,
+                        D3D_DRIVER_TYPE_HARDWARE,
+                        Default::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        Some(&mut context),
+                    )?;
+                }
+                (device.ok_or(E_POINTER)?, context.ok_or(E_POINTER)?)
+            };
             let dxgi: IDXGIDevice = device.cast()?;
             // SAFETY: `dxgi` belongs to the live BGRA-capable D3D11 capture device.
             let capture_device: IDirect3DDevice =
@@ -432,6 +459,8 @@ mod platform {
                 context,
                 capture_device,
                 staging: None,
+                converter: None,
+                uploader: None,
                 client: None,
                 rgba: Vec::new(),
                 down: false,
@@ -451,16 +480,77 @@ mod platform {
         }
 
         pub fn frame(&mut self) -> Result<Option<DesktopFrame<'_>>, String> {
-            self.read_frame().map_err(|e| e.to_string())
+            let Some((frame, client)) = self.next_frame().map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            self.readback(&frame, &client).map_err(|e| e.to_string())?;
+            frame.Close().map_err(|e| e.to_string())?;
+            let size = client.size;
+            self.client = Some(client);
+            Ok(Some(DesktopFrame {
+                size,
+                rgba: &self.rgba,
+            }))
         }
 
-        fn read_frame(&mut self) -> WinResult<Option<DesktopFrame<'_>>> {
+        pub fn submit_frame(
+            &mut self,
+            overlay: &mut OverlaySurfaceHandle,
+        ) -> Result<Option<[u32; 2]>, String> {
+            let Some((frame, client)) = self.next_frame().map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            let size = client.size;
+            if let Some(converter) = &mut self.converter {
+                let source = Self::texture(&frame).map_err(|e| e.to_string())?;
+                let result = converter
+                    .convert(&source, &client.region, overlay.submitted_texture())
+                    .map_err(|e| e.to_string())
+                    .and_then(|texture| overlay.set_texture(texture));
+                if let Err(err) = result {
+                    log::debug!("desktop GPU submission failed, using readback: {err}");
+                    self.converter = None;
+                }
+            }
+            if self.converter.is_none() {
+                self.readback(&frame, &client).map_err(|e| e.to_string())?;
+                let up = self
+                    .uploader
+                    .as_mut()
+                    .ok_or("no desktop overlay uploader")?;
+                up.resize(size)?;
+                let texture = up.upload_rgba_single(&self.rgba, overlay.submitted_texture())?;
+                overlay.set_texture(texture)?;
+            }
+            frame.Close().map_err(|e| e.to_string())?;
+            self.client = Some(client);
+            Ok(Some(size))
+        }
+
+        fn texture(frame: &Direct3D11CaptureFrame) -> WinResult<ID3D11Texture2D> {
+            let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            // SAFETY: The capture pool was created with a D3D11 BGRA device.
+            unsafe { surface.GetInterface() }
+        }
+
+        fn next_frame(&mut self) -> WinResult<Option<(Direct3D11CaptureFrame, Client)>> {
             self.ready()?;
-            let frame = match self.pool.TryGetNextFrame() {
-                Ok(frame) => frame,
-                // windows-rs represents a successful null interface as Error::empty() (S_OK).
-                Err(e) if e.code() == S_OK => return Ok(None),
-                Err(e) => return Err(e),
+            let mut latest: Option<Direct3D11CaptureFrame> = None;
+            // Both pool slots may be ready when SteamVR ticks more slowly than the desktop.
+            for _ in 0..2 {
+                match self.pool.TryGetNextFrame() {
+                    Ok(frame) => {
+                        if let Some(stale) = latest.replace(frame) {
+                            stale.Close()?;
+                        }
+                    }
+                    // windows-rs reports a successful null interface as S_OK.
+                    Err(e) if e.code() == S_OK => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            let Some(frame) = latest else {
+                return Ok(None);
             };
             let size = frame.ContentSize()?;
             if size != self.pool_size {
@@ -472,8 +562,12 @@ mod platform {
                 return Ok(None);
             }
             let client = Client::measure(self.target.hwnd, size)?;
+            Ok(Some((frame, client)))
+        }
+
+        fn readback(&mut self, frame: &Direct3D11CaptureFrame, client: &Client) -> WinResult<()> {
             let [width, height] = client.size;
-            if self.client.as_ref().map(|c| c.size) != Some(client.size) {
+            if self.staging.as_ref().map(|(size, _)| *size) != Some(client.size) {
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: width,
                     Height: height,
@@ -494,20 +588,19 @@ mod platform {
                     self.device
                         .CreateTexture2D(&desc, None, Some(&mut texture))?;
                 }
-                self.staging = texture;
+                self.staging = Some((client.size, texture.ok_or(E_POINTER)?));
                 let byte_len = (width as usize)
                     .checked_mul(height as usize)
                     .and_then(|px| px.checked_mul(4))
                     .ok_or(E_OUTOFMEMORY)?;
                 self.rgba.resize(byte_len, 0);
             }
-            let staging = self.staging.as_ref().ok_or(E_POINTER)?;
-            let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            let (_, staging) = self.staging.as_ref().ok_or(E_POINTER)?;
+            let source = Self::texture(frame)?;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             // SAFETY: Both textures are BGRA on the same D3D11 device; each row reads only
             // `width * 4` bytes within `RowPitch` while `staging` is mapped.
             unsafe {
-                let source: ID3D11Texture2D = surface.GetInterface()?;
                 self.context.CopySubresourceRegion(
                     staging,
                     0,
@@ -534,13 +627,7 @@ mod platform {
                 }
                 self.context.Unmap(staging, 0);
             }
-            drop(surface);
-            frame.Close()?;
-            self.client = Some(client);
-            Ok(Some(DesktopFrame {
-                size: [width, height],
-                rgba: &self.rgba,
-            }))
+            Ok(())
         }
 
         pub fn pointer(
@@ -647,6 +734,14 @@ mod platform {
 
         pub fn frame(&mut self) -> Result<Option<DesktopFrame<'_>>, String> {
             Ok(None)
+        }
+
+        #[cfg(all(feature = "panel", target_os = "linux"))]
+        pub fn submit_frame(
+            &mut self,
+            _overlay: &mut openvr_overlay::OverlaySurfaceHandle,
+        ) -> Result<Option<[u32; 2]>, String> {
+            Err("desktop window capture requires Windows".into())
         }
 
         pub fn pointer(

@@ -24,7 +24,7 @@ import {
   triggerSleepPreparation,
   updateAutomationConfig,
 } from "../foundation";
-import { openvrStatus } from "../hardware-system/openvr";
+import { onOpenvrStatusChange, openvrStatus } from "../hardware-system/openvr";
 import { showMainWindow } from "../hardware-system/system-tray";
 import {
   calibrateSleepDetector,
@@ -138,7 +138,6 @@ const providerRevision = signal(0);
 let syncEffectInstalled = false;
 let stopActionListener: (() => void) | null = null;
 let stopOvrStatusListener: (() => void) | null = null;
-let prevOpenvrInitialized = false;
 let calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
 let calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
 let calibrationGeneration = 0;
@@ -536,27 +535,18 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
 export function initOverlaySyncService(): () => void {
   const wasActive = overlaySyncActive();
   overlaySyncActive.set(true);
-  prevOpenvrInitialized = openvrStatus() === "INITIALIZED";
   if (!syncEffectInstalled) {
     syncEffectInstalled = true;
     effect(() => {
-      if (!overlaySyncActive()) return;
+      if (!overlaySyncActive() || openvrStatus() !== "INITIALIZED") return;
       syncOverlayState(buildOverlayStateSnapshot());
     });
     effect(() => {
       if (!overlaySyncActive()) return;
       syncOverlayMenuPolicy();
     });
-    effect(() => {
-      if (!overlaySyncActive()) return;
-      const initialized = openvrStatus() === "INITIALIZED";
-      if (prevOpenvrInitialized && !initialized) {
-        abortVrCalibrationOnDisconnect();
-      }
-      prevOpenvrInitialized = initialized;
-    });
   } else if (wasActive) {
-    syncOverlayState(buildOverlayStateSnapshot());
+    if (openvrStatus() === "INITIALIZED") syncOverlayState(buildOverlayStateSnapshot());
     syncOverlayMenuPolicy();
   }
 
@@ -566,7 +556,7 @@ export function initOverlaySyncService(): () => void {
     });
   }
   if (!stopOvrStatusListener) {
-    stopOvrStatusListener = onCoreEvent<unknown>("ovr-status-update-event", (status) => {
+    stopOvrStatusListener = onOpenvrStatusChange((status) => {
       if (status !== "INITIALIZED") {
         abortVrCalibrationOnDisconnect();
       }
@@ -591,7 +581,6 @@ export function resetOverlaySyncForTest(): void {
   calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
   calibrationMeasureMs = DEFAULT_CALIBRATION_MEASURE_MS;
   vrCalibrating.set(false);
-  prevOpenvrInitialized = false;
   stopActionListener?.();
   stopActionListener = null;
   stopOvrStatusListener?.();

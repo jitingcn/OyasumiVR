@@ -122,7 +122,6 @@ export function initAudioDeviceAutomationsService(options?: {
   unsubscribers = [
     onSleepModeChange((transition) => {
       const cfg = automationConfigs().AUDIO_DEVICE_AUTOMATIONS;
-      if (!cfg.enabled) return;
       const list = transition.enabled
         ? cfg.onSleepEnableAutomations
         : cfg.onSleepDisableAutomations;
@@ -133,7 +132,6 @@ export function initAudioDeviceAutomationsService(options?: {
     }),
     onSleepPreparation(() => {
       const cfg = automationConfigs().AUDIO_DEVICE_AUTOMATIONS;
-      if (!cfg.enabled) return;
       void runAutomationsList(cfg.onSleepPreparationAutomations, "SLEEP_PREPARATION");
     }),
     onAudioDevicesChange(() => {
@@ -146,7 +144,6 @@ export function initAudioDeviceAutomationsService(options?: {
     startTimer = setTimeout(() => {
       startTimer = null;
       const cfg = automationConfigs().AUDIO_DEVICE_AUTOMATIONS;
-      if (!cfg.enabled) return;
       const asleep = sleepMode();
       const list = (asleep ? cfg.onSleepEnableAutomations : cfg.onSleepDisableAutomations).filter(
         (a) => a.applyOnStart

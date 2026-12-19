@@ -1,36 +1,23 @@
 import { computed, openUrl, resource, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
-  PULSOID_API_SETTINGS_DEFAULT,
-  TELEMETRY_SETTINGS_DEFAULT,
-  VRCHAT_API_SETTINGS_DEFAULT,
-} from "../../models";
-import {
   clearEventLog,
+  clearStoreData,
   createStoreCheckpoint,
   disconnectPulsoid,
-  flushStore,
-  initAppSettings,
-  initAutomationConfigs,
-  initEventLog,
-  initSleepModeState,
+  forgetAllVrchatProfiles,
   invokeCore,
   listStoreCheckpoints,
-  logout,
   navigateTo,
-  resetAllStores,
-  resetAppSettings,
-  resetAutomationConfigs,
+  requestRestart,
   restoreStoreCheckpoint,
-  setStoreKey,
   SETTINGS_KEY_PULSOID_API,
+  SETTINGS_KEY_TELEMETRY_SETTINGS,
   SETTINGS_KEY_VRCHAT_API,
   showToast,
   storeRecoveryFallbacks,
-  updateTelemetrySettings,
   type StoreCheckpointMetadata,
 } from "../../services";
-import { deepClone } from "../../utils/object-utils";
 import {
   Alert,
   AlertDialog,
@@ -73,6 +60,14 @@ const PERSISTENT_DATA_CATEGORIES: readonly PersistentDataCategory[] = [
   "logs",
   "miscData",
 ];
+
+const SETTINGS_KEYS: Partial<Record<PersistentDataCategory, string[]>> = {
+  appSettings: ["APP_SETTINGS"],
+  automationSettings: ["AUTOMATION_CONFIGS", "SLEEP_MODE"],
+  vrcData: [SETTINGS_KEY_VRCHAT_API],
+  integrations: [SETTINGS_KEY_PULSOID_API],
+  miscData: ["THEMING_SETTINGS", SETTINGS_KEY_TELEMETRY_SETTINGS],
+};
 
 function categoryTitle(category: PersistentDataCategory): string {
   switch (category) {
@@ -132,7 +127,17 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
 
   const checkpoints = resource<number, StoreCheckpointMetadata[]>(
     checkpointNonce,
-    () => listStoreCheckpoints("settings"),
+    async () => {
+      try {
+        return await listStoreCheckpoints("settings");
+      } catch (error) {
+        showToast(t("toasts.persistentData.failed.title"), {
+          description: error instanceof Error ? error.message : String(error),
+          tone: "destructive",
+        });
+        return [];
+      }
+    },
     { initialValue: [] }
   );
 
@@ -175,116 +180,27 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
     if (targets.length === 0 || clearingData()) return;
     clearingData.set(true);
 
-    let needsRelaunch = false;
-    const isAll = PERSISTENT_DATA_CATEGORIES.every((cat) => targets.includes(cat));
+    const keys = targets.flatMap((category) => SETTINGS_KEYS[category] ?? []);
+    const needsRelaunch = keys.length > 0 || targets.includes("appCache");
+    const isAll = allSelected();
 
     try {
-      const tasks: Promise<void>[] = [];
-
-      if (isAll) {
-        needsRelaunch = true;
-        tasks.push(
-          (async () => {
-            await logout().catch(() => undefined);
-            await disconnectPulsoid().catch(() => undefined);
-            await resetAllStores();
-            resetAppSettings();
-            resetAutomationConfigs();
-            clearEventLog();
-            await updateTelemetrySettings(deepClone(TELEMETRY_SETTINGS_DEFAULT));
-          })(),
-          invokeCore("clean_image_cache", { onlyExpired: false }).then(() => undefined),
-          invokeCore("clear_log_files").then(() => undefined)
-        );
-      } else {
-        for (const item of targets) {
-          switch (item) {
-            case "appSettings":
-              needsRelaunch = true;
-              tasks.push(
-                (async () => {
-                  resetAppSettings();
-                  await flushStore("settings");
-                })()
-              );
-              break;
-            case "automationSettings":
-              needsRelaunch = true;
-              tasks.push(
-                (async () => {
-                  resetAutomationConfigs();
-                  setStoreKey("settings", "SLEEP_MODE", false, { immediate: true });
-                  await flushStore("settings");
-                })()
-              );
-              break;
-            case "vrcData":
-              needsRelaunch = true;
-              tasks.push(
-                (async () => {
-                  await logout().catch(() => undefined);
-                  setStoreKey(
-                    "settings",
-                    SETTINGS_KEY_VRCHAT_API,
-                    deepClone(VRCHAT_API_SETTINGS_DEFAULT),
-                    { immediate: true }
-                  );
-                  await flushStore("settings");
-                })()
-              );
-              break;
-            case "integrations":
-              needsRelaunch = true;
-              tasks.push(
-                (async () => {
-                  await disconnectPulsoid().catch(() => undefined);
-                  setStoreKey(
-                    "settings",
-                    SETTINGS_KEY_PULSOID_API,
-                    deepClone(PULSOID_API_SETTINGS_DEFAULT),
-                    { immediate: true }
-                  );
-                  await flushStore("settings");
-                })()
-              );
-              break;
-            case "appCache":
-              needsRelaunch = true;
-              tasks.push(
-                invokeCore("write_store_json", {
-                  storeName: "cache.dat",
-                  value: {},
-                }).then(() => undefined)
-              );
-              break;
-            case "imageCache":
-              tasks.push(
-                invokeCore("clean_image_cache", { onlyExpired: false }).then(() => undefined)
-              );
-              break;
-            case "eventLog":
-              tasks.push(
-                (async () => {
-                  clearEventLog();
-                  await flushStore("event_log");
-                })()
-              );
-              break;
-            case "logs":
-              tasks.push(invokeCore("clear_log_files").then(() => undefined));
-              break;
-            case "miscData":
-              needsRelaunch = true;
-              tasks.push(
-                (async () => {
-                  await updateTelemetrySettings(deepClone(TELEMETRY_SETTINGS_DEFAULT));
-                  setStoreKey("settings", "THEMING_SETTINGS", {}, { immediate: true });
-                  await flushStore("settings");
-                })()
-              );
-              break;
+      const tasks: Promise<unknown>[] = [];
+      if (targets.includes("imageCache")) tasks.push(invokeCore("clean_image_cache", { onlyExpired: false }));
+      if (targets.includes("logs")) tasks.push(invokeCore("clear_log_files"));
+      if (targets.includes("appCache")) tasks.push(clearStoreData("cache"));
+      if (targets.includes("eventLog")) tasks.push(clearEventLog());
+      if (keys.length > 0) {
+        tasks.push((async () => {
+          const disconnects: Promise<void>[] = [];
+          if (targets.includes("vrcData")) disconnects.push(forgetAllVrchatProfiles());
+          if (targets.includes("integrations")) disconnects.push(disconnectPulsoid());
+          const results = await Promise.allSettled(disconnects);
+          await clearStoreData("settings", isAll ? undefined : keys);
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
           }
-        }
+        })());
       }
 
       const settled = await Promise.allSettled(tasks);
@@ -310,13 +226,13 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
     }
   };
 
-  const handleRelaunchAcknowledge = () => {
-    relaunchDialogOpen.set(false);
-    initAppSettings();
-    initAutomationConfigs();
-    initEventLog();
-    initSleepModeState();
-    showToast(t("toasts.persistentData.cleared"), { tone: "success" });
+  const handleRelaunchAcknowledge = async () => {
+    try {
+      await requestRestart();
+      relaunchDialogOpen.set(false);
+    } catch {
+      relaunchHadPartialFailure.set(true);
+    }
   };
 
   const handleCreateCheckpoint = async () => {
@@ -346,14 +262,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
     try {
       const ok = await restoreStoreCheckpoint("settings", checkpointId);
       if (ok) {
-        initAppSettings();
-        initAutomationConfigs();
-        initEventLog();
-        initSleepModeState();
-        showToast("Checkpoint restored", {
-          description: checkpointId,
-          tone: "success",
-        });
+        await requestRestart();
       } else {
         showToast(t("toasts.persistentData.failed.title"), {
           description: checkpointId,
@@ -444,7 +353,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
             size="sm"
             icon="delete"
             loading={clearingData()}
-            disabled={selectedCategories().length === 0 || clearingData()}
+            disabled={selectedCategories().length === 0 || clearingData() || creatingCheckpoint() || restoringId() !== null}
             label={t("settings.translationAndData.persistentData.clearData")}
             onPress={() => clearDialogOpen.set(true)}
           />
@@ -518,6 +427,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
               size="sm"
               icon="save"
               loading={creatingCheckpoint()}
+              disabled={clearingData() || restoringId() !== null}
               label="Create Checkpoint"
               onPress={() => {
                 void handleCreateCheckpoint();
@@ -575,8 +485,8 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
                         <Badge label={`v${cp().appVersion}`} tone="secondary" size="sm" />
                       </View>
                       <Text class="text-(length:--type-xs) text-muted-foreground">
-                        {cp().sizeBytes !== undefined
-                          ? `${cp().createdAt} - ${formatBytes(cp().sizeBytes)}`
+                        {cp().contentSizeBytes !== undefined
+                          ? `${cp().createdAt} - ${formatBytes(cp().contentSizeBytes!)}`
                           : cp().createdAt}
                       </Text>
                     </View>
@@ -586,7 +496,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
                       size="sm"
                       icon="rotate-ccw"
                       loading={restoringId() === cp().id}
-                      disabled={restoringId() !== null}
+                      disabled={restoringId() !== null || clearingData() || creatingCheckpoint() || cp().contentFileExists === false}
                       label="Restore"
                       onPress={() => {
                         void handleRestoreCheckpoint(cp().id);

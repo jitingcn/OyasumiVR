@@ -1,193 +1,119 @@
+import { computed, effect, signal } from "nsh";
 import type { JoinNotificationsMode, VRChatLogEvent } from "../../../models";
 import { joinModeNeedsFriends } from "../../../utils/automation-utils";
-import { automationConfigs, onCoreEvent } from "../../foundation";
-import { disableSleepMode, sleepMode } from "../sleep";
+import { sleep } from "../../../utils/promise-utils";
+import { automationConfigs } from "../../foundation";
+import {
+  listFriends,
+  vrchatFriends,
+  vrchatIsFetchingFriends,
+  vrchatProcessActive,
+  vrchatStatus,
+  vrchatUser,
+  vrchatWorld,
+} from "../../social-integrations/vrchat-api";
+import { onVrcLogEvent, vrcLogInitialLoadComplete } from "../../social-integrations/vrchat-log";
+import { disableSleepMode, lastSleepModeTransition, sleepMode } from "../sleep";
 
-export interface SleepDetectionFriendRef {
-  id: string;
-  displayName: string;
-}
+const active = signal(false);
+let effectInstalled = false;
+let unsubscribe: (() => void) | null = null;
+let notAloneSince = 0;
 
-export interface PlayerJoinLeaveEventInput {
-  type: "OnPlayerJoined" | "OnPlayerLeft";
-  displayName: string;
-  userId?: string;
-  initialLoad?: boolean;
-}
-
-export interface PlayerSleepDetectionContext {
-  ownDisplayName: string;
-  friends: SleepDetectionFriendRef[];
-  worldLoaded: boolean;
-  alone: boolean;
-  notAloneSince: number;
-  vrcActive: boolean;
-  worldCheckDelayMs: number;
-}
-
-let context: PlayerSleepDetectionContext = {
-  ownDisplayName: "",
-  friends: [],
-  worldLoaded: true,
-  alone: false,
-  notAloneSince: 0,
-  vrcActive: true,
-  worldCheckDelayMs: 1000,
-};
-
-export function updatePlayerContextForSleepDetection(
-  patch: Partial<PlayerSleepDetectionContext>
-): void {
-  const wasAlone = context.alone;
-  context = { ...context, ...patch };
-  if (patch.alone !== undefined && wasAlone && !patch.alone && patch.notAloneSince === undefined) {
-    context.notAloneSince = Date.now();
-  }
-}
-
-export function setWorldPlayersForSleepDetection(players: string[], loaded = true): void {
-  const alone = players.length <= 1;
-  const wasAlone = context.alone;
-  if (wasAlone && !alone) {
-    context.notAloneSince = Date.now();
-  }
-  context.alone = alone;
-  context.worldLoaded = loaded;
-}
-
-export function playerJoinLeaveNeedsFriends(): boolean {
+const friendLookupUser = computed(() => {
+  if (!active()) return null;
   const config = automationConfigs().SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE;
-  return (
-    config.enabled &&
-    (joinModeNeedsFriends(config.joinMode, config.playerIds) ||
-      joinModeNeedsFriends(config.leaveMode, config.playerIds))
-  );
-}
-
-function getPlayerId(displayName: string, explicitUserId?: string): string | null {
-  if (explicitUserId && explicitUserId.length > 0) return explicitUserId;
-  const friend = context.friends.find((f) => f.displayName === displayName);
-  return friend?.id ?? null;
-}
-
-function isPlayerOnList(displayName: string, playerIds: string[], userId?: string): boolean {
-  const resolvedId = getPlayerId(displayName, userId);
-  if (!resolvedId) return false;
-  return playerIds.includes(resolvedId);
-}
+  if (!config.enabled) return null;
+  if (
+    !joinModeNeedsFriends(config.joinMode, config.playerIds) &&
+    !joinModeNeedsFriends(config.leaveMode, config.playerIds)
+  ) return null;
+  return vrchatStatus() === "LOGGED_IN" ? vrchatUser()?.id : null;
+});
 
 function appliesForPlayer(
   mode: JoinNotificationsMode,
   displayName: string,
-  playerIds: string[],
-  userId?: string
+  userId: string,
+  playerIds: string[]
 ): boolean {
-  switch (mode) {
-    case "EVERYONE":
-      return true;
-    case "FRIEND":
-      return context.friends.some(
-        (f) => f.displayName === displayName || (userId !== undefined && f.id === userId)
-      );
-    case "WHITELIST":
-      return isPlayerOnList(displayName, playerIds, userId);
-    case "BLACKLIST":
-      return !isPlayerOnList(displayName, playerIds, userId);
-    case "DISABLED":
-      return false;
+  if (mode === "DISABLED") return false;
+  if (mode === "EVERYONE") return true;
+  const id = userId || vrchatFriends().find((f) => f.displayName === displayName)?.id;
+  if (mode === "FRIEND") {
+    return Boolean(id && (vrchatUser()?.friends?.includes(id) || vrchatFriends().some((f) => f.id === id)));
   }
+  const listed = Boolean(id && playerIds.includes(id));
+  return mode === "WHITELIST" ? listed : !listed;
 }
 
-export async function handlePlayerJoinOrLeaveEvent(
-  event: VRChatLogEvent | PlayerJoinLeaveEventInput,
-  nowMs: number = Date.now()
-): Promise<boolean> {
+async function handlePlayerEvent(event: VRChatLogEvent, delayMs: number): Promise<void> {
+  if (event.type === "OnLocationChange" || event.initialLoad || !vrcLogInitialLoadComplete()) {
+    notAloneSince = 0;
+    return;
+  }
+  const world = vrchatWorld();
+  const user = vrchatUser();
+  if (!world.loaded || !vrchatProcessActive() || !user) return;
+  if (event.userId === user.id || event.displayName === user.displayName) return;
+
+  const joined = event.type === "OnPlayerJoined";
+  if (joined && world.players.length <= 1) notAloneSince = Date.now();
   const config = automationConfigs().SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE;
-  if (!config.enabled || !sleepMode() || event.initialLoad || !context.worldLoaded) return false;
-  if (event.type !== "OnPlayerJoined" && event.type !== "OnPlayerLeft") return false;
-  if (!context.vrcActive) return false;
-  if (context.ownDisplayName && event.displayName === context.ownDisplayName) return false;
+  if (!config.enabled || !sleepMode()) return;
+  const mode = joined ? config.joinMode : config.leaveMode;
+  if (!appliesForPlayer(mode, event.displayName, event.userId, config.playerIds)) return;
 
-  if (event.type === "OnPlayerJoined") {
-    if (!appliesForPlayer(config.joinMode, event.displayName, config.playerIds, event.userId)) {
-      return false;
-    }
-    if (config.onlyWhenPreviouslyAlone) {
-      if (context.worldCheckDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, context.worldCheckDelayMs));
-      }
-      const checkTime = context.worldCheckDelayMs > 0 ? Date.now() : nowMs;
-      if (checkTime - context.notAloneSince > 10_000) return false;
-    }
-    return disableSleepMode({
-      type: "AUTOMATION",
-      automation: "SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE",
-      event: "join",
-      displayName: event.displayName,
-    });
+  if (joined ? config.onlyWhenPreviouslyAlone : config.onlyWhenLeftAlone) {
+    const transition = lastSleepModeTransition();
+    await sleep(delayMs);
+    const current = vrchatWorld();
+    if (
+      !active() ||
+      !current.loaded ||
+      !vrchatProcessActive() ||
+      current.joinedAt !== world.joinedAt ||
+      current.instanceId !== world.instanceId ||
+      vrchatUser()?.id !== user.id ||
+      lastSleepModeTransition() !== transition ||
+      automationConfigs().SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE !== config
+    ) return;
+    if (joined ? Date.now() - notAloneSince > 10_000 : current.players.length > 1) return;
   }
-
-  if (!appliesForPlayer(config.leaveMode, event.displayName, config.playerIds, event.userId)) {
-    return false;
-  }
-  if (config.onlyWhenLeftAlone) {
-    if (context.worldCheckDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, context.worldCheckDelayMs));
-    }
-    if (!context.alone) return false;
-  }
-  return disableSleepMode({
+  disableSleepMode({
     type: "AUTOMATION",
     automation: "SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE",
-    event: "leave",
+    event: joined ? "join" : "leave",
     displayName: event.displayName,
   });
 }
 
-function parsePlayerLogPayload(payload: unknown): PlayerJoinLeaveEventInput | null {
-  if (!payload || typeof payload !== "object") return null;
-  const record = payload as Record<string, unknown>;
-  const type = record.type ?? record.event;
-  if (type !== "OnPlayerJoined" && type !== "OnPlayerLeft") return null;
-  const displayName =
-    typeof record.displayName === "string"
-      ? record.displayName
-      : typeof record.data === "string"
-        ? record.data
-        : null;
-  if (!displayName) return null;
-  return {
-    type,
-    displayName,
-    userId: typeof record.userId === "string" ? record.userId : undefined,
-    initialLoad: Boolean(record.initialLoad),
-  };
+function stop(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  active.set(false);
+  notAloneSince = 0;
 }
 
-export function initSleepModeDisableOnPlayerJoinOrLeaveAutomation(): () => void {
-  const onLog = (payload: unknown) => {
-    const parsed = parsePlayerLogPayload(payload);
-    if (!parsed) return;
-    void handlePlayerJoinOrLeaveEvent(parsed);
-  };
-  const unsubs = [
-    onCoreEvent("vrc-log-event", onLog),
-    onCoreEvent("vrc_log_event", onLog),
-    onCoreEvent("player_join_or_leave", onLog),
-  ];
-  return () => {
-    for (const unsub of unsubs) unsub();
-  };
+export function initSleepModeDisableOnPlayerJoinOrLeaveAutomation(delayMs = 1000): () => void {
+  active.set(true);
+  if (!effectInstalled) {
+    effectInstalled = true;
+    effect(() => {
+      const userId = friendLookupUser();
+      if (!userId) return;
+      queueMicrotask(() => {
+        if (friendLookupUser() !== userId || vrchatIsFetchingFriends()) return;
+        void listFriends().catch((err) => console.error("[SleepDetection] Friend lookup failed:", err));
+      });
+    });
+  }
+  unsubscribe ??= onVrcLogEvent((event) => {
+    void handlePlayerEvent(event, delayMs);
+  });
+  return stop;
 }
 
 export function resetSleepModeDisableOnPlayerJoinOrLeaveAutomationForTest(): void {
-  context = {
-    ownDisplayName: "",
-    friends: [],
-    worldLoaded: true,
-    alone: false,
-    notAloneSince: 0,
-    vrcActive: true,
-    worldCheckDelayMs: 1000,
-  };
+  stop();
 }

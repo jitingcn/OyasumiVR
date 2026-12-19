@@ -1,5 +1,6 @@
-import { cleanup, mount } from "nsh";
+import { cleanup, mount, Notifications } from "nsh";
 import { Application, Window, type WindowRef } from "nsh/desktop";
+import { t } from "./src/i18n";
 import { RouteView } from "./src/pages";
 import {
   activeRoute,
@@ -11,6 +12,7 @@ import {
   openModal,
   requestQuit,
   showMainWindow,
+  showToast,
 } from "./src/services";
 import { DesktopShell } from "./src/shell";
 
@@ -35,10 +37,18 @@ function App() {
     })
   );
 
+  cleanup(Notifications.on("press", showMainWindow));
+  Application.setQuitRequestOptions({ system: true });
+
   void bootstrapApp().then(() => {
     if (!appSettings().userLanguagePicked) {
+      showMainWindow();
       openModal("firstRunOnboarding");
     }
+  }).catch((error) => {
+    console.error("[OyasumiVR] Startup failed:", error);
+    showMainWindow();
+    showToast(t("toasts.startupFailed"), { tone: "destructive", timeout: null });
   });
 
   const handleCloseAction = () => {

@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { effect, Notifications, signal } from "nsh";
 import { t } from "../../i18n";
 import type { SoundEffectConfig } from "../../models/automations";
 import {
@@ -47,6 +47,8 @@ const notificationsActive = signal(false);
 const desktopToastExpiries = new Map<string, number>();
 const ovrtPendingPackets: Array<{ id: string; data: string }> = [];
 let ovrtNextPacketId = 0;
+let desktopNotificationId = 0;
+let providerSelection = 0;
 let ovrtEffectInstalled = false;
 let ovrtSocket: NotificationSocketLike | null = null;
 let ovrtSocketFactory: NotificationWebSocketFactory | null = null;
@@ -110,7 +112,23 @@ export async function playSoundConfig(config: SoundEffectConfig | undefined): Pr
   await playSound(config.sound, config.volume / 100.0);
 }
 
-export function setNotificationProvider(provider: NotificationProvider): NotificationProvider {
+export async function setNotificationProvider(provider: NotificationProvider): Promise<NotificationProvider> {
+  const selection = ++providerSelection;
+  if (provider === "DESKTOP") {
+    let permission = await Notifications.permission().catch(() => "unavailable");
+    if (permission === "default") {
+      permission = await Notifications.requestPermission().catch(() => "denied");
+    }
+    if (selection !== providerSelection) return appSettings().notificationProvider;
+    if (permission !== "granted") {
+      provider = "OYASUMIVR";
+      showToast(t("toasts.desktopNotificationsBlocked.title"), {
+        description: t("toasts.desktopNotificationsBlocked.message"),
+        tone: "warning",
+        timeout: 8000,
+      });
+    }
+  }
   updateAppSettings({ notificationProvider: provider });
   return provider;
 }
@@ -190,6 +208,14 @@ export async function sendNotification(
         return id;
       }
       case "DESKTOP": {
+        const id = `desktop-${Date.now()}-${++desktopNotificationId}`;
+        const shown = await Notifications.show({
+          id,
+          title: displayTitle,
+          body,
+          silent: true,
+        }).catch(() => false);
+        if (shown) return id;
         pruneExpiredDesktopToasts();
         const mappedTone =
           options.tone === "danger" ? "destructive" : (options.tone ?? "default");
@@ -261,6 +287,10 @@ export async function sendNotification(
 
 export async function clearOverlayNotification(id: string): Promise<void> {
   if (!id) return;
+  if (id.startsWith("desktop-")) {
+    await Notifications.close(id);
+    return;
+  }
   const pendingIdx = ovrtPendingPackets.findIndex((entry) => entry.id === id);
   if (pendingIdx !== -1) {
     ovrtPendingPackets.splice(pendingIdx, 1);

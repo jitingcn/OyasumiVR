@@ -3320,6 +3320,10 @@
     "sleepMode": "睡眠モード"
   },
   "toasts": {
+    "clearEventLogFailed": "イベントログを消去できませんでした。",
+    "exitFailed": "終了前に変更を保存できませんでした。ディスクの空き容量を確認して、もう一度お試しください。",
+    "hotkeyUnavailable": "{shortcut} を登録できませんでした。すでに使用されている可能性があります。",
+    "startupFailed": "一部のサービスを起動できませんでした。OyasumiVR を再起動してください。",
     "clipboard": {
       "copied": "クリップボードにコピーしました",
       "failed": "クリップボードにコピーできませんでした",

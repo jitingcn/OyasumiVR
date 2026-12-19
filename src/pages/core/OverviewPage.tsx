@@ -43,6 +43,7 @@ import {
   powerOffFailureForOvrDevices,
   prepareForSleep,
   setLighthousePowerStateForUser,
+  showToast,
   sleepMode,
   sleepPreparationTimedOut,
   toggleSleepMode,
@@ -1693,7 +1694,9 @@ export function OverviewPage(props: OverviewPageProps) {
         onCancel={() => clearLogConfirmOpen.set(false)}
         onConfirm={() => {
           clearLogConfirmOpen.set(false);
-          clearEventLog();
+          void clearEventLog().catch(() => {
+            showToast(t("toasts.clearEventLogFailed"), { tone: "destructive" });
+          });
         }}
       />
     </View>

@@ -1321,6 +1321,10 @@
     "title": "Otomatisasi Mute Mikrofon Sistem"
   },
   "toasts": {
+    "clearEventLogFailed": "Log peristiwa tidak dapat dihapus.",
+    "exitFailed": "Perubahan tidak dapat disimpan sebelum keluar. Periksa ruang penyimpanan dan coba lagi.",
+    "hotkeyUnavailable": "{shortcut} tidak dapat didaftarkan. Pintasan ini mungkin sudah digunakan.",
+    "startupFailed": "Beberapa layanan tidak dapat dimulai. Mulai ulang OyasumiVR untuk mencoba lagi.",
     "pulsoid": {
       "loginFailed": {
         "message": "Login dengan akun Pulsoid Anda tidak berhasil. Silakan coba lagi nanti. Jika masalah ini terus berlanjut, harap hubungi dukungan!\n\n{errorDetails}",

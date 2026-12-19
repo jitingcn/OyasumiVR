@@ -10,10 +10,7 @@ import {
   initBigscreenBeyondService,
   resetBigscreenBeyondForTest,
 } from "./bigscreen-beyond-automations";
-import {
-  initDeviceManagerService,
-  resetDeviceManagerForTest,
-} from "./device-manager";
+import { resetDeviceManagerForTest } from "./device-manager";
 import {
   initElevatedSidecarService,
   resetElevatedSidecarForTest,
@@ -79,10 +76,7 @@ import {
   initSteamService,
   resetSteamForTest,
 } from "./steam";
-import {
-  initSteamFrameService,
-  resetSteamFrameForTest,
-} from "./steam-frame";
+import { resetSteamFrameForTest } from "./steam-frame";
 import {
   initSystemMicMuteAutomationService,
   resetSystemMicMuteAutomationForTest,
@@ -91,10 +85,7 @@ import {
   initSystemTrayService,
   resetSystemTrayForTest,
 } from "./system-tray";
-import {
-  initUpdaterService,
-  resetUpdaterForTest,
-} from "./updater";
+import { resetUpdaterForTest } from "./updater";
 
 export * from "./audio-device";
 export * from "./audio-device-automations";
@@ -134,12 +125,10 @@ export async function initHardwareSystemServices(): Promise<void> {
   initOpenvrInputService();
   await Promise.all([
     initLighthouseConsoleService(),
-    initSteamFrameService(),
     initNvmlService(),
     initBigscreenBeyondService(),
   ]);
 
-  initDeviceManagerService();
   initGpuAutomationsService();
   await initPowerAutomations();
   initShutdownAutomationsService();
@@ -151,7 +140,7 @@ export async function initHardwareSystemServices(): Promise<void> {
   initRunAutomationsService();
   initSystemTrayService();
   initQuitWithSteamvrService();
-  await Promise.all([initHotkeysService(), initUpdaterService()]);
+  await initHotkeysService();
 }
 
 export function resetHardwareSystemForTest(): void {

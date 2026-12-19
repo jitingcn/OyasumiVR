@@ -3336,6 +3336,10 @@
     "sleepMode": "Sleep Mode"
   },
   "toasts": {
+    "clearEventLogFailed": "Could not clear the event log.",
+    "exitFailed": "OyasumiVR could not save changes before closing. Check your disk space and try again.",
+    "hotkeyUnavailable": "Could not register {shortcut}. It may already be in use.",
+    "startupFailed": "OyasumiVR could not start all services. Restart the app to try again.",
     "clipboard": {
       "copied": "Copied to clipboard",
       "failed": "Could not copy to clipboard",

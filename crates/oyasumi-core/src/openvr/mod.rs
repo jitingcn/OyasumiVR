@@ -16,14 +16,14 @@ mod supersampling;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Mutex;
 
 use models::OpenVRStatus;
 
-#[cfg(windows)]
-use chrono::{DateTime, Utc};
 #[cfg(windows)]
 use log::{error, info, warn};
 #[cfg(windows)]
@@ -100,18 +100,23 @@ pub async fn init() {
 #[cfg(windows)]
 pub async fn task() {
     let mut ovr_active = false;
-    let mut ovr_next_init = DateTime::from_timestamp_millis(0).unwrap();
+    let mut ovr_next_init = tokio::time::Instant::now();
     let mut logged_missing_dll = false;
 
     'ovr_loop: loop {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        sleeping_pose::on_task_tick().await;
+        if ovr_active {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let window_delay = sleeping_pose::on_task_tick().await;
         if *OVR_ACTIVE.lock().await {
-            if OVR_CONTEXT.lock().await.is_none() {
-                if (Utc::now() - ovr_next_init).num_milliseconds() <= 0 {
+            if !ovr_active {
+                let retry_delay =
+                    ovr_next_init.saturating_duration_since(tokio::time::Instant::now());
+                if !retry_delay.is_zero() {
+                    tokio::time::sleep(window_delay.min(retry_delay)).await;
                     continue;
                 }
-                ovr_next_init = Utc::now() + chrono::Duration::seconds(3);
+                ovr_next_init = tokio::time::Instant::now() + Duration::from_secs(3);
                 crate::win_dlls::ensure_bundled_dlls_loaded();
                 if !crate::win_dlls::is_openvr_dll_available() {
                     if !logged_missing_dll {
@@ -324,7 +329,7 @@ pub async fn task() {
                     ovr_active = false;
                     update_status(OpenVRStatus::Inactive).await;
                     shutdown_ovr().await;
-                    ovr_next_init = Utc::now() + chrono::Duration::seconds(5);
+                    ovr_next_init = tokio::time::Instant::now() + Duration::from_secs(5);
                     continue 'ovr_loop;
                 }
                 devices::on_ovr_event(event).await;
@@ -336,6 +341,8 @@ pub async fn task() {
             if OVR_CONTEXT.lock().await.is_some() {
                 shutdown_ovr().await;
             }
+        } else {
+            tokio::time::sleep(window_delay).await;
         }
     }
 }
@@ -343,8 +350,7 @@ pub async fn task() {
 #[cfg(not(windows))]
 pub async fn task() {
     loop {
-        tokio::time::sleep(Duration::from_millis(32)).await;
-        sleeping_pose::on_task_tick().await;
+        tokio::time::sleep(sleeping_pose::on_task_tick().await).await;
     }
 }
 

@@ -1,7 +1,12 @@
 import { signal } from "nsh";
 import type { NvmlDevice, NvmlStatus } from "../../models";
+import { sleep } from "../../utils/promise-utils";
 import { invokeCore } from "../foundation";
-import { elevatedSidecarActive, onElevatedSidecarChange } from "./elevated-sidecar";
+import {
+  elevatedSidecarActive,
+  gpuPowerLimitsRequired,
+  onElevatedSidecarChange,
+} from "./elevated-sidecar";
 
 export type { NvmlStatus };
 
@@ -17,9 +22,9 @@ export const nvmlStatus = signal<NvmlStatus>("Initializing");
 export const nvmlDevices = signal<NvmlDevice[]>([]);
 
 const deviceListeners = new Set<(devices: NvmlDevice[]) => void>();
-let pollInterval: ReturnType<typeof setInterval> | null = null;
-let unsubscribers: Array<() => void> = [];
-let initialized = false;
+let unsubscribe: (() => void) | undefined;
+let pending: Promise<void> | undefined;
+let generation = 0;
 
 function notifyDevices(devices: NvmlDevice[]): void {
   for (const listener of Array.from(deviceListeners)) {
@@ -38,21 +43,40 @@ export function onNvmlDevicesChange(listener: (devices: NvmlDevice[]) => void): 
   };
 }
 
-export async function refreshNvml(): Promise<{ status: NvmlStatus; devices: NvmlDevice[] }> {
+async function loadDevices(version: number, afterWrite: boolean): Promise<void> {
   try {
-    const status = await invokeCore<NvmlStatus>("nvml_status");
-    if (status) {
-      nvmlStatus.set(status);
+    let status: NvmlStatus = afterWrite ? "InitComplete" : await invokeCore<NvmlStatus>("nvml_status");
+    for (let i = 0; status === "Initializing" && i < 10; i++) {
+      await sleep(250);
+      if (version !== generation) return;
+      status = await invokeCore<NvmlStatus>("nvml_status");
     }
-    if (nvmlStatus() === "InitComplete") {
-      const devices = await invokeCore<NvmlDevice[]>("nvml_get_devices");
-      if (Array.isArray(devices)) {
-        nvmlDevices.set(devices);
-        notifyDevices(devices);
-      }
+    if (version !== generation) return;
+    if (status !== "InitComplete") {
+      nvmlStatus.set(status === "Initializing" || !status ? "UnknownError" : status);
+      nvmlDevices.set([]);
+      return;
     }
+    const devices = await invokeCore<NvmlDevice[]>("nvml_get_devices");
+    if (version !== generation) return;
+    if (!Array.isArray(devices)) {
+      nvmlStatus.set("UnknownError");
+      return;
+    }
+    nvmlStatus.set("InitComplete");
+    nvmlDevices.set(devices);
+    notifyDevices(devices);
   } catch {
-    // Retain last known NVML state on transient failure.
+    if (version === generation && !afterWrite) nvmlStatus.set("UnknownError");
+  } finally {
+    if (version === generation) pending = undefined;
+  }
+}
+
+export async function refreshNvml(): Promise<{ status: NvmlStatus; devices: NvmlDevice[] }> {
+  if (elevatedSidecarActive()) {
+    pending ??= loadDevices(generation, false);
+    await pending;
   }
   return { status: nvmlStatus(), devices: nvmlDevices() };
 }
@@ -61,64 +85,33 @@ export async function setGpuPowerManagementLimit(
   uuid: string,
   limitMw: number
 ): Promise<void> {
+  const version = generation;
   const powerLimit = Math.floor(limitMw);
   await invokeCore("nvml_set_power_management_limit", { uuid, powerLimit });
-  try {
-    const devices = await invokeCore<NvmlDevice[]>("nvml_get_devices");
-    if (Array.isArray(devices)) {
-      nvmlDevices.set(devices);
-      notifyDevices(devices);
-    }
-  } catch {
-    // Ignore post-write refresh error; the limit itself succeeded.
-  }
+  if (version !== generation || !elevatedSidecarActive()) return;
+  pending = loadDevices(++generation, true);
+  await pending;
 }
 
-function startPolling(): void {
-  if (pollInterval !== null) return;
-  pollInterval = setInterval(() => {
-    if (elevatedSidecarActive()) {
-      void refreshNvml();
-    }
-  }, 5000);
+function invalidateDevices(): void {
+  generation++;
+  pending = undefined;
+  nvmlStatus.set("Initializing");
+  nvmlDevices.set([]);
 }
 
-function stopPolling(): void {
-  if (pollInterval !== null) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
-}
-
-export async function initNvmlService(options?: { poll?: boolean }): Promise<void> {
-  if (initialized) return;
-  initialized = true;
-
-  unsubscribers = [
-    onElevatedSidecarChange((active) => {
-      if (active) {
-        void refreshNvml();
-        if (options?.poll !== false) startPolling();
-      } else {
-        stopPolling();
-      }
-    }),
-  ];
-
-  if (elevatedSidecarActive()) {
-    await refreshNvml();
-    if (options?.poll !== false) startPolling();
-  }
+export async function initNvmlService(): Promise<void> {
+  if (unsubscribe) return;
+  unsubscribe = onElevatedSidecarChange((active) => {
+    if (!active) invalidateDevices();
+    else if (gpuPowerLimitsRequired()) void refreshNvml();
+  });
+  if (elevatedSidecarActive() && gpuPowerLimitsRequired()) await refreshNvml();
 }
 
 export function resetNvmlForTest(): void {
-  initialized = false;
-  stopPolling();
-  for (const unsub of unsubscribers) {
-    unsub();
-  }
-  unsubscribers = [];
+  unsubscribe?.();
+  unsubscribe = undefined;
   deviceListeners.clear();
-  nvmlStatus.set("Initializing");
-  nvmlDevices.set([]);
+  invalidateDevices();
 }

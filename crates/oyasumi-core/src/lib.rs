@@ -36,7 +36,12 @@ pub enum BuildFlavour {
     Steam,
 }
 
-pub const BUILD_FLAVOUR: BuildFlavour = BuildFlavour::Dev;
+pub const BUILD_FLAVOUR: BuildFlavour = match env!("OYASUMI_BUILD_FLAVOUR").as_bytes() {
+    b"Dev" => BuildFlavour::Dev,
+    b"Standalone" => BuildFlavour::Standalone,
+    b"Steam" => BuildFlavour::Steam,
+    _ => panic!("invalid resources/build-flavour"),
+};
 
 #[allow(deprecated)]
 pub fn install_tls_provider() {

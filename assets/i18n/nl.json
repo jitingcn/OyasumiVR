@@ -3320,6 +3320,10 @@
     "sleepMode": "Slaapmodus"
   },
   "toasts": {
+    "clearEventLogFailed": "Het gebeurtenislogboek kon niet worden gewist.",
+    "exitFailed": "De wijzigingen konden niet worden opgeslagen voor het afsluiten. Controleer de schijfruimte en probeer het opnieuw.",
+    "hotkeyUnavailable": "Kan {shortcut} niet registreren. Deze sneltoets is mogelijk al in gebruik.",
+    "startupFailed": "Niet alle services konden worden gestart. Start OyasumiVR opnieuw om het nog eens te proberen.",
     "clipboard": {
       "copied": "Gekopieerd naar klembord",
       "failed": "Kon niet naar klembord kopiëren",

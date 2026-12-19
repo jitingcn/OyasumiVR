@@ -78,7 +78,7 @@ test("Message Center drawer opens, hides messages, unhides hidden messages, and 
   await app.waitFor("id:message-center-drawer", { state: "gone" });
 });
 
-test("VRChat Login modal handles error, 2FA verification, account view, and logout", async () => {
+test("VRChat 2FA saves a reusable session on disconnect and revokes it on forget", async () => {
   const app = await openCoreHarness();
 
   await app.press("id:status-pill-vrchat");
@@ -96,6 +96,8 @@ test("VRChat Login modal handles error, 2FA verification, account view, and logo
   // 2FA verification -> logged-in path.
   await app.clear("id:vrc-username-input");
   await app.type("id:vrc-username-input", "vrc_2fa_user");
+  await app.clear("id:vrc-password-input");
+  await app.type("id:vrc-password-input", "fixture-password");
   await app.press("id:vrc-remember-checkbox");
   await app.press("id:vrc-login-submit-btn");
 
@@ -106,13 +108,25 @@ test("VRChat Login modal handles error, 2FA verification, account view, and logo
   await app.waitFor("id:vrchat-login-modal", { state: "gone" });
   await app.waitFor("id:status-pill-vrchat >> text:SleepyCat");
 
-  // Re-open modal while logged in and verify account switcher + logout.
   await app.press("id:fixture-open-vrchat-login-btn");
   await app.waitFor("id:vrc-account-panel");
   await app.press("id:vrc-logout-btn");
-  await app.waitFor("id:vrc-login-form");
+  await app.waitFor("id:vrc-login-form >> text:SleepyCat");
   await app.press("id:vrc-login-cancel-btn");
   await app.waitFor("id:vrchat-login-modal", { state: "gone" });
+  await app.waitFor("text:Revoked sessions: 0");
+
+  await app.press("id:fixture-open-vrchat-login-btn");
+  await app.waitFor("id:vrc-saved-accounts >> text:SleepyCat");
+  await app.press("id:vrc-saved-accounts >> text:Log in");
+  await app.waitFor("id:vrc-account-panel >> text:SleepyCat");
+  await app.press("label:Forget account");
+  await app.waitFor("text:Forget VRChat Account");
+  await app.press("text:Forget Account");
+  await app.waitFor("id:vrc-login-form");
+  await app.waitFor("id:vrc-saved-accounts", { state: "gone" });
+  await app.press("id:vrc-login-cancel-btn");
+  await app.waitFor("text:Revoked sessions: 1");
 });
 
 test("ShutdownSequenceModal and FirstRunOnboardingModal render and complete actions", async () => {

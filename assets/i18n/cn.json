@@ -3336,6 +3336,10 @@
     "sleepMode": "睡眠模式"
   },
   "toasts": {
+    "clearEventLogFailed": "无法清空事件日志。",
+    "exitFailed": "退出前无法保存更改。请检查磁盘空间后重试。",
+    "hotkeyUnavailable": "无法注册 {shortcut}，该快捷键可能已被占用。",
+    "startupFailed": "部分服务未能启动。请重启 OyasumiVR 后重试。",
     "clipboard": {
       "copied": "已复制到剪贴板",
       "failed": "无法复制到剪贴板",

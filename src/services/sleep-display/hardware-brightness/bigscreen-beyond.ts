@@ -3,7 +3,12 @@ import type { DMKnownDevice } from "../../../models";
 import { knownDeviceIdForOpenVR } from "../../../utils/device-manager-utils";
 import { ownDeviceSettings } from "../../../utils/device-settings-utils";
 import { clamp } from "../../../utils/number-utils";
-import { appSettings, invokeCore, onCoreEvent } from "../../foundation";
+import { appSettings, invokeCore } from "../../foundation";
+import {
+  bsbPreferencesOnConnect,
+  onBsbConnectionChange,
+  setBsbHardwareBrightnessForSafety,
+} from "../../hardware-system/bigscreen-beyond-automations";
 import { knownDevices, onOpenVrDevicesChange, openVrDevices } from "../runtime-state";
 import {
   mapHardwarePercentageToSoftware,
@@ -35,6 +40,8 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
 
   readonly connected = signal<boolean>(false);
   private lastSetBrightnessPercentage = 100;
+  private revision = 0;
+  private restoring: Promise<void> | null = null;
   private hmdId: string | null = null;
   private readonly availabilityListeners = new Set<() => void>();
 
@@ -66,22 +73,10 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
     if (prev && !nextConnected) {
       this.hmdId = null;
     }
+    this.revision++;
     this.connected.set(nextConnected);
+    this.restoring = nextConnected ? this.loadSavedDriverBrightness(this.revision) : null;
     this.notifyAvailability();
-    if (nextConnected) {
-      void this.loadSavedDriverBrightness();
-    }
-  }
-
-  async refreshConnection(): Promise<boolean> {
-    try {
-      const isConn = await invokeCore<boolean>("bigscreen_beyond_is_connected");
-      const normalized = Boolean(isConn);
-      this.setConnected(normalized);
-      return normalized;
-    } catch {
-      return this.connected();
-    }
   }
 
   getBrightnessConfiguration(): HardwareBrightnessDriverBounds {
@@ -119,6 +114,7 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
   }
 
   async getBrightness(): Promise<number> {
+    if (this.restoring) await this.restoring;
     return this.lastSetBrightnessPercentage;
   }
 
@@ -131,7 +127,10 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
       this.getBrightnessConfiguration(),
       bounds
     );
+    this.revision++;
+    this.restoring = null;
     this.lastSetBrightnessPercentage = clampedSw;
+    setBsbHardwareBrightnessForSafety(clampedSw);
     const hwValue = bigscreenBeyondSwToHwValue(hwPercentage);
     try {
       await invokeCore("bigscreen_beyond_set_brightness", { brightness: hwValue });
@@ -140,61 +139,38 @@ export class BigscreenBeyondHardwareBrightnessDriver implements HardwareBrightne
     }
   }
 
-  private async loadSavedDriverBrightness(): Promise<void> {
-    try {
-      const raw = await invokeCore<string | null>("bigscreen_beyond_get_saved_preferences");
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        brightness?: number;
-        overdrive?: boolean;
-        overdrive_brightness?: number;
-      };
-      if (
-        !parsed ||
-        typeof parsed.brightness !== "number" ||
-        !Number.isFinite(parsed.brightness) ||
-        typeof parsed.overdrive_brightness !== "number" ||
-        !Number.isFinite(parsed.overdrive_brightness)
-      ) {
-        return;
-      }
-      const hwBrightness = parsed.overdrive ? parsed.overdrive_brightness : parsed.brightness;
-      const swPercentage = mapHardwarePercentageToSoftware(
-        hwBrightness,
-        this.getBrightnessConfiguration(),
-        this.getBrightnessBounds()
-      );
-      this.lastSetBrightnessPercentage = swPercentage;
-      await this.setBrightness(swPercentage);
-    } catch {
-      // Saved preferences are optional.
+  private async loadSavedDriverBrightness(revision: number): Promise<void> {
+    const prefs = await bsbPreferencesOnConnect();
+    if (!this.connected() || this.revision !== revision) return;
+    const brightness = prefs?.overdrive ? prefs.overdrive_brightness : prefs?.brightness;
+    if (typeof brightness !== "number" || !Number.isFinite(brightness)) {
+      this.lastSetBrightnessPercentage = 100;
+      return;
     }
+    await this.setBrightness(mapHardwarePercentageToSoftware(
+      brightness,
+      this.getBrightnessConfiguration(),
+      this.getBrightnessBounds()
+    ));
   }
 
   init(options?: { pollIntervalMs?: number }): () => void {
     this.syncHmdIdentity();
     const unsubDevices = onOpenVrDevicesChange(() => this.syncHmdIdentity());
-    const unsubConnected = onCoreEvent<boolean>("bigscreen-beyond-connected-event", (connected) => {
-      if (typeof connected === "boolean") {
-        this.setConnected(connected);
-      }
-    });
-    void this.refreshConnection();
-    const pollMs = options?.pollIntervalMs ?? 10_000;
-    const timer =
-      pollMs > 0
-        ? setInterval(() => {
-            void this.refreshConnection();
-          }, pollMs)
-        : null;
+    const unsubConnected = onBsbConnectionChange(
+      (connected) => this.setConnected(connected),
+      options?.pollIntervalMs
+    );
     return () => {
       unsubDevices();
       unsubConnected();
-      if (timer !== null) clearInterval(timer);
+      this.setConnected(false);
     };
   }
 
   resetForTest(): void {
+    this.revision++;
+    this.restoring = null;
     this.connected.set(false);
     this.lastSetBrightnessPercentage = 100;
     this.hmdId = null;

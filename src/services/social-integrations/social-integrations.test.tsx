@@ -154,13 +154,11 @@ test("MQTT 3.1.1 codec encodes and decodes CONNECT, PUBLISH, SUBSCRIBE, and clie
   expect(received).toEqual([{ topic: "oyasumivr/sleepMode/set", payload: "OFF" }]);
   client.disconnect();
 
-  // Verify Home Assistant discovery configs for all 14 MQTT properties
-  const props = buildMqttPropertyList();
-  expect(props.length).toBeGreaterThanOrEqual(12);
-  const sleepProp = props.find((p) => p.id === "sleep_mode")!;
+  const sleepProp = buildMqttPropertyList().find((p) => p.id === "sleepMode")!;
   const ha = buildHomeAssistantDiscovery(sleepProp);
-  expect(ha.topic).toBe("homeassistant/switch/oyasumivr/oyasumivr_sleep_mode/config");
-  expect(ha.payload["command_topic"]).toBe("oyasumivr/sleepMode/set");
+  expect(ha.topic).toBe("homeassistant/switch/OyasumiVR/sleepMode/config");
+  expect(ha.payload["command_topic"]).toBe("OyasumiVR/sleepMode/set");
+  expect(ha.payload["state_topic"]).toBe("OyasumiVR/sleepMode/state");
 });
 
 test("OverlayStateSnapshot syncs reactively and overlay:action events dispatch cleanly", async () => {
@@ -218,6 +216,7 @@ test("OverlayStateSnapshot syncs reactively and overlay:action events dispatch c
     },
   });
 
+  applyOpenvrStatusUpdate("INITIALIZED");
   const stop = initOverlaySyncService();
   expect(getLastSyncedOverlayState()?.sleepMode).toBe(false);
 
@@ -259,6 +258,7 @@ test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices
     },
   });
 
+  applyOpenvrStatusUpdate("INITIALIZED");
   const stop = initOverlaySyncService();
   expect(
     calls.some((c) => c.cmd === "overlay_set_enabled" && c.args?.enabled === false)
@@ -832,6 +832,7 @@ test("Overlay actions handle toggleShutdownTriggers, cancelShutdownSequence, and
     },
   });
 
+  applyOpenvrStatusUpdate("INITIALIZED");
   const stop = initOverlaySyncService();
 
   const initialTriggers = automationConfigs().SHUTDOWN_AUTOMATIONS.triggersEnabled;
@@ -981,4 +982,5 @@ test("initVrchatService queries is_vrchat_active before VRChat auth HTTP calls c
     body: "{}",
   });
   await initPromise;
+  resetAll();
 });

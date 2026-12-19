@@ -18,7 +18,9 @@ import {
   automationConfigs,
   emitTestCoreEvent,
   eventLog,
+  getStoreKey,
   initAppSettings,
+  initCore,
   initAutomationConfigs,
   initEventLog,
   initStores,
@@ -28,11 +30,28 @@ import {
   resetEventLogForTest,
   resetSleepModeForTest,
   resetStoreCacheForTest,
+  setStoreKey,
   setTestCommandHandler,
   storesLoaded,
   updateAppSettings,
   updateAutomationConfig,
 } from "../foundation";
+import {
+  initBigscreenBeyondService,
+  resetBigscreenBeyondForTest,
+} from "../hardware-system/bigscreen-beyond-automations";
+import {
+  initDeviceManagerService,
+  resetDeviceManagerForTest,
+  setDeviceSettings,
+} from "../hardware-system/device-manager";
+import { initOpenvrService, resetOpenvrForTest } from "../hardware-system/openvr";
+import {
+  initSteamFrameService,
+  removeSteamFramePairing,
+  resetSteamFrameForTest,
+  updateSteamFramePairing,
+} from "../hardware-system/steam-frame";
 import {
   STEAM_FRAME_BOUNDS,
   activeCctDriver,
@@ -66,7 +85,6 @@ import {
   evaluateSunriseSunsetTick,
   forceSleepingPose,
   getSleepDetectorThresholdValues,
-  handlePlayerJoinOrLeaveEvent,
   handleSleepDetectorStateReport,
   hardwareBrightness,
   hardwareBrightnessAvailable,
@@ -111,7 +129,6 @@ import {
   setSteamVrStatusDebounceMsForTest,
   setTransitionStepMs,
   setUprightPoseTimingsForTest,
-  setWorldPlayersForSleepDetection,
   simpleBrightness,
   simpleBrightnessTransitionTarget,
   simpleBrightnessTransitioning,
@@ -140,7 +157,6 @@ import {
   updateKnownDevices,
   updateOpenVrDevices,
   updateOpenVrStatus,
-  updatePlayerContextForSleepDetection,
   updateSleepingPose,
   updateSteamFrameConnections,
   updateSteamFramePairings,
@@ -313,7 +329,7 @@ describe("Store hydration and schema migrations", () => {
           {
             id: "seed-1",
             type: "sleepModeEnabled",
-            time: 1_700_000_000_000,
+            time: Date.now() - 60_000,
             reason: { type: "MANUAL", enabled: true },
           },
         ],
@@ -633,53 +649,6 @@ describe("Sleep-detection automations", () => {
     });
   });
 
-  test("disables sleep mode on VRChat player join/leave matching whitelist, friend, and alone guards", async () => {
-    updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
-      enabled: true,
-      joinMode: "WHITELIST",
-      leaveMode: "EVERYONE",
-      playerIds: ["usr_alice"],
-      onlyWhenPreviouslyAlone: true,
-      onlyWhenLeftAlone: true,
-    });
-    updatePlayerContextForSleepDetection({
-      ownDisplayName: "Me",
-      friends: [{ id: "usr_alice", displayName: "Alice" }],
-      worldLoaded: true,
-      alone: true,
-      vrcActive: true,
-      worldCheckDelayMs: 0,
-    });
-
-    enableSleepMode({ type: "MANUAL" });
-    // Non-whitelisted player ignored
-    expect(
-      await handlePlayerJoinOrLeaveEvent({ type: "OnPlayerJoined", displayName: "Stranger" })
-    ).toBe(false);
-    expect(sleepMode()).toBe(true);
-
-    // Transition from alone -> not alone just happened; whitelisted Alice joining disables sleep mode
-    setWorldPlayersForSleepDetection(["Me", "Alice"], true);
-    expect(
-      await handlePlayerJoinOrLeaveEvent({ type: "OnPlayerJoined", displayName: "Alice" })
-    ).toBe(true);
-    expect(sleepMode()).toBe(false);
-
-    // Leaving when NOT left alone -> stays asleep; when left alone -> disables
-    enableSleepMode({ type: "MANUAL" });
-    setWorldPlayersForSleepDetection(["Me", "Bob"], true);
-    expect(
-      await handlePlayerJoinOrLeaveEvent({ type: "OnPlayerLeft", displayName: "Alice" })
-    ).toBe(false);
-    expect(sleepMode()).toBe(true);
-
-    setWorldPlayersForSleepDetection(["Me"], true);
-    expect(
-      await handlePlayerJoinOrLeaveEvent({ type: "OnPlayerLeft", displayName: "Bob" })
-    ).toBe(true);
-    expect(sleepMode()).toBe(false);
-  });
-
   test("sleep detector enforces activation window, calibration, presence/pose guards, and sleep check dismissal", async () => {
     const calls: CommandCall[] = [];
     setTestCommandHandler((command, args) => {
@@ -940,6 +909,125 @@ describe("Software, Simple vs Advanced Brightness, and Transition Cancellation",
 });
 
 describe("Hardware brightness driver dispatch", () => {
+  test("loads the paired Frame and applies device settings without writing to SteamVR", async () => {
+    const frame = makeDevice({ modelNumber: "Steam Frame", serialNumber: "SF-001" });
+    const pairing = { ...makeFramePairing(), certPin: "pin-1", hostKeyPin: "key", port: 38440 };
+    const calls: CommandCall[] = [];
+    let failSave = false;
+    setTestCommandHandler((command, args) => {
+      calls.push({ command, args });
+      if (command === "openvr_status") return "INITIALIZED";
+      if (command === "openvr_get_devices") return [frame];
+      if (command === "steam_frame_get_connection_states") {
+        return [makeFrameConnection({ cct: { available: true, kelvin: 3100, exact: true } })];
+      }
+      if (command === "protect_secret" || command === "unprotect_secret") return args?.secret;
+      if (command === "write_store_json" && failSave) throw new Error("disk full");
+      if (command === "steam_frame_set_brightness") return args?.percentage;
+      if (command === "steam_frame_set_cct") return { available: true, kelvin: args?.kelvin, exact: true };
+      return null;
+    });
+    await initCore();
+    setStoreKey("settings", "DEVICE_MANAGER", {
+      version: 3,
+      knownDevices: [makeKnownHmd("SF-001", { model: "STEAM_FRAME", maxBrightness: 115 })],
+      tags: [],
+    });
+    setStoreKey("settings", "STEAM_FRAME_PAIRING", { version: 1, pairings: [pairing] });
+    trackCleanup(resetOpenvrForTest);
+    trackCleanup(resetSteamFrameForTest);
+    trackCleanup(resetDeviceManagerForTest);
+    initDeviceManagerService();
+    trackCleanup(initHardwareBrightnessControl({ bsbPollIntervalMs: 0 }));
+    trackCleanup(initCctControlService());
+    await initOpenvrService({ pollAutoLaunch: false });
+    await initSteamFrameService();
+    expect(hardwareBrightness()).toBe(80);
+    expect(cctValue()).toBe(3100);
+    expect(hardwareBrightnessBounds()).toEqual([9, 115]);
+    await setHardwareBrightness(125);
+    expect(hardwareBrightness()).toBe(115);
+    setDeviceSettings(pairing.deviceId, { model: "STEAM_FRAME", maxBrightness: 105 });
+    await flushAsync();
+    expect(hardwareBrightness()).toBe(105);
+    expect(calls.filter((c) => c.command === "steam_frame_set_brightness").map((c) => c.args?.percentage))
+      .toEqual([115, 105]);
+    await setCct(2800);
+    expect(calls.some((c) => c.command === "steam_frame_set_cct" && c.args?.kelvin === 2800)).toBe(true);
+    failSave = true;
+    const failed = await removeSteamFramePairing(pairing.deviceId).then(() => false, () => true);
+    expect(failed).toBe(true);
+    expect(hardwareBrightnessAvailable()).toBe(true);
+    expect(getStoreKey("settings", "STEAM_FRAME_PAIRING", null)).toEqual({ version: 1, pairings: [pairing] });
+    failSave = false;
+    await updateSteamFramePairing(pairing.deviceId, { complete: false });
+    expect(hardwareBrightnessAvailable()).toBe(false);
+    expect(cctEnabled()).toBe(false);
+    await setCct(3200);
+    expect(calls.some((c) => c.command === "openvr_set_analog_color_temp")).toBe(false);
+    await updateSteamFramePairing(pairing.deviceId, { complete: true });
+    expect(hardwareBrightnessAvailable()).toBe(true);
+    expect(cctEnabled()).toBe(true);
+  });
+
+  test("reads initial gain and reapplies the cached percentage when the HMD gain range changes", async () => {
+    const writes: number[] = [];
+    setTestCommandHandler((command, args) => {
+      if (command === "openvr_get_analog_gain") return 0.5;
+      if (command === "openvr_set_analog_gain") writes.push(Number(args?.analogGain));
+      return null;
+    });
+    const hmd = makeDevice({ manufacturerName: "Other", modelNumber: "Other", serialNumber: "G1" });
+    setStoreKey("settings", "DEVICE_MANAGER", {
+      version: 3, knownDevices: [makeKnownHmd("G1", undefined)], tags: [],
+    });
+    trackCleanup(resetDeviceManagerForTest);
+    initDeviceManagerService();
+    trackCleanup(initHardwareBrightnessControl({ bsbPollIntervalMs: 0 }));
+    trackCleanup(initSimpleBrightnessService());
+    trackCleanup(initCctControlService());
+    updateOpenVrStatus("INITIALIZED");
+    updateOpenVrDevices([hmd]);
+    expect(hardwareBrightnessAvailable()).toBe(false);
+    expect(cctEnabled()).toBe(false);
+    setDeviceSettings("OVR_HMD_G1", {
+      model: "OTHER_HMD", hardwareBrightnessOnUnsupportedHmd: true, cctControlOnUnsupportedHmd: true,
+    });
+    await flushAsync();
+    expect(cctEnabled()).toBe(true);
+    expect(hardwareBrightness()).toBe(60);
+    expect(simpleBrightness()).toBe(60);
+    expect(writes).toEqual([]);
+    updateOpenVrDevices([{ ...hmd, displayMinAnalogGain: 0.2, displayMaxAnalogGain: 0.8 }]);
+    expect(writes).toEqual([0.5]);
+    setDeviceSettings("OVR_HMD_G1", { model: "OTHER_HMD" });
+    expect(cctEnabled()).toBe(false);
+    expect(hardwareBrightnessAvailable()).toBe(false);
+    expect(writes).toEqual([0.5, 0.8]);
+  });
+
+  test("shares Beyond discovery and adopts saved brightness without replacing it with the default", async () => {
+    const calls: CommandCall[] = [];
+    setTestCommandHandler((command, args) => {
+      calls.push({ command, args });
+      if (command === "bigscreen_beyond_is_connected") return true;
+      if (command === "bigscreen_beyond_get_saved_preferences") {
+        return JSON.stringify({ brightness: 100, overdrive: true, overdrive_brightness: 120 });
+      }
+      return null;
+    });
+    trackCleanup(resetBigscreenBeyondForTest);
+    trackCleanup(initHardwareBrightnessControl({ bsbPollIntervalMs: 0 }));
+    trackCleanup(initSimpleBrightnessService());
+    await initBigscreenBeyondService({ poll: false });
+    await flushAsync();
+    expect(hardwareBrightness()).toBe(120);
+    expect(calls.filter((c) => c.command === "bigscreen_beyond_is_connected").length).toBe(1);
+    expect(calls.filter((c) => c.command === "bigscreen_beyond_get_saved_preferences").length).toBe(1);
+    expect(calls.filter((c) => c.command === "bigscreen_beyond_set_brightness").map((c) => c.args?.brightness))
+      .toEqual([bigscreenBeyondSwToHwValue(120)]);
+  });
+
   test("dispatches across Valve Index, Bigscreen Beyond, PSVR2, Steam Frame, and generic analog gain", async () => {
     const calls: CommandCall[] = [];
     let lastAnalogGain = 1.0;
@@ -1081,6 +1169,32 @@ describe("Hardware brightness driver dispatch", () => {
 });
 
 describe("CCT control, Kelvin clamping, software mode, and Brightness/CCT automations", () => {
+  test("looks up the other daylight boundary for one enabled rule and preserves manual times", async () => {
+    let lookups = 0;
+    setTestCommandHandler((command) => {
+      if (command !== "get_sunrise_sunset_time") return null;
+      lookups++;
+      return ["05:30", "22:00"];
+    });
+    trackCleanup(initBrightnessCctAutomationService({ refreshIntervalMs: 0 }));
+    await flushAsync();
+    expect(lookups).toBe(0);
+    const config = automationConfigs().BRIGHTNESS_AUTOMATIONS;
+    updateAutomationConfig("BRIGHTNESS_AUTOMATIONS", {
+      AT_SUNRISE: { ...config.AT_SUNRISE, enabled: true, activationTime: "08:00", autoUpdateTime: false },
+    });
+    await flushAsync();
+    expect(lookups).toBe(1);
+    expect(automationConfigs().BRIGHTNESS_AUTOMATIONS.AT_SUNRISE.activationTime).toBe("08:00");
+    expect(determineHmdConnectAutomations({ now: new Date(2026, 5, 1, 21) }).brightnessAutomation)
+      .toBe("AT_SUNRISE");
+    updateAutomationConfig("BRIGHTNESS_AUTOMATIONS", {
+      AT_SUNRISE: config.AT_SUNRISE,
+    });
+    await updateSunriseSunsetTimes();
+    expect(lookups).toBe(2);
+  });
+
   test("clamps Kelvin to 1000-10000K, supports SteamVR, Steam Frame, software RGB tint, and cancels transitions", async () => {
     const calls: CommandCall[] = [];
     setTestCommandHandler((command, args) => {

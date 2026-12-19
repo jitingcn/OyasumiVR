@@ -8,353 +8,412 @@ import {
   type StoreCandidate,
   type StoreMigrationSpec,
 } from "../../migrations";
-import { deepClone } from "../../utils/object-utils";
+import type { AppSettings, EventLog } from "../../models";
+import { deepClone, isPlainObject } from "../../utils/object-utils";
+import { protectMqttPassword } from "../../utils/secrets";
 import { invokeCore, runtimeInfo } from "./bridge";
 
 export type StoreName = "settings" | "event_log" | "cache";
+type StoreData = Record<string, unknown>;
 
 export interface StoreCheckpointMetadata {
   id: string;
   createdAt: string;
+  createdAtMillis?: number;
+  sequence?: number;
   reason: string;
   appVersion: string;
   schemaVersions: Record<string, number>;
-  sizeBytes?: number;
+  contentSizeBytes?: number;
+  contentFileExists?: boolean;
+}
+
+interface StoreState {
+  data: StoreData;
+  dirty: boolean;
+  timer?: number;
+  edits: Map<string, number>;
+  writing?: Promise<void>;
+  pendingRestart?: Set<string> | "all";
 }
 
 const STORE_FILE_NAMES: Record<StoreName, string> = {
   settings: "settings.dat",
-  event_log: "event-log.dat",
+  event_log: "event_log.dat",
   cache: "cache.dat",
 };
-
 const STORE_SPECS: Partial<Record<StoreName, StoreMigrationSpec>> = {
   settings: SETTINGS_STORE_MIGRATION,
   event_log: EVENT_LOG_STORE_MIGRATION,
 };
-
-const storeCache = new Map<StoreName, Record<string, unknown>>();
-const flushTimers = new Map<StoreName, ReturnType<typeof setTimeout>>();
-
-/** Set to the names of any stores that fell back to defaults after recovery failure. */
+const stores = new Map<StoreName, StoreState>();
 export const storeRecoveryFallbacks = signal<StoreName[]>([]);
-
-/** True once initial store hydration and migration have completed. */
 export const storesLoaded = signal(false);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+function store(name: StoreName): StoreState {
+  let state = stores.get(name);
+  if (!state) {
+    state = { data: {}, dirty: false, edits: new Map() };
+    stores.set(name, state);
+  }
+  return state;
 }
 
 function stableSortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stableSortKeys);
-  }
-  if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      out[key] = stableSortKeys(value[key]);
-    }
-    return out;
-  }
-  return value;
+  if (Array.isArray(value)) return value.map(stableSortKeys);
+  if (!isPlainObject(value)) return value;
+  const out: StoreData = {};
+  for (const key of Object.keys(value).sort()) out[key] = stableSortKeys(value[key]);
+  return out;
 }
 
-/** Deterministic sorted-key JSON matching upstream `settings.dat` serialization. */
-export function serializeSortedStore(data: Record<string, unknown>): string {
+export function serializeSortedStore(data: StoreData): string {
   return JSON.stringify(stableSortKeys(data));
 }
 
-async function readStoreContents(storeName: StoreName): Promise<string | null> {
+function parseStore(contents: string | null): StoreData | null {
+  if (!contents) return null;
   try {
-    const raw = await invokeCore<unknown>("read_store_json", {
-      storeName: STORE_FILE_NAMES[storeName],
-    });
-    if (raw === null || raw === undefined) return null;
-    if (typeof raw === "string") return raw;
-    if (isPlainRecord(raw)) return JSON.stringify(raw);
-    return null;
+    const parsed: unknown = JSON.parse(contents);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-async function loadAndMigrateStore(storeName: StoreName): Promise<Record<string, unknown>> {
-  const spec = STORE_SPECS[storeName];
-  const fileName = STORE_FILE_NAMES[storeName];
-  const liveContents = await readStoreContents(storeName);
-
-  if (!spec) {
-    if (!liveContents) return {};
-    try {
-      const parsed = JSON.parse(liveContents);
-      return isPlainRecord(parsed) ? parsed : {};
-    } catch {
-      return {};
+async function readLive(fileName: string): Promise<LiveStoreState> {
+  let contents: string | null = null;
+  let parsed: StoreData | null = null;
+  let exists = true;
+  try {
+    const value = await invokeCore<unknown>("read_store_json", { storeName: fileName });
+    exists = value != null;
+    if (isPlainObject(value)) {
+      parsed = value;
+    } else if (exists) {
+      contents = typeof value === "string" ? value : JSON.stringify(value);
+      parsed = parseStore(contents);
     }
+  } catch (error) {
+    console.warn(`[Store] Cannot read ${fileName}`, error);
   }
+  return { exists, contents, parsed, parsesAsObject: parsed !== null };
+}
 
-  let liveParsed: Record<string, unknown> | null = null;
-  if (liveContents !== null) {
-    try {
-      const parsed = JSON.parse(liveContents);
-      if (isPlainRecord(parsed)) liveParsed = parsed;
-    } catch {
-      liveParsed = null;
+function checkpointTime(cp: StoreCheckpointMetadata): number {
+  return cp.createdAtMillis ?? (Date.parse(cp.createdAt) || 0);
+}
+
+export async function listStoreCheckpoints(storeName: StoreName): Promise<StoreCheckpointMetadata[]> {
+  const list = await invokeCore<StoreCheckpointMetadata[]>("store_safety_list_checkpoints", { storeName });
+  return Array.isArray(list) ? list.sort((a, b) =>
+    checkpointTime(b) - checkpointTime(a) || (b.sequence ?? 0) - (a.sequence ?? 0)
+  ) : [];
+}
+
+async function* candidates(storeName: StoreName, live: LiveStoreState): AsyncGenerator<StoreCandidate> {
+  if (live.exists) yield { id: "live", kind: "live", contents: live.parsed ?? live.contents };
+  if (storeName === "event_log" && !live.exists) {
+    const legacy = await readLive("event-log.dat");
+    if (legacy.exists) yield { id: "event-log.dat", kind: "snapshot", contents: legacy.parsed ?? legacy.contents };
+  }
+  let snapshot: { contents: string | null; modifiedAtMillis: number } | null = null;
+  try {
+    const raw = await invokeCore<{ contents: string; modifiedAtMillis: number } | string | null>(
+      "store_safety_read_snapshot", { storeName }
+    );
+    snapshot = typeof raw === "string" ? { contents: raw, modifiedAtMillis: 0 } : raw;
+  } catch (error) {
+    console.warn(`[Store] Cannot read ${storeName} snapshot`, error);
+    snapshot = { contents: null, modifiedAtMillis: 0 };
+  }
+  let checkpoints: StoreCheckpointMetadata[] = [];
+  try {
+    checkpoints = await listStoreCheckpoints(storeName);
+  } catch (error) {
+    console.warn(`[Store] Cannot list ${storeName} checkpoints`, error);
+    yield { id: "checkpoints", kind: "checkpoint", contents: null };
+  }
+  for (const cp of checkpoints) {
+    if (snapshot && snapshot.modifiedAtMillis > checkpointTime(cp)) {
+      yield { id: "snapshot", kind: "snapshot", contents: snapshot.contents };
+      snapshot = null;
     }
-  }
-
-  const liveState: LiveStoreState = {
-    exists: liveContents !== null,
-    parsesAsObject: liveParsed !== null,
-    contents: liveContents,
-    parsed: liveParsed,
-  };
-
-  const candidates: StoreCandidate[] = [];
-  if (liveContents !== null) {
-    candidates.push({ id: "live", kind: "live", contents: liveContents });
-  }
-
-  // Pull snapshot and checkpoints only when live is missing or corrupt.
-  if (liveParsed === null) {
-    try {
-      const snapshot = await invokeCore<string | null>("store_safety_read_snapshot", {
-        storeName,
-      });
-      if (typeof snapshot === "string" && snapshot.length > 0) {
-        candidates.push({ id: "snapshot", kind: "snapshot", contents: snapshot });
+    let contents: string | null = null;
+    if (cp.contentFileExists !== false) {
+      try {
+        contents = await invokeCore<string>("store_safety_read_checkpoint", { storeName, checkpointId: cp.id });
+      } catch (error) {
+        console.warn(`[Store] Cannot read checkpoint ${cp.id}`, error);
       }
-    } catch {
-      // Snapshot is optional.
     }
-
-    try {
-      const checkpoints = await listStoreCheckpoints(storeName);
-      for (const cp of checkpoints) {
-        const content = await invokeCore<string | null>("store_safety_read_checkpoint", {
-          storeName,
-          checkpointId: cp.id,
-        });
-        if (typeof content === "string" && content.length > 0) {
-          candidates.push({ id: cp.id, kind: "checkpoint", contents: content });
-        }
-      }
-    } catch {
-      // Checkpoints are optional.
-    }
+    yield { id: cp.id, kind: "checkpoint", contents };
   }
-
-  const decision = await decideStoreMigration(candidates, spec);
-  let resolved: Record<string, unknown>;
-
-  if (decision.action === "keep-live" && liveParsed !== null) {
-    resolved = liveParsed;
-  } else if (decision.action === "install" || decision.action === "install-defaults") {
-    try {
-      await applyStoreMigration(decision, liveState, spec, {
-        async createCheckpoint(name, reason, schemaVersions, contents) {
-          await invokeCore("store_safety_create_checkpoint", {
-            storeName: name,
-            contents,
-            reason,
-            appVersion: runtimeInfo().version,
-            schemaVersions,
-          });
-        },
-        async quarantineStore(name) {
-          await invokeCore("store_safety_quarantine_store", {
-            storeName: name,
-            storeFileName: fileName,
-          });
-        },
-        async replaceStore(_name, contents) {
-          await invokeCore("store_safety_replace_store", {
-            storeFileName: fileName,
-            contents,
-          });
-        },
-        async notifyFallback(name) {
-          const typed = name as StoreName;
-          storeRecoveryFallbacks.update((prev) =>
-            prev.includes(typed) ? prev : [...prev, typed]
-          );
-        },
-      });
-    } catch {
-      // In headless test runs without disk backing, still apply the migrated JSON in memory.
-    }
-    try {
-      const parsed = JSON.parse(decision.contents);
-      resolved = isPlainRecord(parsed) ? parsed : deepClone(spec.defaults);
-    } catch {
-      resolved = deepClone(spec.defaults);
-    }
-  } else {
-    resolved = deepClone(spec.defaults);
-  }
-
-  for (const [key, fallback] of Object.entries(spec.defaults)) {
-    if (!(key in resolved)) {
-      resolved[key] = deepClone(fallback);
-    }
-  }
-  return resolved;
+  if (snapshot) yield { id: "snapshot", kind: "snapshot", contents: snapshot.contents };
 }
 
-/** Loads and migrates `settings`, `event_log`, and `cache` stores into memory. */
-export async function initStores(): Promise<void> {
-  const [settings, eventLog, cache] = await Promise.all([
-    loadAndMigrateStore("settings"),
-    loadAndMigrateStore("event_log"),
-    loadAndMigrateStore("cache"),
-  ]);
-  storeCache.set("settings", settings);
-  storeCache.set("event_log", eventLog);
-  storeCache.set("cache", cache);
-  storesLoaded.set(true);
-}
-
-/** Reads a cloned key from a loaded store, falling back to `defaultValue`. */
-export function getStoreKey<T>(storeName: StoreName, key: string, defaultValue: T): T {
-  const bucket = storeCache.get(storeName);
-  if (!bucket || !(key in bucket) || bucket[key] === undefined) {
-    return deepClone(defaultValue);
-  }
-  return deepClone(bucket[key] as T);
-}
-
-/** Updates a key in memory and schedules a debounced sorted-JSON flush + safety snapshot. */
-export function setStoreKey<T>(
-  storeName: StoreName,
-  key: string,
-  value: T,
-  options?: { immediate?: boolean }
-): void {
-  let bucket = storeCache.get(storeName);
-  if (!bucket) {
-    bucket = {};
-    storeCache.set(storeName, bucket);
-  }
-  bucket[key] = deepClone(value);
-  if (options?.immediate) {
-    void flushStore(storeName);
-    return;
-  }
-  const existing = flushTimers.get(storeName);
-  if (existing !== undefined) {
-    clearTimeout(existing);
-  }
-  flushTimers.set(
-    storeName,
-    setTimeout(() => {
-      flushTimers.delete(storeName);
-      void flushStore(storeName);
-    }, 150)
-  );
-}
-
-/** Persists a store immediately as sorted JSON and records a `store_safety` snapshot. */
-export async function flushStore(storeName: StoreName): Promise<void> {
-  const bucket = storeCache.get(storeName);
-  if (!bucket) return;
-  const serialized = serializeSortedStore(bucket);
+async function saveSnapshot(storeName: StoreName, contents: string): Promise<void> {
   try {
-    await invokeCore("write_store_json", {
-      storeName: STORE_FILE_NAMES[storeName],
-      value: JSON.parse(serialized) as Record<string, unknown>,
-    });
-    if (storeName === "settings" || storeName === "event_log") {
-      await invokeCore("store_safety_save_snapshot", {
-        storeName,
-        contents: serialized,
-      });
-    }
-  } catch {
-    // Allow in-memory state updates in headless tests without filesystem backing.
+    await invokeCore("store_safety_save_snapshot", { storeName, contents });
+  } catch (error) {
+    // The main file has already committed. Rolling it back would lose the user's change.
+    console.error(`[Store] Could not update ${storeName} recovery snapshot`, error);
   }
 }
 
-/** Creates a named store-safety checkpoint for the given store. */
-export async function createStoreCheckpoint(
-  storeName: StoreName,
-  reason: string
-): Promise<StoreCheckpointMetadata | null> {
-  const bucket = storeCache.get(storeName) ?? {};
-  const schemaVersions: Record<string, number> = {};
-  for (const [key, val] of Object.entries(bucket)) {
-    if (isPlainRecord(val) && typeof val.version === "number") {
-      schemaVersions[key] = val.version;
-    }
-  }
-  try {
-    return await invokeCore<StoreCheckpointMetadata>("store_safety_create_checkpoint", {
-      storeName,
-      contents: serializeSortedStore(bucket),
-      reason,
-      appVersion: runtimeInfo().version,
-      schemaVersions,
-    });
-  } catch {
-    return null;
-  }
-}
-
-/** Lists existing checkpoints for a store ordered newest-first. */
-export async function listStoreCheckpoints(
-  storeName: StoreName
-): Promise<StoreCheckpointMetadata[]> {
-  try {
-    const list = await invokeCore<StoreCheckpointMetadata[]>("store_safety_list_checkpoints", {
-      storeName,
-    });
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Restores a checkpoint by id, replacing the live store and reloading memory. */
-export async function restoreStoreCheckpoint(
-  storeName: StoreName,
-  checkpointId: string
-): Promise<boolean> {
-  const contents = await invokeCore<string | null>("store_safety_read_checkpoint", {
-    storeName,
-    checkpointId,
-  });
-  if (typeof contents !== "string" || contents.length === 0) return false;
-  await invokeCore("store_safety_replace_store", {
-    storeFileName: STORE_FILE_NAMES[storeName],
-    contents,
-  });
-  const migrated = await loadAndMigrateStore(storeName);
-  storeCache.set(storeName, migrated);
+export async function protectMqttStoreSettings(store: StoreData): Promise<boolean> {
+  const settings = store.APP_SETTINGS as Partial<AppSettings> | undefined;
+  if (!settings?.mqttPassword) return false;
+  const mqttProtectedPassword = await protectMqttPassword(settings.mqttPassword);
+  store.APP_SETTINGS = { ...settings, mqttPassword: null, mqttProtectedPassword };
   return true;
 }
 
-/** Resets `settings` and `event_log` stores back to clean schema defaults. */
-export async function resetAllStores(): Promise<void> {
-  const settingsDefaults = deepClone(SETTINGS_STORE_MIGRATION.defaults);
-  const eventLogDefaults = deepClone(EVENT_LOG_STORE_MIGRATION.defaults);
-  storeCache.set("settings", settingsDefaults);
-  storeCache.set("event_log", eventLogDefaults);
-  storeCache.set("cache", {});
-  await Promise.all([flushStore("settings"), flushStore("event_log"), flushStore("cache")]);
-}
-
-/** Seeds an in-memory store directly for deterministic headless tests. */
-export function seedStoreForTest(storeName: StoreName, data: Record<string, unknown>): void {
-  storeCache.set(storeName, deepClone(data));
-}
-
-/** Clears cached store state and pending debounce timers between tests. */
-export function resetStoreCacheForTest(): void {
-  for (const timer of flushTimers.values()) {
-    clearTimeout(timer);
+async function loadAndMigrateStore(storeName: StoreName): Promise<StoreData> {
+  const spec = STORE_SPECS[storeName];
+  const storeFileName = STORE_FILE_NAMES[storeName];
+  const live = await readLive(storeFileName);
+  if (!spec) return live.parsed ?? {};
+  const decision = await decideStoreMigration(candidates(storeName, live), spec);
+  if (decision.action === "defer") throw new Error(`Cannot safely replace unreadable ${storeFileName}`);
+  if (decision.action === "keep-live") {
+    const data = live.parsed!;
+    if (storeName === "settings" && await protectMqttStoreSettings(data)) {
+      const contents = serializeSortedStore(data);
+      await invokeCore("store_safety_replace_store", { storeFileName, contents });
+      await saveSnapshot(storeName, contents);
+    }
+    return data;
   }
-  flushTimers.clear();
-  storeCache.clear();
+  const data: StoreData = JSON.parse(decision.contents);
+  if (storeName === "settings" && await protectMqttStoreSettings(data)) {
+    decision.contents = serializeSortedStore(data);
+  }
+  await applyStoreMigration(decision, live, spec, {
+    async createCheckpoint(name, reason, schemaVersions, contents) {
+      if (name === "settings" && live.parsed && await protectMqttStoreSettings(live.parsed)) {
+        contents = serializeSortedStore(live.parsed);
+      }
+      await invokeCore("store_safety_create_checkpoint", {
+        storeName: name, contents, reason, appVersion: runtimeInfo().version, schemaVersions,
+      });
+    },
+    async quarantineStore(name) {
+      await invokeCore("store_safety_quarantine_store", { storeName: name, storeFileName });
+    },
+    async replaceStore(_name, contents) {
+      await invokeCore("store_safety_replace_store", { storeFileName, contents });
+      await saveSnapshot(storeName, contents);
+    },
+    async notifyFallback() {
+      storeRecoveryFallbacks.update((prev) => prev.includes(storeName) ? prev : [...prev, storeName]);
+    },
+  });
+  return data;
+}
+
+export async function initStores(): Promise<void> {
+  const names = Object.keys(STORE_FILE_NAMES) as StoreName[];
+  const loaded = await Promise.all(names.map(loadAndMigrateStore));
+  names.forEach((name, i) => stores.set(name, { data: loaded[i], dirty: false, edits: new Map() }));
+  storesLoaded.set(true);
+}
+
+export function getStoreKey<T>(storeName: StoreName, key: string, defaultValue: T): T {
+  const value = stores.get(storeName)?.data[key];
+  return deepClone(value === undefined ? defaultValue : value as T);
+}
+
+function enqueue(state: StoreState, operation: () => Promise<void>): Promise<void> {
+  if (state.timer !== undefined) {
+    clearTimeout(state.timer);
+    state.timer = undefined;
+  }
+  const result = state.writing ? state.writing.then(operation, operation) : operation();
+  state.writing = result;
+  const done = () => {
+    if (state.writing === result) state.writing = undefined;
+  };
+  result.then(done, done);
+  return result;
+}
+
+async function writeStore(storeName: StoreName, data: StoreData, snapshot: boolean): Promise<void> {
+  if (storeName === "settings") await protectMqttStoreSettings(data);
+  await invokeCore("write_store_json", { storeName: STORE_FILE_NAMES[storeName], value: data, snapshot });
+}
+
+async function persist(
+  state: StoreState,
+  name: StoreName,
+  update?: { key: string; value: unknown; revision: number | undefined }
+): Promise<void> {
+  if (!update && !state.dirty) return;
+  const before = state.data;
+  const next = { ...before };
+  if (update) next[update.key] = update.value;
+  await writeStore(name, next, name !== "cache");
+  if (update && state.edits.get(update.key) !== update.revision) {
+    state.dirty = true;
+    scheduleFlush(name, state);
+  } else if (state.data === before) {
+    state.data = next;
+    state.dirty = false;
+  } else if (update) {
+    state.data[update.key] = next[update.key];
+  }
+}
+
+export function setStoreKey<T>(storeName: StoreName, key: string, value: T): void;
+export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options: { immediate: true }): Promise<void>;
+export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options?: { immediate?: boolean }): void | Promise<void>;
+export function setStoreKey<T>(storeName: StoreName, key: string, value: T, options?: { immediate?: boolean }): void | Promise<void> {
+  const state = store(storeName);
+  if (state.pendingRestart === "all" || state.pendingRestart?.has(key)) {
+    if (options?.immediate) return Promise.reject(new Error("Restart required before changing this setting"));
+    return;
+  }
+  const copy = deepClone(value);
+  if (options?.immediate) {
+    const revision = state.edits.get(key);
+    return enqueue(state, async () => {
+      if (state.pendingRestart === "all" || state.pendingRestart?.has(key)) {
+        throw new Error("Restart required before changing this setting");
+      }
+      try {
+        await persist(state, storeName, { key, value: copy, revision });
+      } catch (error) {
+        if (state.dirty) scheduleFlush(storeName, state);
+        throw error;
+      }
+    });
+  }
+  scheduleWrite(storeName, state, key, copy);
+}
+
+function scheduleWrite(name: StoreName, state: StoreState, key: string, value: unknown): void {
+  state.edits.set(key, (state.edits.get(key) ?? 0) + 1);
+  state.data = { ...state.data, [key]: value };
+  state.dirty = true;
+  scheduleFlush(name, state);
+}
+
+function scheduleFlush(name: StoreName, state: StoreState): void {
+  if (state.timer !== undefined) {
+    if (name === "event_log") return;
+    clearTimeout(state.timer);
+  }
+  state.timer = setTimeout(() => {
+    state.timer = undefined;
+    void flushStore(name).catch((error) => console.error(`[Store] Could not save ${name}`, error));
+  }, name === "event_log" ? 5000 : 150);
+}
+
+export function persistEventLog(value: EventLog): void {
+  scheduleWrite("event_log", store("event_log"), "EVENT_LOG", value);
+}
+
+export function flushStore(name: StoreName): Promise<void> {
+  const state = stores.get(name);
+  if (!state?.dirty) return state?.writing ?? Promise.resolve();
+  return enqueue(state, () => persist(state, name));
+}
+
+export async function flushPendingStores(): Promise<void> {
+  do {
+    await Promise.all(Array.from(stores.keys(), flushStore));
+  } while (Array.from(stores.values()).some((state) => state.dirty || state.writing));
+}
+
+export async function createStoreCheckpoint(storeName: StoreName, reason: string): Promise<StoreCheckpointMetadata | null> {
+  try {
+    await flushStore(storeName);
+    const bucket = { ...store(storeName).data };
+    if (storeName === "settings") await protectMqttStoreSettings(bucket);
+    const schemaVersions: Record<string, number> = {};
+    for (const [key, val] of Object.entries(bucket)) {
+      if (isPlainObject(val) && typeof val.version === "number") schemaVersions[key] = val.version;
+    }
+    return await invokeCore<StoreCheckpointMetadata>("store_safety_create_checkpoint", {
+      storeName, contents: serializeSortedStore(bucket), reason, appVersion: runtimeInfo().version, schemaVersions,
+    });
+  } catch (error) {
+    console.error(`[Store] Could not create ${storeName} checkpoint`, error);
+    return null;
+  }
+}
+
+export async function restoreStoreCheckpoint(storeName: StoreName, checkpointId: string): Promise<boolean> {
+  const contents = await invokeCore<string | null>("store_safety_read_checkpoint", { storeName, checkpointId });
+  const spec = STORE_SPECS[storeName];
+  let data: StoreData | null;
+  if (spec) {
+    const decision = await decideStoreMigration([{ id: checkpointId, kind: "checkpoint", contents }], spec);
+    if (decision.action !== "install") return false;
+    data = JSON.parse(decision.contents);
+  } else {
+    data = parseStore(contents);
+  }
+  if (!data) return false;
+  await replaceData(storeName, data);
+  return true;
+}
+
+function replaceData(name: StoreName, replacement: StoreData | null, keys?: string[]): Promise<void> {
+  const state = store(name);
+  const logRevision = state.edits.get("EVENT_LOG");
+  return enqueue(state, async () => {
+    const data = replacement ?? (keys ? { ...state.data } : deepClone(STORE_SPECS[name]?.defaults ?? {}));
+    if (keys) for (const key of keys) delete data[key];
+    const previousLock = state.pendingRestart;
+    if (name !== "event_log" && previousLock !== "all") {
+      state.pendingRestart = keys ? new Set([...(previousLock ?? []), ...keys]) : "all";
+    }
+    const before = state.data;
+    try {
+      await writeStore(name, data, false);
+    } catch (error) {
+      state.pendingRestart = previousLock;
+      if (state.dirty) scheduleFlush(name, state);
+      throw error;
+    }
+    if (name === "event_log" && logRevision !== state.edits.get("EVENT_LOG")) {
+      state.dirty = true;
+      scheduleFlush(name, state);
+    } else if (state.data === before || state.pendingRestart === "all") {
+      state.data = data;
+      state.dirty = false;
+    } else if (keys) {
+      for (const key of keys) delete state.data[key];
+    }
+    if (name === "cache") return;
+    const contents = JSON.stringify(data);
+    if (replacement !== null) {
+      await saveSnapshot(name, contents);
+      return;
+    }
+    try {
+      await invokeCore("store_safety_clear_history", { storeName: name, keys: keys ?? [] });
+    } finally {
+      await invokeCore("store_safety_save_snapshot", { storeName: name, contents });
+    }
+  });
+}
+
+export function clearStoreData(name: StoreName, keys?: string[]): Promise<void> {
+  if (keys?.length === 0) return Promise.resolve();
+  return replaceData(name, null, keys);
+}
+
+export function seedStoreForTest(storeName: StoreName, data: StoreData): void {
+  stores.set(storeName, { data: deepClone(data), dirty: false, edits: new Map() });
+}
+
+export function resetStoreCacheForTest(): void {
+  for (const state of stores.values()) {
+    clearTimeout(state.timer);
+  }
+  stores.clear();
   storeRecoveryFallbacks.set([]);
   storesLoaded.set(false);
 }

@@ -4,6 +4,10 @@ fn main() {
     println!("cargo:rerun-if-changed=../../proto/elevated-sidecar.proto");
     println!("cargo:rerun-if-changed=../../src-frame-helper/Cargo.toml");
     println!("cargo:rerun-if-env-changed=OYASUMI_BUILD_ID");
+    println!("cargo:rerun-if-changed=../../resources/build-flavour");
+    let flavour = std::fs::read_to_string("../../resources/build-flavour")
+        .expect("could not read the build flavour");
+    println!("cargo:rustc-env=OYASUMI_BUILD_FLAVOUR={}", flavour.trim());
 
     set_frame_helper_version();
     set_build_id();

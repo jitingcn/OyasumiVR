@@ -5,8 +5,8 @@ import type {
 } from "../../../models/mqtt";
 import { runtimeInfo } from "../../foundation";
 
-export const MQTT_BASE_TOPIC = "oyasumivr";
-export const MQTT_AVAILABILITY_TOPIC = `${MQTT_BASE_TOPIC}/availability`;
+export const MQTT_BASE_TOPIC = "OyasumiVR";
+export const MQTT_AVAILABILITY_TOPIC = `${MQTT_BASE_TOPIC}/available`;
 export const HA_DISCOVERY_PREFIX = "homeassistant";
 
 export interface MqttDiscoveryMessage {
@@ -19,8 +19,6 @@ export function createOyasumiDeviceDescriptor(): MqttDiscoveryConfigDevice {
   return {
     identifiers: ["oyasumivr"],
     name: "OyasumiVR",
-    manufacturer: "Raphiiko",
-    model: "OyasumiVR Desktop",
   };
 }
 
@@ -35,7 +33,12 @@ export function buildBaseDiscoveryConfig(
       sw_version: runtimeInfo().version,
       support_url: "https://oyasumivr.raphii.co",
     },
-    availability: [{ topic: MQTT_AVAILABILITY_TOPIC }],
+    availability: property.available === undefined
+      ? [{ topic: MQTT_AVAILABILITY_TOPIC }]
+      : [
+          { topic: MQTT_AVAILABILITY_TOPIC },
+          { topic: `${MQTT_BASE_TOPIC}/${property.topicPath}/available` },
+        ],
     availability_mode: "all",
     ...(property.deviceClass ? { device_class: property.deviceClass } : {}),
   };
@@ -59,16 +62,15 @@ function haComponentForProperty(property: MqttProperty): string {
 /** Generates a Home Assistant MQTT Discovery topic + JSON payload for any `MqttProperty`. */
 export function buildHomeAssistantDiscovery(property: MqttProperty): MqttDiscoveryMessage {
   const component = haComponentForProperty(property);
-  const uniqueId = `oyasumivr_${property.id}`;
-  const stateTopic = `${MQTT_BASE_TOPIC}/${property.topicPath}`;
-  const commandTopic = `${stateTopic}/set`;
+  const topic = `${MQTT_BASE_TOPIC}/${property.topicPath}`;
+  const commandTopic = `${topic}/set`;
   const base = buildBaseDiscoveryConfig(property);
 
   const payload: Record<string, unknown> = {
     ...base,
-    unique_id: uniqueId,
+    unique_id: property.id,
     name: property.displayName,
-    state_topic: stateTopic,
+    state_topic: `${topic}/state`,
   };
 
   if (property.type === "TOGGLE") {
@@ -96,12 +98,14 @@ export function buildHomeAssistantDiscovery(property: MqttProperty): MqttDiscove
     }
   } else if (property.type === "LIGHT") {
     payload["command_topic"] = commandTopic;
-    payload["rgb_state_topic"] = `${stateTopic}/rgb`;
-    payload["rgb_command_topic"] = `${stateTopic}/rgb/set`;
+    if (property.rgbMode) {
+      payload["rgb_state_topic"] = `${topic}/rgbState`;
+      payload["rgb_command_topic"] = `${topic}/rgbSet`;
+    }
   }
 
   return {
-    topic: `${HA_DISCOVERY_PREFIX}/${component}/oyasumivr/${uniqueId}/config`,
+    topic: `${HA_DISCOVERY_PREFIX}/${component}/${MQTT_BASE_TOPIC}/${property.id}/config`,
     payload,
   };
 }

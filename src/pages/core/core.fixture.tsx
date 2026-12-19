@@ -36,6 +36,7 @@ import {
 } from "../../services";
 import { DesktopShell } from "../../shell";
 import { Button, Pane, SectionHeader } from "../../ui";
+import { setSecretProtector } from "../../utils/secrets";
 import { OverviewPage } from "./OverviewPage";
 import { SleepDetectionPage } from "./SleepDetectionPage";
 
@@ -50,8 +51,14 @@ function getHeader(headers: unknown, target: string): string {
   return "";
 }
 
+const revokedSessions = signal(0);
+
 function seedFixtureState(): void {
   resetBridgeForTest();
+  setSecretProtector({
+    async protect(plain) { return btoa(plain); },
+    async unprotect(stored) { return atob(stored); },
+  });
   resetAppSettings();
   resetAutomationConfigs();
   resetEventLogForTest();
@@ -69,7 +76,7 @@ function seedFixtureState(): void {
       const cookie = getHeader(headers, "Cookie");
 
       if (url.endsWith("/auth/user")) {
-        if (cookie.includes("twoFactorAuth=tfa-ok")) {
+        if (!revokedSessions() && cookie.includes("auth=auth-tok-1") && cookie.includes("twoFactorAuth=tfa-ok")) {
           return {
             status: 200,
             headers: [],
@@ -84,7 +91,7 @@ function seedFixtureState(): void {
         }
         if (auth.startsWith("Basic ")) {
           const decoded = atob(auth.slice(6));
-          if (decoded.startsWith("vrc_2fa_user:")) {
+          if (decoded === "vrc_2fa_user:fixture-password") {
             return {
               status: 200,
               headers: [["set-cookie", "auth=auth-tok-1; Path=/"]],
@@ -99,7 +106,7 @@ function seedFixtureState(): void {
         };
       }
 
-      if (url.includes("/auth/twofactorauth/") && url.endsWith("/verify")) {
+      if (url.endsWith("/auth/twofactorauth/totp/verify") && cookie === "auth=auth-tok-1") {
         const body = JSON.parse(String(args?.body ?? "{}")) as { code?: string };
         if (body.code === "123456") {
           return {
@@ -115,7 +122,8 @@ function seedFixtureState(): void {
         };
       }
 
-      if (url.endsWith("/logout")) {
+      if (url.endsWith("/logout") && args?.method === "PUT" && cookie.includes("auth=auth-tok-1")) {
+        revokedSessions.update((count) => count + 1);
         return { status: 200, headers: [], body: "{}" };
       }
     }
@@ -270,6 +278,9 @@ function CorePagesFixture() {
             </Text>
             <Text testID="fixture-onboarding-state" class="text-(length:--type-sm) text-muted-foreground">
               {`LangPicked: ${appSettings().userLanguagePicked ? "yes" : "no"} | Flag: ${hasOneTimeFlag("OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO") ? "yes" : "no"} | Lang: ${appSettings().userLanguage}`}
+            </Text>
+            <Text class="text-(length:--type-sm) text-muted-foreground">
+              {`Revoked sessions: ${revokedSessions()}`}
             </Text>
             <Text testID="fixture-steamvr-status" class="text-(length:--type-sm) text-muted-foreground">
               {`SteamVRStatus: ${openvrStatus()}`}

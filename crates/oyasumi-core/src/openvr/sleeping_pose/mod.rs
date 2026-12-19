@@ -63,15 +63,15 @@ impl PoseTracker {
 
     /// Closes every window that ended by `now_ms`, and returns the stable pose if it changed.
     pub fn advance(&mut self, now_ms: u64) -> Option<SleepingPose> {
-        let mut changed = None;
-        while now_ms >= self.window_end_ms {
-            let window = std::mem::take(&mut self.window);
-            self.window_end_ms += WINDOW_MS;
-            if window.len() >= 2 && window.iter().all(|&pose| pose == window[0]) {
-                changed = self.set_stable(window[0]).or(changed);
-            }
+        if now_ms < self.window_end_ms {
+            return None;
         }
-        changed
+        let elapsed = (now_ms - self.window_end_ms) / WINDOW_MS + 1;
+        self.window_end_ms += elapsed * WINDOW_MS;
+        let pose = (self.window.len() >= 2 && self.window.iter().all(|&p| p == self.window[0]))
+            .then(|| self.window[0]);
+        self.window.clear();
+        pose.and_then(|p| self.set_stable(p))
     }
 
     /// Whether a headset pose at `now_ms` is due for classification.
@@ -124,9 +124,12 @@ fn publish_closed_windows(tracker: &mut PoseTracker, now: u64) {
     }
 }
 
-/// Call on every OpenVR task iteration, whether SteamVR runs or not, so windows close on time.
-pub async fn on_task_tick() {
-    publish_closed_windows(&mut *TRACKER.lock().await, now_ms());
+/// Returns the time until the next pose window closes, even after SteamVR quits.
+pub async fn on_task_tick() -> std::time::Duration {
+    let mut tracker = TRACKER.lock().await;
+    let now = now_ms();
+    publish_closed_windows(&mut tracker, now);
+    std::time::Duration::from_millis(tracker.window_end_ms - now)
 }
 
 /// Call on every OpenVR device tick, with the headset orientation when its pose is valid.

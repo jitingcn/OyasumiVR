@@ -6,11 +6,34 @@ use serde_json::Value;
 use super::{CheckpointMetadata, SnapshotData, base_dir, default_app_data_dir, store_file_path};
 
 pub async fn read_store_json(store_name: String) -> Result<Option<Value>, String> {
-    super::read_store_json(store_name).await
+    let path = super::resolve_store_path(&default_app_data_dir()?, &store_name)?;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            // Recovery distinguishes readable corruption from an I/O failure.
+            let value = match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value @ Value::Object(_)) => value,
+                _ => Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+            };
+            Ok(Some(value))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read store '{store_name}': {error}")),
+    }
 }
 
-pub async fn write_store_json(store_name: String, value: Value) -> Result<(), String> {
-    super::write_store_json(store_name, value).await
+pub async fn write_store_json(
+    store_name: String,
+    value: Value,
+    snapshot: bool,
+) -> Result<(), String> {
+    super::write_store_json_in(&default_app_data_dir()?, &store_name, value, snapshot)
+}
+
+pub async fn store_safety_clear_history(
+    store_name: String,
+    keys: Vec<String>,
+) -> Result<(), String> {
+    super::clear_history(&default_app_data_dir()?, &store_name, &keys)
 }
 
 pub async fn store_safety_save_snapshot(

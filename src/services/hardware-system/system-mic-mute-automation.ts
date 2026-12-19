@@ -22,7 +22,9 @@ import {
   setHardwareMicActivityEnabled,
   setMicActivityDeviceId,
 } from "./audio-device";
+import { onOpenvrStatusChange } from "./openvr";
 import { registerOpenvrActionHandler } from "./openvr-input";
+import { vrchatWorld } from "../social-integrations/vrchat-api/vrchat";
 
 export const systemMicDevice = computed<AudioDevice | null>(() => {
   const persistentId = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS.audioDevicePersistentId;
@@ -41,6 +43,8 @@ let lastSyncedVoiceMode: string | null = null;
 let lastSyncedThreshold: number | null = null;
 let lastConfiguredBehavior: SystemMicMuteControllerBindingBehavior | null = null;
 let buttonPressed = false;
+let bindingEnabled = false;
+let lastInstanceId: string | undefined;
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 let effectRegistered = false;
@@ -89,10 +93,21 @@ export async function toggleSystemMicMute(): Promise<boolean | null> {
   return result ? result.muted : null;
 }
 
+function syncPushToTalk(): void {
+  if (
+    automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS.controllerBinding &&
+    effectiveMicControllerBehavior() === "PUSH_TO_TALK"
+  ) {
+    void setSystemMicMute(!buttonPressed);
+  }
+}
+
 export function setDefaultMicControllerBehavior(
   behavior: SystemMicMuteControllerBindingBehavior
 ): void {
+  lastConfiguredBehavior = behavior;
   effectiveMicControllerBehavior.set(behavior);
+  syncPushToTalk();
   updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
     controllerBindingBehavior: behavior,
   });
@@ -109,12 +124,7 @@ function applyControllerBehaviorAutomation(
     behavior,
     reason,
   });
-  if (
-    automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS.controllerBinding &&
-    behavior === "PUSH_TO_TALK"
-  ) {
-    void setSystemMicMute(!buttonPressed);
-  }
+  syncPushToTalk();
 }
 
 async function applySleepStateAutomation(
@@ -127,8 +137,8 @@ async function applySleepStateAutomation(
 
 async function handleControllerMuteButton(pressed: boolean): Promise<void> {
   const cfg = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
-  if (!cfg.enabled || !cfg.controllerBinding) return;
   buttonPressed = pressed;
+  if (!cfg.controllerBinding) return;
   const behavior = effectiveMicControllerBehavior();
   const volume = cfg.muteSoundVolume / 100;
 
@@ -136,7 +146,7 @@ async function handleControllerMuteButton(pressed: boolean): Promise<void> {
     const current = systemMicMuted();
     if (current === null || !pressed) return;
     if (volume > 0) {
-      await invokeCore("play_sound", {
+      void invokeCore("play_sound", {
         name: current ? "mic_unmute" : "mic_mute",
         volume,
       }).catch(() => {});
@@ -147,7 +157,7 @@ async function handleControllerMuteButton(pressed: boolean): Promise<void> {
 
   if (behavior === "PUSH_TO_TALK") {
     if (volume > 0) {
-      await invokeCore("play_sound", {
+      void invokeCore("play_sound", {
         name: pressed ? "mic_unmute" : "mic_mute",
         volume,
       }).catch(() => {});
@@ -180,17 +190,35 @@ function ensureSettingsSyncEffect(): void {
         );
       }
       const nextDeviceId = device?.id ?? null;
+      const deviceChanged = lastSyncedDeviceId !== undefined && lastSyncedDeviceId !== nextDeviceId;
       if (lastSyncedDeviceId !== nextDeviceId) {
         lastSyncedDeviceId = nextDeviceId;
         void setMicActivityDeviceId(nextDeviceId).catch(() => {});
       }
-      if (lastConfiguredBehavior !== cfg.controllerBindingBehavior) {
+      const behaviorChanged = lastConfiguredBehavior !== cfg.controllerBindingBehavior;
+      if (behaviorChanged || bindingEnabled !== cfg.controllerBinding || deviceChanged) {
         lastConfiguredBehavior = cfg.controllerBindingBehavior;
+        bindingEnabled = cfg.controllerBinding;
         queueMicrotask(() => {
-          effectiveMicControllerBehavior.set(cfg.controllerBindingBehavior);
+          if (!initialized || lastConfiguredBehavior !== cfg.controllerBindingBehavior) return;
+          if (behaviorChanged) effectiveMicControllerBehavior.set(cfg.controllerBindingBehavior);
+          syncPushToTalk();
         });
       }
       syncOverlayMicActive();
+    });
+  });
+  effect(() => {
+    if (!activeEpoch()) return;
+    const instanceId = vrchatWorld().instanceId;
+    if (!instanceId || instanceId === lastInstanceId) return;
+    lastInstanceId = instanceId;
+    const action = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS.vrchatWorldJoinBehaviour;
+    if (action !== "MUTE" && action !== "UNMUTE") return;
+    queueMicrotask(() => {
+      if (initialized && vrchatWorld().instanceId === instanceId) {
+        void setSystemMicMute(action === "MUTE");
+      }
     });
   });
 }
@@ -203,6 +231,9 @@ export function initSystemMicMuteAutomationService(): void {
   const cfg = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
   effectiveMicControllerBehavior.set(cfg.controllerBindingBehavior);
   lastConfiguredBehavior = cfg.controllerBindingBehavior;
+  bindingEnabled = cfg.controllerBinding;
+  lastInstanceId = vrchatWorld().instanceId;
+  syncPushToTalk();
 
   const handleMicActivity = (payload: unknown) => {
     if (payload && typeof payload === "object" && "active" in payload) {
@@ -215,7 +246,6 @@ export function initSystemMicMuteAutomationService(): void {
   unsubscribers = [
     onSleepModeChange((transition) => {
       const current = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
-      if (!current.enabled) return;
       const reason = transition.enabled ? "SLEEP_MODE_ENABLED" : "SLEEP_MODE_DISABLED";
       const behavior = transition.enabled
         ? current.onSleepModeEnableControllerBindingBehavior
@@ -228,12 +258,16 @@ export function initSystemMicMuteAutomationService(): void {
     }),
     onSleepPreparation(() => {
       const current = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
-      if (!current.enabled) return;
       applyControllerBehaviorAutomation(
         current.onSleepPreparationControllerBindingBehavior,
         "SLEEP_PREPARATION"
       );
       void applySleepStateAutomation(current.onSleepPreparationState, "SLEEP_PREPARATION");
+    }),
+    onOpenvrStatusChange((status) => {
+      if (status === "INITIALIZED" || !buttonPressed) return;
+      buttonPressed = false;
+      syncPushToTalk();
     }),
     registerOpenvrActionHandler("TOGGLE_SYSTEM_MIC_MUTE", ({ pressed }) => {
       return handleControllerMuteButton(pressed);
@@ -258,6 +292,8 @@ export function resetSystemMicMuteAutomationForTest(): void {
   lastSyncedThreshold = null;
   lastConfiguredBehavior = null;
   buttonPressed = false;
+  bindingEnabled = false;
+  lastInstanceId = undefined;
   systemMicVoiceActive.set(false);
   effectiveMicControllerBehavior.set(
     AUTOMATION_CONFIGS_DEFAULT.SYSTEM_MIC_MUTE_AUTOMATIONS.controllerBindingBehavior

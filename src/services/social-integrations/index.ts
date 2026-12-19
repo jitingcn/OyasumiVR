@@ -68,7 +68,7 @@ import {
   initVrchatGroupAutomations,
   resetVrchatGroupAutomationsForTest,
 } from "./vrchat-group-automations";
-import { initVrchatLogService, resetVrchatLogForTest } from "./vrchat-log";
+import { resetVrchatLogForTest } from "./vrchat-log";
 import {
   initVrchatMicMuteAutomation,
   resetVrchatMicMuteAutomationForTest,
@@ -86,7 +86,6 @@ export async function initSocialIntegrationServices(): Promise<() => void> {
   initOscGeneralAutomations();
   initSleepingAnimationsAutomation();
   initFbtAvatarReloadWorkaround();
-  await initVrchatLogService();
   await initVrchatService();
   initVrchatAvatarAutomations();
   initVrchatGroupAutomations();

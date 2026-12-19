@@ -1,4 +1,5 @@
-import { automationConfigs, onCoreEvent } from "../../foundation";
+import { automationConfigs } from "../../foundation";
+import { onPulsoidHeartRateSample } from "../../social-integrations/pulsoid";
 import { enableSleepMode, onSleepModeChange, sleepMode } from "../sleep";
 
 const HEART_RATE_STALE_GAP_MS = 20_000;
@@ -39,46 +40,28 @@ export function pushHeartRateSample(bpm: number, nowMs: number = Date.now()): bo
   return false;
 }
 
-function parseHeartRatePayload(payload: unknown): { bpm: number; nowMs?: number } | null {
-  if (typeof payload === "number") return { bpm: payload };
-  if (payload && typeof payload === "object") {
-    const record = payload as Record<string, unknown>;
-    const bpm =
-      typeof record.bpm === "number"
-        ? record.bpm
-        : typeof record.heartRate === "number"
-          ? record.heartRate
-          : null;
-    if (bpm === null) return null;
-    const nowMs = typeof record.nowMs === "number" ? record.nowMs : undefined;
-    return { bpm, nowMs };
-  }
-  return null;
-}
-
 export function initSleepModeEnableOnHeartRateCalmPeriodAutomation(): () => void {
   const unsubSleep = onSleepModeChange((transition) => {
     if (!transition.enabled) {
       sleepModeLastDisabled = transition.time;
     }
   });
-  const onHeartRate = (payload: unknown) => {
-    const parsed = parseHeartRatePayload(payload);
-    if (!parsed) return;
-    pushHeartRateSample(parsed.bpm, parsed.nowMs);
-  };
-  const unsubs = [
-    unsubSleep,
-    onCoreEvent("pulsoid-heart-rate-event", onHeartRate),
-    onCoreEvent("heart_rate_update", onHeartRate),
-  ];
+  const unsubHeartRate = onPulsoidHeartRateSample((sample) => {
+    pushHeartRateSample(sample.bpm, sample.timestamp);
+  });
   return () => {
-    for (const unsub of unsubs) unsub();
+    unsubSleep();
+    unsubHeartRate();
+    resetCalmPeriod();
   };
 }
 
-export function resetSleepModeEnableOnHeartRateCalmPeriodAutomationForTest(): void {
+function resetCalmPeriod(): void {
   thresholdLastExceeded = 0;
   heartRateLastReceived = 0;
   sleepModeLastDisabled = 0;
+}
+
+export function resetSleepModeEnableOnHeartRateCalmPeriodAutomationForTest(): void {
+  resetCalmPeriod();
 }

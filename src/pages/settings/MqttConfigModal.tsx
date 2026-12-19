@@ -1,13 +1,12 @@
-import { batch, computed, openUrl, Scroll, signal, Text, View } from "nsh";
+import { batch, computed, openUrl, Scroll, signal, Text } from "nsh";
 import { t } from "../../i18n";
 import { APP_SETTINGS_DEFAULT } from "../../models";
 import {
   appSettings,
-  MqttClient,
-  reconnectMqtt,
-  updateAppSettings,
+  syncMqttSettings,
+  saveMqttSettings,
+  testMqttConnection,
 } from "../../services";
-import { unprotectSecret } from "../../utils/secrets";
 import {
   Alert,
   Badge,
@@ -30,7 +29,6 @@ export interface MqttConfigModalProps {
 type TestResultState = "idle" | "testing" | "success" | "error";
 
 const HOME_ASSISTANT_MQTT_DOCS_URL = "https://www.home-assistant.io/integrations/mqtt/";
-const TEST_CONNECTION_TIMEOUT_MS = 5000;
 
 /** Dedicated Home Assistant / MQTT WebSocket broker configuration modal with connection testing. */
 export function MqttConfigModal(props: MqttConfigModalProps) {
@@ -40,7 +38,13 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
   const host = signal<string>(appSettings().mqttHost ?? "");
   const port = signal<number | null>(appSettings().mqttPort);
   const username = signal<string>(appSettings().mqttUsername ?? "");
-  const password = signal<string>(appSettings().mqttPassword ?? "");
+  const password = signal<string | undefined>(undefined);
+  const savedPassword = computed(() =>
+    password() === undefined && host().trim() === appSettings().mqttHost &&
+    Boolean(appSettings().mqttProtectedPassword)
+  );
+  const saving = signal(false);
+  const saveError = signal("");
   const secureSocket = signal<boolean>(appSettings().mqttSecureSocket);
   const testResult = signal<TestResultState>("idle");
   const testError = signal<string>("");
@@ -52,7 +56,8 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
       host.set(current.mqttHost ?? "");
       port.set(current.mqttPort);
       username.set(current.mqttUsername ?? "");
-      password.set(current.mqttPassword ?? "");
+      password.set(undefined);
+      saveError.set("");
       secureSocket.set(current.mqttSecureSocket);
       testResult.set("idle");
       testError.set("");
@@ -72,61 +77,41 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
     testResult.set("testing");
     testError.set("");
 
-    const trimmedHost = host().trim();
-    const targetPort = port() ?? (secureSocket() ? 8884 : 1884);
-    const scheme = secureSocket() ? "wss" : "ws";
-    const url = `${scheme}://${trimmedHost}:${targetPort}`;
-
-    let resolvedPassword: string | null = password().trim() || null;
-    if (!resolvedPassword) {
-      const saved = appSettings();
-      if (saved.mqttProtectedPassword && saved.mqttHost === trimmedHost) {
-        resolvedPassword = await unprotectSecret(saved.mqttProtectedPassword).catch(() => null);
-      }
-    }
-
-    const probe = new MqttClient();
-    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await Promise.race([
-        probe.connect(url, {
-          clientId: `oyasumivr-test-${Math.random().toString(36).slice(2, 10)}`,
-          username: username().trim() || null,
-          password: resolvedPassword,
-          keepAliveSec: 15,
-        }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error("Connection timed out"));
-          }, TEST_CONNECTION_TIMEOUT_MS);
-        }),
-      ]);
+      await testMqttConnection({
+        host: host().trim(),
+        port: port(),
+        username: username().trim() || null,
+        secureSocket: secureSocket(),
+      }, password());
       testResult.set("success");
       testError.set("");
     } catch (err) {
       testResult.set("error");
       testError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-      probe.disconnect();
     }
   };
 
-  const handleSave = () => {
-    if (!validConfig()) return;
-    const trimmedHost = host().trim();
-    const trimmedUser = username().trim();
-    const trimmedPass = password().trim();
-    updateAppSettings({
-      mqttEnabled: enabled(),
-      mqttHost: trimmedHost.length > 0 ? trimmedHost : null,
-      mqttPort: port(),
-      mqttUsername: trimmedUser.length > 0 ? trimmedUser : null,
-      mqttPassword: trimmedPass.length > 0 ? trimmedPass : null,
-      mqttSecureSocket: secureSocket(),
-    });
-    void reconnectMqtt();
-    props.onClose();
+  const handleSave = async () => {
+    if (!validConfig() || saving()) return;
+    saving.set(true);
+    saveError.set("");
+    try {
+      await saveMqttSettings({
+        mqttEnabled: enabled(),
+        mqttHost: host().trim() || null,
+        mqttPort: port(),
+        mqttUsername: username().trim() || null,
+        mqttSecureSocket: secureSocket(),
+      }, password());
+      password.set(undefined);
+      syncMqttSettings();
+      props.onClose();
+    } catch (err) {
+      saveError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      saving.set(false);
+    }
   };
 
   return (
@@ -139,7 +124,7 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
       closeLabel={t("shared.modals.close")}
       onOpen={syncFromSettings}
       onOpenChange={(event) => {
-        if (!event.open) props.onClose();
+        if (!event.open && !saving()) props.onClose();
       }}
       footer={
         <>
@@ -147,12 +132,14 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
             testID="mqtt-cancel-btn"
             variant="secondary"
             label={t("shared.modals.cancel")}
+            disabled={saving()}
             onPress={props.onClose}
           />
           <Button
             testID="mqtt-save-btn"
             variant="primary"
-            disabled={!validConfig()}
+            disabled={!validConfig() || saving() || testResult() === "testing"}
+            loading={saving()}
             label={t("shared.modals.save")}
             onPress={handleSave}
           />
@@ -186,6 +173,15 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
           description={stripHtml(t("comp.mqtt-config-modal.websocketNote"))}
         />
 
+        <If when={Boolean(saveError())}>
+          <Alert
+            tone="destructive"
+            description={t("comp.mqtt-config-modal.testConnectionResult.errorMessage", {
+              error: saveError(),
+            })}
+          />
+        </If>
+
         <If when={enabled()}>
           <SettingList testID="mqtt-test-section">
             <SettingRow
@@ -197,7 +193,7 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
                 variant="secondary"
                 size="sm"
                 loading={testResult() === "testing"}
-                disabled={!validConfig() || testResult() === "testing"}
+                disabled={!validConfig() || saving() || testResult() === "testing"}
                 label={t("comp.mqtt-config-modal.testConnection.test")}
                 onPress={() => {
                   void handleTestConnection();
@@ -263,7 +259,10 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
                 placeholder="homeassistant.local"
                 class="w-56"
                 value={host()}
-                onChange={(event) => host.set(event.value)}
+                onChange={(event) => {
+                  if (password() && event.value.trim() !== host().trim()) password.set(undefined);
+                  host.set(event.value);
+                }}
               />
             </SettingRow>
 
@@ -304,14 +303,15 @@ export function MqttConfigModal(props: MqttConfigModalProps) {
             <SettingRow
               title={t("comp.mqtt-config-modal.password.title")}
               description={t("comp.mqtt-config-modal.password.description")}
+              onResetDefault={savedPassword() || password() ? () => password.set("") : undefined}
             >
               <Input
                 testID="mqtt-password-input"
                 accessibilityLabel={t("comp.mqtt-config-modal.password.title")}
                 masked
-                placeholder={t("shared.common.none")}
+                placeholder={savedPassword() ? "********" : t("shared.common.none")}
                 class="w-56"
-                value={password()}
+                value={password() ?? ""}
                 onChange={(event) => password.set(event.value)}
               />
             </SettingRow>

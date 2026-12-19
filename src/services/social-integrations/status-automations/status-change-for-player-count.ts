@@ -5,8 +5,8 @@ import { UserStatus, type VRChatCurrentUser } from "../../../models/vrchat";
 import { vrcStatusMessagesMatch } from "../../../utils/status-utils";
 import { automationConfigs, logEvent, sleepMode } from "../../foundation";
 import { isNotificationTypeEnabled, sendNotification } from "../notifications";
-import { setStatus, vrchatFailure, vrchatUser, vrchatWorld } from "../vrchat-api";
-import { vrcLogWorldPlayers } from "../vrchat-log";
+import { setStatus, vrchatFailure, vrchatProcessActive, vrchatUser, vrchatWorld } from "../vrchat-api";
+import { vrcLogInitialLoadComplete } from "../vrchat-log";
 
 export interface PlayerCountStatusAutomationOptions {
   debounceMs?: number;
@@ -65,20 +65,18 @@ function determineStatusPlan(
   };
 }
 
-export async function evaluatePlayerCountStatusNow(): Promise<boolean> {
+function playerCountStatusUser(): VRChatCurrentUser | null {
   const config = automationConfigs().CHANGE_STATUS_BASED_ON_PLAYER_COUNT;
-  if (!config.enabled) return false;
-  if (config.onlyIfSleepModeEnabled && !sleepMode()) return false;
-
+  if (!config.enabled || (config.onlyIfSleepModeEnabled && !sleepMode())) return null;
+  if (!vrchatProcessActive() || !vrcLogInitialLoadComplete() || !vrchatWorld().loaded) return null;
   const user = vrchatUser();
-  if (!user || user.status === UserStatus.Offline) return false;
+  return user && user.status !== UserStatus.Offline ? user : null;
+}
 
-  const world = vrchatWorld();
-  const logPlayers = vrcLogWorldPlayers();
-  if (!world.loaded && logPlayers.length === 0) return false;
-
-  const playerCount = world.loaded ? world.players.length : logPlayers.length;
-  const plan = determineStatusPlan(playerCount, user);
+export async function evaluatePlayerCountStatusNow(): Promise<boolean> {
+  const user = playerCountStatusUser();
+  if (!user) return false;
+  const plan = determineStatusPlan(vrchatWorld().players.length, user);
   if (plan.status === null && plan.statusMessage === null) return false;
 
   let failure: EventLogFailure | undefined;
@@ -152,17 +150,7 @@ export function initStatusChangeForPlayerCountAutomation(
   if (!effectInstalled) {
     effectInstalled = true;
     effect(() => {
-      if (!activeSignal()) return;
-      const cfg = automationConfigs().CHANGE_STATUS_BASED_ON_PLAYER_COUNT;
-      const isSleeping = sleepMode();
-      const user = vrchatUser();
-      const world = vrchatWorld();
-      const players = vrcLogWorldPlayers();
-      if (!cfg.enabled) return;
-      if (cfg.onlyIfSleepModeEnabled && !isSleeping) return;
-      if (!user || user.status === UserStatus.Offline) return;
-      if (!world.loaded && players.length === 0) return;
-      scheduleEvaluation();
+      if (activeSignal() && playerCountStatusUser()) scheduleEvaluation();
     });
   }
 }

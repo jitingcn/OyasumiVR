@@ -83,7 +83,7 @@ pub async fn on_ovr_tick() {
         *next_device_refresh = now + Duration::seconds(5);
         drop(next_device_refresh);
         update_handle_types().await;
-        update_all_devices(true).await;
+        update_all_devices().await;
     } else {
         drop(next_device_refresh);
     }
@@ -105,7 +105,7 @@ pub async fn on_ovr_event(event: ovr::system::VREvent) {
         ovr::raw::EVREventType::VREvent_TrackedDeviceActivated
         | ovr::raw::EVREventType::VREvent_TrackedDeviceDeactivated
         | ovr::raw::EVREventType::VREvent_TrackedDeviceRoleChanged => {
-            update_device(event.tracked_device_index(), true).await;
+            update_device(event.tracked_device_index(), None).await;
         }
         ovr::raw::EVREventType::VREvent_PropertyChanged => {
             let Some(tracked_device_property) = event.changed_property() else {
@@ -123,7 +123,7 @@ pub async fn on_ovr_event(event: ovr::system::VREvent) {
                 ovr::raw::ETrackedDeviceProperty::Prop_ModelNumber_String,
             ];
             if matching_properties.contains(&tracked_device_property) {
-                update_device(event.tracked_device_index(), true).await;
+                update_device(event.tracked_device_index(), None).await;
             }
         }
         ovr::raw::EVREventType::VREvent_SteamVRSectionSettingChanged => {
@@ -185,14 +185,27 @@ async fn update_handle_type(handle_type: OVRHandleType) {
 }
 
 #[cfg(windows)]
-async fn update_all_devices(emit: bool) {
-    for n in 0..(ovr::raw::k_unMaxTrackedDeviceCount as usize) {
-        update_device(ovr::TrackedDeviceIndex(n.try_into().unwrap()), emit).await;
+async fn update_all_devices() {
+    let poses = {
+        let context = OVR_CONTEXT.lock().await;
+        let Some(context) = context.as_ref() else {
+            return;
+        };
+        context.system().get_device_to_absolute_tracking_pose(
+            ovr::raw::ETrackingUniverseOrigin::TrackingUniverseStanding,
+            0.0,
+        )
+    };
+    for n in 0..ovr::raw::k_unMaxTrackedDeviceCount {
+        let connected = poses
+            .as_ref()
+            .is_ok_and(|p| p[n as usize].bDeviceIsConnected);
+        update_device(ovr::TrackedDeviceIndex(n as _), Some(connected)).await;
     }
 }
 
 #[cfg(windows)]
-async fn update_device(device_index: ovr::TrackedDeviceIndex, emit: bool) {
+async fn update_device(device_index: ovr::TrackedDeviceIndex, connected: Option<bool>) {
     let context = OVR_CONTEXT.lock().await;
     let Some(context) = context.as_ref() else {
         return;
@@ -271,7 +284,7 @@ async fn update_device(device_index: ovr::TrackedDeviceIndex, emit: bool) {
             ovr::raw::ETrackedDeviceProperty::Prop_ModelNumber_String,
         )
         .ok();
-    let is_connected = device_connected(&system, device_index);
+    let is_connected = connected.unwrap_or_else(|| device_connected(&system, device_index));
     let power_method = power_method_for_dongle(dongle_id.as_deref());
     let can_power_off = can_power_off_device(can_power_off, is_connected, power_method);
     let mut hmd_on_head = None;
@@ -366,7 +379,7 @@ async fn update_device(device_index: ovr::TrackedDeviceIndex, emit: bool) {
         let mut devices = OVR_DEVICES.lock().await;
         store_device(&mut devices, &device)
     };
-    if emit && changed {
+    if changed {
         OvrDeviceUpdateEvent { device }.emit();
     }
 }
@@ -434,20 +447,17 @@ async fn refresh_device_poses() {
             return;
         }
     };
-    let mut hmd_quaternion = None;
-    for (n, pose) in poses.iter().enumerate() {
-        if pose.bDeviceIsConnected && pose.bPoseIsValid {
-            let matrix = pose.mDeviceToAbsoluteTracking.m;
-            let q = quaternion_from_tracking_matrix(&matrix);
-            let pos = [matrix[0][3], matrix[1][3], matrix[2][3]];
-            // Update sleep and gesture detectors (0 == HMD)
-            if n == 0 {
-                SLEEP_DETECTOR.lock().await.log_pose(pos, q).await;
-                GESTURE_DETECTOR.lock().await.log_pose(pos, q).await;
-                hmd_quaternion = Some(q);
-            }
-        }
-    }
+    let pose = &poses[0];
+    let hmd_quaternion = if pose.bDeviceIsConnected && pose.bPoseIsValid {
+        let matrix = &pose.mDeviceToAbsoluteTracking.m;
+        let q = quaternion_from_tracking_matrix(matrix);
+        let pos = [matrix[0][3], matrix[1][3], matrix[2][3]];
+        SLEEP_DETECTOR.lock().await.log_pose(pos, q).await;
+        GESTURE_DETECTOR.lock().await.log_pose(pos, q).await;
+        Some(q)
+    } else {
+        None
+    };
     sleeping_pose::on_ovr_tick(hmd_quaternion).await;
 }
 

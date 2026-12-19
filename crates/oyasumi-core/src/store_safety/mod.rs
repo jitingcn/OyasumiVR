@@ -143,31 +143,13 @@ fn is_store_object(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// Recursively converts JSON objects into sorted `BTreeMap` structures and pretty-prints them,
-/// matching the deterministic sorted-JSON format of `settings.dat`.
-pub fn serialize_sorted_json(value: &Value) -> Result<Vec<u8>, String> {
+fn serialize_store(mut value: Value) -> Result<Vec<u8>, String> {
     if !value.is_object() {
         return Err("Store value must be a JSON object".to_string());
     }
-    let normalized = sort_json_value(value);
-    serde_json::to_vec_pretty(&normalized)
+    value.sort_all_objects();
+    serde_json::to_vec_pretty(&value)
         .map_err(|e| format!("Failed to serialize sorted store JSON: {e}"))
-}
-
-fn sort_json_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> =
-                map.iter().map(|(k, v)| (k, sort_json_value(v))).collect();
-            let mut out = serde_json::Map::new();
-            for (k, v) in sorted {
-                out.insert(k.clone(), v);
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(sort_json_value).collect()),
-        other => other.clone(),
-    }
 }
 
 /// Write via a temp file, fsync, verify the written bytes, then rename over
@@ -269,23 +251,28 @@ pub fn read_store_json_in(app_data_dir: &Path, store_name: &str) -> Result<Optio
 pub fn write_store_json_in(
     app_data_dir: &Path,
     store_name: &str,
-    value: &Value,
+    value: Value,
+    snapshot: bool,
 ) -> Result<(), String> {
     let path = resolve_store_path(app_data_dir, store_name)?;
-    let bytes = serialize_sorted_json(value)?;
-    write_file_atomic(&path, &bytes)
+    let bytes = serialize_store(value)?;
+    write_file_atomic(&path, &bytes)?;
+    // The live write has committed. A snapshot failure must not roll back the caller's state.
+    if snapshot
+        && let Err(error) = write_file_atomic(
+            &base_dir(app_data_dir).join(path.file_name().unwrap()),
+            &bytes,
+        )
+    {
+        log::warn!("Could not update {store_name} snapshot: {error}");
+    }
+    Ok(())
 }
 
 /// Reads a JSON store from the default OyasumiVR AppData directory (`co.raphii.oyasumi`).
 pub async fn read_store_json(store_name: String) -> Result<Option<Value>, String> {
     let data_dir = default_app_data_dir()?;
     read_store_json_in(&data_dir, &store_name)
-}
-
-/// Atomically writes a sorted-JSON store into the default OyasumiVR AppData directory (`co.raphii.oyasumi`).
-pub async fn write_store_json(store_name: String, value: Value) -> Result<(), String> {
-    let data_dir = default_app_data_dir()?;
-    write_store_json_in(&data_dir, &store_name, &value)
 }
 
 /// Overwrite the rolling latest-known-good snapshot for a store.
@@ -473,6 +460,97 @@ pub fn read_checkpoint(
         .map_err(|_| format!("Checkpoint '{checkpoint_id}' is not valid UTF-8"))
 }
 
+fn remove_if_present(path: &Path, directory: bool) -> Result<(), String> {
+    let result = if directory {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Cannot clear '{}': {error}", path.display())),
+    }
+}
+
+fn remove_keys(data: &mut Value, keys: &[String]) -> Result<bool, String> {
+    let Some(object) = data.as_object_mut() else {
+        return Ok(false);
+    };
+    let previous = object.len();
+    object.retain(|key, _| !keys.contains(key));
+    if previous == object.len() {
+        return Ok(false);
+    }
+    if let Some(settings) = object.get_mut("APP_SETTINGS")
+        && let Some(password) = settings.get("mqttPassword").and_then(Value::as_str)
+        && !password.is_empty()
+    {
+        let protected = crate::secrets::protect_secret(password.to_string())?;
+        settings["mqttPassword"] = Value::Null;
+        settings["mqttProtectedPassword"] = Value::String(protected);
+    }
+    Ok(true)
+}
+
+fn clear_history(data_dir: &Path, store: &str, keys: &[String]) -> Result<(), String> {
+    validate_name(store, false)?;
+    let base = base_dir(data_dir);
+    remove_if_present(&snapshot_path(&base, store), false)?;
+    if store == "event_log" {
+        remove_if_present(&data_dir.join("event-log.dat"), false)?;
+    }
+    let checkpoints = checkpoint_dir(&base, store);
+    let quarantine = quarantine_dir(&base, store);
+    if keys.is_empty() {
+        remove_if_present(&checkpoints, true)?;
+        return remove_if_present(&quarantine, true);
+    }
+
+    let content = checkpoint_content_dir(&base, store);
+    let mut obsolete = Vec::new();
+    for mut meta in list_checkpoints(&base, store)? {
+        if !meta.content_file_exists {
+            continue;
+        }
+        let Ok(raw) = read_checkpoint(&base, store, &meta.id) else {
+            continue;
+        };
+        let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if !remove_keys(&mut data, keys)? {
+            continue;
+        }
+        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+        obsolete.push(content.join(&meta.content_file));
+        meta.content_checksum = checksum(&bytes);
+        meta.content_file = format!("{}.dat", meta.content_checksum);
+        meta.content_size_bytes = bytes.len() as u64;
+        meta.schema_versions.retain(|key, _| !keys.contains(key));
+        write_file_atomic(&content.join(&meta.content_file), &bytes)?;
+        let metadata_path = checkpoints.join(format!("{}.json", meta.id));
+        let bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+        write_file_atomic(&metadata_path, &bytes)?;
+    }
+    for path in obsolete {
+        remove_if_present(&path, false)?;
+    }
+    if quarantine.is_dir() {
+        for entry in fs::read_dir(quarantine).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            if let Ok(mut data) = serde_json::from_slice::<Value>(&bytes)
+                && remove_keys(&mut data, keys)?
+            {
+                let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+                write_file_atomic(&path, &bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Move unusable live store bytes aside; None when there is no live file.
 pub fn quarantine_store(
     base: &Path,
@@ -531,6 +609,27 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_category_keeps_other_checkpoint_values_and_removes_old_bytes() {
+        let app = TempDir::new().unwrap();
+        let base = base_dir(app.path());
+        let raw = r#"{"APP_SETTINGS":{"language":"ja"},"VRCHAT_API":{"token":"private"}}"#;
+        let meta =
+            create_checkpoint(&base, "settings", raw, "manual", "1", BTreeMap::new()).unwrap();
+        save_snapshot(&base, "settings", raw).unwrap();
+        clear_history(app.path(), "settings", &["VRCHAT_API".into()]).unwrap();
+        let clean = read_checkpoint(&base, "settings", &meta.id).unwrap();
+        assert_eq!(clean, r#"{"APP_SETTINGS":{"language":"ja"}}"#);
+        assert!(
+            !checkpoint_content_dir(&base, "settings")
+                .join(meta.content_file)
+                .exists()
+        );
+        assert_eq!(read_snapshot(&base, "settings").unwrap(), None);
+        clear_history(app.path(), "settings", &[]).unwrap();
+        assert!(list_checkpoints(&base, "settings").unwrap().is_empty());
+    }
+
+    #[test]
     fn sorted_json_store_write_and_read_round_trips_deterministically() {
         let (_, app_dir) = setup();
         assert_eq!(
@@ -543,7 +642,7 @@ mod tests {
             "APP_SETTINGS": { "theme": "dark", "autoStart": true },
             "AUTOMATION_CONFIGS": { "version": 8 }
         });
-        write_store_json_in(app_dir.path(), "settings", &value).unwrap();
+        write_store_json_in(app_dir.path(), "settings", value.clone(), false).unwrap();
 
         assert_eq!(
             dir_entries(app_dir.path()),
@@ -567,6 +666,29 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reuses_live_bytes_and_failure_does_not_reject_a_committed_write() {
+        let (_, app) = setup();
+        let snapshot = base_dir(app.path()).join("settings.dat");
+        let live = app.path().join("settings.dat");
+        write_store_json_in(
+            app.path(),
+            "settings.dat",
+            serde_json::json!({"b":1,"a":2}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(), fs::read(live).unwrap());
+        fs::remove_file(&snapshot).unwrap();
+        fs::create_dir(&snapshot).unwrap();
+        let updated = serde_json::json!({"b":3});
+        write_store_json_in(app.path(), "settings", updated.clone(), true).unwrap();
+        assert_eq!(
+            read_store_json_in(app.path(), "settings").unwrap(),
+            Some(updated)
+        );
+    }
+
+    #[test]
     fn store_json_rejects_non_objects_and_corrupt_files() {
         let (_, app_dir) = setup();
         for invalid in [
@@ -575,10 +697,14 @@ mod tests {
             serde_json::json!(42),
             serde_json::Value::Null,
         ] {
-            assert!(write_store_json_in(app_dir.path(), "settings", &invalid).is_err());
+            assert!(write_store_json_in(app_dir.path(), "settings", invalid, false).is_err());
         }
-        assert!(write_store_json_in(app_dir.path(), "../evil", &serde_json::json!({})).is_err());
-        assert!(write_store_json_in(app_dir.path(), "a..b.dat", &serde_json::json!({})).is_err());
+        assert!(
+            write_store_json_in(app_dir.path(), "../evil", serde_json::json!({}), false).is_err()
+        );
+        assert!(
+            write_store_json_in(app_dir.path(), "a..b.dat", serde_json::json!({}), false).is_err()
+        );
 
         fs::write(app_dir.path().join("settings.dat"), "{corrupt").unwrap();
         assert!(read_store_json_in(app_dir.path(), "settings").is_err());

@@ -88,9 +88,6 @@ fn discover_dashboard_icon() -> Option<PathBuf> {
 }
 
 fn start_overlay_runtime_once() -> Result<(), String> {
-    if std::env::var_os("OYASUMI_DISABLE_VR_OVERLAY").is_some() {
-        return Ok(());
-    }
     let Some(cmd_rx) = OVERLAY_CHANNELS
         ._command_rx
         .lock()
@@ -99,6 +96,9 @@ fn start_overlay_runtime_once() -> Result<(), String> {
     else {
         return Ok(());
     };
+    if std::env::var_os("OYASUMI_DISABLE_VR_OVERLAY").is_some() {
+        return Ok(());
+    }
     let state_rx = OVERLAY_CHANNELS._state_rx.clone();
     let config = OverlayRuntimeConfig {
         desktop_mirror_pid: Some(std::process::id()),
@@ -320,7 +320,7 @@ mod tests {
     fn runtime_info_reports_version() {
         let info = OyasumiNative::runtime_info();
         assert_eq!(info.version, oyasumi_core::APP_VERSION);
-        assert_eq!(info.flavour, "Dev");
+        assert_eq!(info.flavour, format!("{:?}", oyasumi_core::BUILD_FLAVOUR));
         assert!(!info.build_id.is_empty());
     }
 
@@ -373,6 +373,30 @@ mod tests {
         OyasumiNative::sync_overlay_state(state).expect("sync overlay state");
         assert!(OVERLAY_CHANNELS._state_rx.borrow().sleep_mode);
         assert_eq!(OVERLAY_CHANNELS._state_rx.borrow().locale, "ja");
+    }
+
+    #[test]
+    fn notifications_require_acceptance_by_a_live_overlay() {
+        RUNTIME.block_on(async {
+            let (tx, mut rx) = command_channel(1);
+            let args = json!({ "message": "Sleep mode" });
+            for accepted in [None, Some("visible".to_owned())] {
+                let request = commands::dispatch("overlay_add_notification", args.clone(), &tx);
+                let acknowledge = async {
+                    let Some(OverlayCommand::AddNotification { reply, .. }) = rx.recv().await
+                    else {
+                        panic!("expected a notification");
+                    };
+                    reply.send(accepted.clone()).unwrap();
+                };
+                let (response, ()) = tokio::join!(request, acknowledge);
+                let expected = accepted.map(|id| json!({ "notificationId": id }));
+                assert_eq!(response.unwrap(), expected.unwrap_or(Value::Null));
+            }
+            drop(rx);
+            let result = commands::dispatch("overlay_add_notification", args, &tx).await;
+            assert_eq!(result.unwrap(), Value::Null);
+        });
     }
 
     #[test]

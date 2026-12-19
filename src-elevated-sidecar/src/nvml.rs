@@ -1,12 +1,9 @@
 use crate::Models::{NvmlDevice, NvmlSetPowerManagementLimitError, NvmlStatus};
 use log::{error, info};
 use nvml_wrapper::Nvml;
-use std::sync::Mutex;
+use std::sync::LazyLock;
 
-lazy_static! {
-    static ref NVML_STATUS: Mutex<NvmlStatus> = Mutex::new(NvmlStatus::Initializing);
-    static ref NVML_HANDLE: Mutex<Option<Nvml>> = Default::default();
-}
+static NVML: LazyLock<Result<Nvml, NvmlStatus>> = LazyLock::new(init);
 
 /// An absolute path to `nvml.dll` in the Windows system directory, as Windows reports it.
 fn nvml_path() -> Option<std::path::PathBuf> {
@@ -26,52 +23,45 @@ fn nvml_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..written])).join("nvml.dll"))
 }
 
-pub fn init() -> bool {
+fn init() -> Result<Nvml, NvmlStatus> {
     let Some(path) = nvml_path() else {
         error!("[NVML] Could not determine the system directory");
-        *NVML_HANDLE.lock().unwrap() = None;
-        *NVML_STATUS.lock().unwrap() = NvmlStatus::LibLoadingError;
-        return false;
+        return Err(NvmlStatus::LibLoadingError);
     };
     info!("[NVML] Initializing NVML from {}", path.display());
-    match Nvml::builder().lib_path(path.as_os_str()).init() {
-        Ok(nvml) => {
-            info!("[NVML] Successfully initialized NVML");
-            *NVML_HANDLE.lock().unwrap() = Some(nvml);
-            *NVML_STATUS.lock().unwrap() = NvmlStatus::InitComplete;
-            true
-        }
-        Err(err) => {
-            *NVML_HANDLE.lock().unwrap() = None;
-            error!("[NVML] Could not initialize NVML: {}", err);
+    Nvml::builder()
+        .lib_path(path.as_os_str())
+        .init()
+        .map_err(|err| {
+            error!("[NVML] Could not initialize NVML: {err}");
             match err {
-                nvml_wrapper::error::NvmlError::DriverNotLoaded => {
-                    *NVML_STATUS.lock().unwrap() = NvmlStatus::DriverNotLoaded;
-                }
-                nvml_wrapper::error::NvmlError::LibloadingError(_) => {
-                    *NVML_STATUS.lock().unwrap() = NvmlStatus::LibLoadingError;
-                }
-                nvml_wrapper::error::NvmlError::NoPermission => {
-                    *NVML_STATUS.lock().unwrap() = NvmlStatus::NoPermission;
-                }
-                _ => {
-                    *NVML_STATUS.lock().unwrap() = NvmlStatus::NvmlUnknownError;
-                }
-            };
-            false
-        }
+                nvml_wrapper::error::NvmlError::DriverNotLoaded => NvmlStatus::DriverNotLoaded,
+                nvml_wrapper::error::NvmlError::LibloadingError(_) => NvmlStatus::LibLoadingError,
+                nvml_wrapper::error::NvmlError::NoPermission => NvmlStatus::NoPermission,
+                _ => NvmlStatus::NvmlUnknownError,
+            }
+        })
+}
+
+pub fn nvml_status() -> NvmlStatus {
+    match &*NVML {
+        Ok(_) => NvmlStatus::InitComplete,
+        Err(status) => *status,
     }
 }
 
-pub async fn nvml_status() -> NvmlStatus {
-    *NVML_STATUS.lock().unwrap()
-}
-
 pub fn nvml_get_devices() -> Vec<NvmlDevice> {
-    let nvml_guard = NVML_HANDLE.lock().unwrap();
-    let nvml = nvml_guard.as_ref().unwrap();
-    let count = nvml.device_count().unwrap();
-    let mut gpus: Vec<NvmlDevice> = Vec::new();
+    let Ok(nvml) = &*NVML else {
+        return Vec::new();
+    };
+    let count = match nvml.device_count() {
+        Ok(count) => count,
+        Err(err) => {
+            error!("[NVML] Could not count devices: {err}");
+            return Vec::new();
+        }
+    };
+    let mut gpus = Vec::with_capacity(count as usize);
     for n in 0..count {
         let device = match nvml.device_by_index(n) {
             Ok(device) => device,
@@ -83,10 +73,14 @@ pub fn nvml_get_devices() -> Vec<NvmlDevice> {
                 continue;
             }
         };
+        let (Ok(uuid), Ok(name)) = (device.uuid(), device.name()) else {
+            error!("[NVML] Could not identify GPU at index {n}");
+            continue;
+        };
         let constraints = device.power_management_limit_constraints().ok();
         gpus.push(NvmlDevice {
-            uuid: device.uuid().unwrap(),
-            name: device.name().unwrap(),
+            uuid,
+            name,
             power_limit: device.power_management_limit().unwrap_or(0),
             min_power_limit: constraints.as_ref().map(|c| c.min_limit).unwrap_or(0),
             max_power_limit: constraints.as_ref().map(|c| c.max_limit).unwrap_or(0),
@@ -96,14 +90,15 @@ pub fn nvml_get_devices() -> Vec<NvmlDevice> {
     gpus
 }
 
-pub async fn nvml_set_power_management_limit(
+pub fn nvml_set_power_management_limit(
     uuid: String,
     limit: u32,
 ) -> Result<(), NvmlSetPowerManagementLimitError> {
-    let nvml_guard = NVML_HANDLE.lock().unwrap();
-    let nvml = nvml_guard.as_ref().unwrap();
+    let nvml = NVML
+        .as_ref()
+        .map_err(|_| NvmlSetPowerManagementLimitError::DeviceAccessError)?;
 
-    let mut device = match nvml.device_by_uuid(uuid.clone()) {
+    let mut device = match nvml.device_by_uuid(uuid.as_str()) {
         Ok(device) => device,
         Err(err) => {
             error!(

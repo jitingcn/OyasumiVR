@@ -3,7 +3,9 @@ import { Application, Tray, Window, type MenuItem, type TrayOptions } from "nsh/
 import { currentLocale, t } from "../../i18n";
 import {
   appSettings,
+  flushPendingStores,
   runtimeInfo,
+  showToast,
   sleepMode,
   sleepPreparationAvailable,
   sleepPreparationTimedOut,
@@ -11,16 +13,16 @@ import {
   triggerSleepPreparation,
 } from "../foundation";
 
-export const mainWindowOpen = signal<boolean>(true);
+export const mainWindowOpen = signal(false);
 export const lastTrayOptions = signal<TrayOptions | null>(null);
 
-const quitListeners = new Set<() => void>();
+const quitListeners = new Set<() => void | Promise<void>>();
+let quitInFlight: Promise<void> | null = null;
 let initialized = false;
 let effectRegistered = false;
-let lastQuitMode: "explicit" | "lastWindowClosed" | null = null;
 const activeEpoch = signal(0);
 
-export function onQuitRequested(listener: () => void): () => void {
+export function onQuitRequested(listener: () => void | Promise<void>): () => void {
   quitListeners.add(listener);
   return () => {
     quitListeners.delete(listener);
@@ -49,19 +51,30 @@ export function hideMainWindow(): void {
   }
 }
 
-export function requestQuit(): void {
-  for (const listener of Array.from(quitListeners)) {
-    try {
-      listener();
-    } catch (err) {
-      console.error("[SystemTray] quit listener failed:", err);
-    }
-  }
+async function finishSession(restart: boolean): Promise<void> {
   try {
-    Application.quit();
-  } catch {
-    // Headless test runtime does not have a desktop application loop.
+    await flushPendingStores();
+    await Promise.all(Array.from(quitListeners, (listener) => listener()));
+    await flushPendingStores();
+    if (restart) Application.restart();
+    else Application.quit();
+  } catch (error) {
+    Application.cancelQuitRequest();
+    showMainWindow();
+    showToast(t("toasts.exitFailed"), { tone: "destructive", timeout: 8000 });
+    console.error("[SystemTray] Could not finish session:", error);
+    throw error;
+  } finally {
+    quitInFlight = null;
   }
+}
+
+export function requestQuit(): void {
+  quitInFlight ??= finishSession(false).catch(() => {});
+}
+
+export function requestRestart(): Promise<void> {
+  return (quitInFlight ??= finishSession(true));
 }
 
 function safeTranslate(key: string, fallback: string): string {
@@ -131,32 +144,18 @@ function applyTrayOptions(options: TrayOptions | null): void {
   }
 }
 
-function syncQuitMode(exitInSystemTray: boolean): void {
-  const mode = exitInSystemTray ? "explicit" : "lastWindowClosed";
-  if (lastQuitMode === mode) return;
-  lastQuitMode = mode;
-  try {
-    Application.setQuitMode(mode);
-  } catch {
-    // Ignore outside standalone desktop runtime.
-  }
-}
-
 function ensureTrayEffect(): void {
   if (effectRegistered) return;
   effectRegistered = true;
   effect(() => {
     if (activeEpoch() === 0) return;
-    // Track reactive inputs that determine tray menu labels, checked state, and quit mode.
     void sleepMode();
     void sleepPreparationAvailable();
     void sleepPreparationTimedOut();
     void mainWindowOpen();
     void currentLocale();
-    const exitToTray = appSettings().exitInSystemTray;
 
     untracked(() => {
-      syncQuitMode(exitToTray);
       const options = buildTrayOptions();
       queueMicrotask(() => {
         if (activeEpoch() === 0) return;
@@ -171,13 +170,8 @@ export function initSystemTrayService(): void {
   initialized = true;
   ensureTrayEffect();
 
-  if (appSettings().startInSystemTray) {
-    hideMainWindow();
-  } else {
-    mainWindowOpen.set(true);
-  }
+  if (!appSettings().startInSystemTray) mainWindowOpen.set(true);
 
-  syncQuitMode(appSettings().exitInSystemTray);
   applyTrayOptions(buildTrayOptions());
   activeEpoch.update((n) => n + 1);
 }
@@ -185,8 +179,8 @@ export function initSystemTrayService(): void {
 export function resetSystemTrayForTest(): void {
   activeEpoch.set(0);
   initialized = false;
-  lastQuitMode = null;
   quitListeners.clear();
-  mainWindowOpen.set(true);
+  quitInFlight = null;
+  mainWindowOpen.set(false);
   applyTrayOptions(null);
 }

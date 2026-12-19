@@ -143,7 +143,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
 
   const handleKeyDown = (event: KeyEvent) => {
     const actionId = props.actionId;
-    if (actionId === null || recordingSuccess()) return;
+    if (actionId === null || capturedKey() !== null) return;
 
     if (event.key === "Escape" || event.key === "Esc") {
       closeModal();
@@ -282,7 +282,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
           <Alert
             testID="hotkey-register-error"
             tone="destructive"
-            description={`Could not register ${registrationFailedCombo()}. It may already be in use.`}
+            description={t("toasts.hotkeyUnavailable", { shortcut: registrationFailedCombo() ?? "" })}
           />
         </If>
       </View>

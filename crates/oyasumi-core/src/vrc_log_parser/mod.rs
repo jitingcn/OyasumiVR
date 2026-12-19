@@ -4,8 +4,6 @@ pub mod events;
 use chrono::{Local, NaiveDateTime, TimeZone};
 use events::{VRC_LOG_CURRENT_FILE_EVENT, VRC_LOG_EVENT, VRCLogEvent, VrcLogCurrentFileEvent};
 use log::{debug, info, trace, warn};
-use std::ffi::OsStr;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs::{File, read_dir},
@@ -13,23 +11,12 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use sysinfo::{ProcessesToUpdate, System};
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 static MUTE_LOG_DIR_NO_EXIST_WARNINGS: AtomicBool = AtomicBool::new(false);
-static PROCESS_SYSINFO: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
 
 const RECENT_WRITE: Duration = Duration::from_secs(60);
 const LOG_AGE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
-
-async fn is_vrchat_running() -> bool {
-    let mut sys = PROCESS_SYSINFO.lock().await;
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    sys.processes_by_exact_name(OsStr::new("VRChat.exe"))
-        .count()
-        > 0
-}
 
 #[cfg(windows)]
 fn vrchat_log_dir() -> Option<PathBuf> {
@@ -54,14 +41,6 @@ fn get_latest_log_path(
     held_by_vrchat: &mut dyn FnMut(&Path) -> bool,
 ) -> Option<String> {
     let dir = vrchat_log_dir()?;
-    if read_dir(&dir).is_err() {
-        if !MUTE_LOG_DIR_NO_EXIST_WARNINGS.load(Ordering::Relaxed) {
-            warn!("[Core] VRChat log directory doesn't exist (yet)");
-            MUTE_LOG_DIR_NO_EXIST_WARNINGS.store(true, Ordering::Relaxed);
-        }
-        return None;
-    }
-    MUTE_LOG_DIR_NO_EXIST_WARNINGS.store(false, Ordering::Relaxed);
     pick_log_path(&dir, attached, SystemTime::now(), held_by_vrchat)
 }
 
@@ -111,14 +90,13 @@ fn is_open_for_writing(_path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn candidate_sort_key(path: &Path) -> Option<u64> {
+fn candidate_sort_key(meta: &std::fs::Metadata) -> u64 {
     use std::os::windows::prelude::MetadataExt;
-    path.metadata().ok().map(|m| m.creation_time())
+    meta.creation_time()
 }
 
 #[cfg(not(windows))]
-fn candidate_sort_key(path: &Path) -> Option<SystemTime> {
-    let meta = path.metadata().ok()?;
+fn candidate_sort_key(meta: &std::fs::Metadata) -> Option<SystemTime> {
     meta.created().ok().or_else(|| meta.modified().ok())
 }
 
@@ -128,46 +106,44 @@ pub fn pick_log_path(
     now: SystemTime,
     held_by_vrchat: &mut dyn FnMut(&Path) -> bool,
 ) -> Option<String> {
-    let mut candidates: Vec<PathBuf> = read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            name.starts_with("output_log_") && name.ends_with(".txt")
-        })
-        .filter(|entry| {
-            let path = entry.path();
-            if attached.is_some_and(|attached| path == Path::new(attached)) {
-                return true;
+    let Ok(entries) = read_dir(dir) else {
+        if !MUTE_LOG_DIR_NO_EXIST_WARNINGS.swap(true, Ordering::Relaxed) {
+            warn!("[Core] VRChat log directory doesn't exist (yet)");
+        }
+        return None;
+    };
+    MUTE_LOG_DIR_NO_EXIST_WARNINGS.store(false, Ordering::Relaxed);
+    let attached = attached.map(Path::new);
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("output_log_") || !name.ends_with(".txt") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() == 0 {
+            continue;
+        }
+        let path = entry.path();
+        if attached == Some(path.as_path()) {
+            if held_by_vrchat(&path) {
+                return path.to_str().map(String::from);
             }
-            path.metadata().is_ok_and(|metadata| {
-                is_current_enough(metadata.created().ok(), metadata.modified().ok(), now)
-            })
-        })
-        .filter(|entry| {
-            entry
-                .path()
-                .metadata()
-                .ok()
-                .map(|metadata| metadata.len() > 0)
-                .unwrap_or(false)
-        })
-        .map(|entry| entry.path())
-        .collect();
-    candidates.sort_by_key(|path| candidate_sort_key(path));
-    let newest = candidates.last()?;
-    let attached = attached
-        .map(Path::new)
-        .filter(|attached| candidates.iter().any(|candidate| candidate == attached));
-    if let Some(attached) = attached
-        && held_by_vrchat(attached)
-    {
-        return attached.to_str().map(String::from);
+        } else if !is_current_enough(meta.created().ok(), meta.modified().ok(), now) {
+            continue;
+        }
+        candidates.push((candidate_sort_key(&meta), path));
     }
+    candidates.sort_by_key(|(key, _)| *key);
+    let (_, newest) = candidates.last()?;
     candidates
         .iter()
         .rev()
-        .find(|candidate| held_by_vrchat(candidate))
+        .map(|(_, path)| path)
+        .find(|path| attached != Some(path.as_path()) && held_by_vrchat(path))
         .unwrap_or(newest)
         .to_str()
         .map(String::from)
@@ -326,6 +302,8 @@ fn start_log_watch_task(path: String) -> CancellationToken {
 }
 
 pub fn start_log_locator_task() -> CancellationToken {
+    #[cfg(windows)]
+    crate::os::process::init_process_monitor();
     let cancellation_token = CancellationToken::new();
     let cancellation_token_internal = cancellation_token.clone();
     tokio::spawn(async move {
@@ -339,7 +317,17 @@ pub fn start_log_locator_task() -> CancellationToken {
         };
         while !cancellation_token_internal.is_cancelled() {
             tokio::time::sleep(Duration::from_millis(1000)).await;
-            let vrchat_running = is_vrchat_running().await;
+            #[cfg(windows)]
+            let vrchat_running = crate::os::process::is_process_active("VRChat.exe", false).await;
+            #[cfg(not(windows))]
+            let vrchat_running = false;
+            if vrchat_running
+                && let Some(path) = ctx.current_log_path.as_deref().map(Path::new)
+                && is_open_for_writing(path)
+                && path.metadata().is_ok_and(|meta| meta.len() > 0)
+            {
+                continue;
+            }
             let log_path_option =
                 get_latest_log_path(ctx.current_log_path.as_deref(), &mut |path| {
                     vrchat_running && is_open_for_writing(path)

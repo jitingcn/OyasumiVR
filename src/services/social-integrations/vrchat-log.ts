@@ -207,20 +207,28 @@ export async function initVrchatLogService(): Promise<void> {
     stopLogFileEvent = onCoreEvent<string | null>("vrc-log-current-file-event", (path) => {
       vrcLogCurrentFile.set(typeof path === "string" ? path : null);
     });
+    await invokeCore("init_vrc_log_watcher").catch(() => {
+      detachLogListeners();
+    });
   }
-  await invokeCore("init_vrc_log_watcher").catch(() => undefined);
 }
 
 export async function stopVrchatLogService(): Promise<void> {
+  if (!initialized) return;
+  detachLogListeners();
   await invokeCore("stop_vrc_log_watcher").catch(() => undefined);
 }
 
-export function resetVrchatLogForTest(): void {
+function detachLogListeners(): void {
   stopLogEvent?.();
   stopLogEvent = null;
   stopLogFileEvent?.();
   stopLogFileEvent = null;
   initialized = false;
+}
+
+export function resetVrchatLogForTest(): void {
+  detachLogListeners();
   vrcLogWorldPlayers.set([]);
   vrcLogCurrentLocation.set(null);
   vrcLogInitialLoadComplete.set(false);

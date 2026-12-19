@@ -14,20 +14,22 @@ export interface RegisteredOscMethod {
   isVRCAvatarParameter: boolean;
 }
 
-const MAX_OSC_MESSAGE_HISTORY = 200;
-
 export const oscServerRunning = signal<boolean>(false);
 export const oscServerAddress = signal<string | null>(null);
 export const oscQueryServerAddress = signal<string | null>(null);
 export const oscVrchatAddress = signal<string | null>(null);
 export const oscVrchatOscQueryAddress = signal<string | null>(null);
-export const oscMessages = signal<OSCMessage[]>([]);
 export const oscLastMessageAt = signal<number | null>(null);
 
 const oscMessageListeners = new Set<(message: OSCMessage) => void>();
 const registeredMethods = new Map<string, RegisteredOscMethod>();
 
-let avatarContext: AvatarContext | null = null;
+const avatarAliases = new Map<string, string[]>();
+const incomingAliases = new Map<string, string>();
+let receiveWhitelist = new Set<string>();
+let whitelistUpdate: Promise<void> | undefined;
+let serverEnabled: boolean | undefined;
+let serverChange = Promise.resolve();
 let scriptQueue = new TaskQueue({ runUniqueTasksConcurrently: true });
 let initialized = false;
 const oscServiceActive = signal(false);
@@ -54,12 +56,6 @@ function normalizeOscParameters(
   });
 }
 
-function getAddressAliasesForAvatarContext(address: string): string[] {
-  if (!avatarContext || avatarContext.type !== "VRCHAT") return [];
-  if (!address.startsWith("/avatar/parameters")) return [];
-  return avatarContext.parameters.find((p) => p.address === address)?.modularAliases ?? [];
-}
-
 export function getOscTargetAddresses(): string[] {
   const settings = appSettings();
   const targets: string[] = [];
@@ -76,7 +72,17 @@ export function getOscTargetAddresses(): string[] {
 }
 
 export function updateOscAvatarContext(context: AvatarContext | null): void {
-  avatarContext = context;
+  const hadAliases = avatarAliases.size > 0;
+  avatarAliases.clear();
+  incomingAliases.clear();
+  if (context) {
+    for (const parameter of context.parameters) {
+      if (!parameter.modularAliases?.length) continue;
+      avatarAliases.set(parameter.address, parameter.modularAliases);
+      for (const alias of parameter.modularAliases) incomingAliases.set(alias, parameter.address);
+    }
+  }
+  if (hadAliases || avatarAliases.size) void syncReceiveWhitelist();
 }
 
 export function onOscMessage(listener: (message: OSCMessage) => void): () => void {
@@ -88,8 +94,8 @@ export function onOscMessage(listener: (message: OSCMessage) => void): () => voi
 
 function emitParsedOscMessage(message: OSCMessage): void {
   oscLastMessageAt.set(Date.now());
-  oscMessages.update((prev) => [message, ...prev].slice(0, MAX_OSC_MESSAGE_HISTORY));
-  for (const listener of Array.from(oscMessageListeners)) {
+  message.address = incomingAliases.get(message.address) ?? message.address;
+  for (const listener of oscMessageListeners) {
     try {
       listener(message);
     } catch (err) {
@@ -99,20 +105,24 @@ function emitParsedOscMessage(message: OSCMessage): void {
 }
 
 async function syncReceiveWhitelist(): Promise<void> {
-  const addresses: string[] = [];
+  const addresses = new Set<string>();
   for (const entry of registeredMethods.values()) {
-    const base = [entry.method.address, ...entry.aliases];
-    addresses.push(...base);
-    if (entry.isVRCAvatarParameter) {
-      for (const addr of base) {
-        addresses.push(`/avatar/parameters${addr}`);
-      }
+    for (const address of [entry.method.address, ...entry.aliases]) {
+      addresses.add(address);
+      if (!entry.isVRCAvatarParameter) continue;
+      const parameter = `/avatar/parameters${address}`;
+      addresses.add(parameter);
+      const aliases = avatarAliases.get(parameter);
+      if (aliases) for (const alias of aliases) addresses.add(alias);
     }
   }
-  const unique = Array.from(new Set(addresses));
-  await invokeCore("set_osc_receive_address_whitelist", { whitelist: unique }).catch(
-    () => undefined
-  );
+  if (addresses.size === receiveWhitelist.size && [...addresses].every((a) => receiveWhitelist.has(a))) {
+    return;
+  }
+  receiveWhitelist = addresses;
+  await invokeCore("set_osc_receive_address_whitelist", { whitelist: [...addresses] }).catch(() => {
+    if (receiveWhitelist === addresses) receiveWhitelist.clear();
+  });
 }
 
 export async function registerOscMethod(
@@ -120,23 +130,29 @@ export async function registerOscMethod(
   options: { aliases?: string[]; isVRCAvatarParameter?: boolean } = {}
 ): Promise<void> {
   const entry: RegisteredOscMethod = {
-    method: deepClone(method),
+    method: { ...method },
     aliases: options.aliases ?? [],
     isVRCAvatarParameter: options.isVRCAvatarParameter ?? false,
   };
   registeredMethods.set(method.address, entry);
-  await syncReceiveWhitelist();
+  whitelistUpdate ??= Promise.resolve().then(() => {
+    whitelistUpdate = undefined;
+    return syncReceiveWhitelist();
+  });
+  const update = whitelistUpdate;
   if (oscServerRunning()) {
     await invokeCore("add_osc_method", { method: entry.method }).catch(() => undefined);
   }
+  await update;
 }
 
 export async function setOscMethodValue(address: string, value: string): Promise<void> {
   const existing = registeredMethods.get(address);
-  if (existing) {
-    existing.method.value = value;
+  if (!existing || existing.method.value === value) return;
+  existing.method.value = value;
+  if (oscServerRunning()) {
+    await invokeCore("set_osc_method_value", { address, value }).catch(() => undefined);
   }
-  await invokeCore("set_osc_method_value", { address, value }).catch(() => undefined);
 }
 
 export async function validateOscAddress(addr: string): Promise<boolean> {
@@ -187,7 +203,6 @@ export async function startOscServer(): Promise<{
   for (const entry of registeredMethods.values()) {
     await invokeCore("add_osc_method", { method: entry.method }).catch(() => undefined);
   }
-  await syncReceiveWhitelist();
   await fetchVrchatOscAddresses();
 
   return { oscAddress: oscAddr, oscQueryAddress: oscQueryAddr };
@@ -197,6 +212,8 @@ export async function stopOscServer(): Promise<void> {
   oscServerRunning.set(false);
   oscServerAddress.set(null);
   oscQueryServerAddress.set(null);
+  oscVrchatAddress.set(null);
+  oscVrchatOscQueryAddress.set(null);
   await invokeCore("stop_osc_server").catch(() => undefined);
 }
 
@@ -211,16 +228,17 @@ export async function sendOsc(
   const params = normalizeOscParameters(values).map((param) =>
     param.type === "String" ? { ...param, value: param.value.replace(/\\n/g, "\n") } : param
   );
-  const aliases = getAddressAliasesForAvatarContext(cleanAddress);
-  const resolvedAddresses = aliases.length > 0 ? aliases : [cleanAddress];
+  const resolvedAddresses = avatarAliases.get(cleanAddress) ?? [cleanAddress];
+  const types = params.map((p) => p.type);
+  const valuesToSend = params.map((p) => p.value);
 
   for (const targetAddr of targets) {
     for (const oscAddr of resolvedAddresses) {
       await invokeCore<boolean>("osc_send_command", {
         addr: targetAddr,
         oscAddr,
-        types: params.map((p) => p.type),
-        values: params.map((p) => p.value),
+        types,
+        values: valuesToSend,
       });
     }
   }
@@ -317,13 +335,16 @@ export async function initOscService(): Promise<void> {
     effect(() => {
       if (!oscServiceActive()) return;
       const enabled = appSettings().oscServerEnabled;
-      if (enabled) {
-        void startOscServer();
-      } else {
-        void stopOscServer();
-      }
+      if (serverEnabled === enabled) return;
+      serverEnabled = enabled;
+      serverChange = serverChange.then(async () => {
+        if (!initialized || serverEnabled !== enabled) return;
+        if (enabled) await startOscServer();
+        else await stopOscServer();
+      });
     });
   }
+  await serverChange;
 }
 
 export function resetOscServiceForTest(): void {
@@ -334,7 +355,10 @@ export function resetOscServiceForTest(): void {
   }
   registeredMethods.clear();
   oscMessageListeners.clear();
-  avatarContext = null;
+  avatarAliases.clear();
+  incomingAliases.clear();
+  receiveWhitelist.clear();
+  serverEnabled = undefined;
   scriptQueue.cancelPending("RESET");
   scriptQueue = new TaskQueue({ runUniqueTasksConcurrently: true });
   oscServerRunning.set(false);
@@ -342,6 +366,5 @@ export function resetOscServiceForTest(): void {
   oscQueryServerAddress.set(null);
   oscVrchatAddress.set(null);
   oscVrchatOscQueryAddress.set(null);
-  oscMessages.set([]);
   oscLastMessageAt.set(null);
 }

@@ -1,4 +1,4 @@
-import { deepClone } from '../utils/object-utils';
+import { deepClone, deepEqual } from '../utils/object-utils';
 import {
   runMigrations,
   type MigrationDefinition,
@@ -17,8 +17,8 @@ export type StoreCandidateKind = 'live' | 'snapshot' | 'checkpoint';
 export interface StoreCandidate {
   id: string;
   kind: StoreCandidateKind;
-  /** Raw store bytes; null marks a candidate that exists but cannot be read. */
-  contents: string | null;
+  /** The native bridge decodes live JSON. Backups arrive as text, unreadable files as null. */
+  contents: string | Record<string, unknown> | null;
 }
 
 export interface CandidateReport {
@@ -69,6 +69,7 @@ export interface LiveStoreState {
 }
 
 interface CandidateEvaluation {
+  unreadable?: boolean;
   report: CandidateReport;
   parsed: Record<string, unknown> | null;
   migrated: Record<string, unknown> | null;
@@ -77,33 +78,31 @@ interface CandidateEvaluation {
 }
 
 export async function decideStoreMigration(
-  candidates: StoreCandidate[],
+  candidates: StoreCandidate[] | AsyncIterable<StoreCandidate>,
   spec: StoreMigrationSpec
 ): Promise<StoreMigrationDecision> {
   const evaluations: CandidateEvaluation[] = [];
-  for (const candidate of candidates) {
-    evaluations.push(await evaluateCandidate(candidate, spec));
+  for await (const candidate of candidates) {
+    const evaluation = await evaluateCandidate(candidate, spec);
+    evaluations.push(evaluation);
+    if (evaluation.report.viable) break;
   }
   const reports = evaluations.map((evaluation) => evaluation.report);
   const selected = evaluations.find((evaluation) => evaluation.report.viable);
   if (!selected) {
     const live = evaluations.find((e) => e.report.kind === 'live');
-    if (
-      live &&
-      live.parsed === null &&
-      candidates.find((candidate) => candidate.kind === 'live')?.contents === null
-    ) {
+    if (live?.unreadable) {
       return { action: 'defer', reports };
     }
     return {
       action: 'install-defaults',
       contents: recoveredContents(evaluations, spec),
-      hadCandidates: candidates.length > 0,
+      hadCandidates: evaluations.length > 0,
       reports,
     };
   }
   if (selected.report.kind === 'live') {
-    if (JSON.stringify(selected.parsed) === JSON.stringify(selected.migrated)) {
+    if (deepEqual(selected.parsed, selected.migrated)) {
       return { action: 'keep-live', reports };
     }
     return {
@@ -136,24 +135,24 @@ export async function applyStoreMigration(
 ): Promise<void> {
   if (decision.action === 'keep-live' || decision.action === 'defer') return;
   if (decision.action === 'install') {
-    if (decision.checkpointLive && live.contents !== null) {
+    if (decision.checkpointLive && live.parsed !== null) {
       await ports.createCheckpoint(
         spec.storeName,
         decision.checkpointReason,
         schemaVersionVector(live.parsed, spec),
-        live.contents
+        live.contents ?? JSON.stringify(live.parsed)
       );
     }
     if (decision.quarantineLive) await ports.quarantineStore(spec.storeName);
     await ports.replaceStore(spec.storeName, decision.contents);
     return;
   }
-  if (live.parsed !== null && live.contents !== null) {
+  if (live.parsed !== null) {
     await ports.createCheckpoint(
       spec.storeName,
       'store-recovery',
       schemaVersionVector(live.parsed, spec),
-      live.contents
+      live.contents ?? JSON.stringify(live.parsed)
     );
   }
   await ports.quarantineStore(spec.storeName);
@@ -195,6 +194,7 @@ async function evaluateCandidate(
     parsed: Record<string, unknown> | null
   ): CandidateEvaluation => ({
     report: { ...report, reason },
+    unreadable: candidate.contents === null,
     parsed,
     migrated: null,
     resolved: {},
@@ -203,7 +203,9 @@ async function evaluateCandidate(
   if (candidate.contents === null) return unviable('candidate could not be read', null);
   let parsed: Record<string, unknown>;
   try {
-    const value: unknown = JSON.parse(candidate.contents);
+    const value: unknown = typeof candidate.contents === 'string'
+      ? JSON.parse(candidate.contents)
+      : candidate.contents;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       throw new Error('not a JSON object');
     }
@@ -211,14 +213,18 @@ async function evaluateCandidate(
   } catch {
     return unviable('candidate is not a JSON object', null);
   }
-  const migrated = deepClone(parsed);
+  const migrated = { ...parsed };
   const resolved: Record<string, unknown> = {};
   const failures: string[] = [];
   let migratedAnyKey = false;
   for (const [key, definition] of Object.entries(spec.migrations)) {
     if (!(key in migrated)) {
-      migrated[key] = definition.createFromStore?.(parsed) ?? deepClone(spec.defaults[key]);
-      resolved[key] = deepClone(migrated[key]);
+      try {
+        migrated[key] = definition.createFromStore?.(parsed) ?? deepClone(spec.defaults[key]);
+        resolved[key] = migrated[key];
+      } catch (error) {
+        failures.push(`creating key '${key}' failed: ${error}`);
+      }
       continue;
     }
     const result = await runMigrations(migrated[key] as Versioned, definition, parsed);
