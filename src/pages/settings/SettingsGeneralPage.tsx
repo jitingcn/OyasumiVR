@@ -17,6 +17,7 @@ import {
   enableElevatedFeatures,
   getOpenvrActionBindings,
   lighthouseConsoleStatus,
+  onQuitRequested,
   openSteamVRBindingConfiguration,
   openvrDashboardVisible,
   openvrDevices,
@@ -143,11 +144,13 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
   const polledBinding = signal<ControllerBindingInfo | null>(null);
   const polledError = signal<ControllerBindingError | null>(null);
 
-  let consoleDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let consoleDebounceTimer: number | undefined;
 
   const activeLanguage = computed(() => normalizeLocale(appSettings().userLanguage));
   const consolePathValue = computed(() => pathDraft() ?? appSettings().lighthouseConsolePath);
-  const consoleAlert = computed(() => lighthouseConsoleAlertMeta(lighthouseConsoleStatus()));
+  const consoleAlert = computed(() =>
+    lighthouseConsoleAlertMeta(pathDraft() === null ? lighthouseConsoleStatus() : "CHECKING")
+  );
 
   const hasLeftHand = computed(() =>
     openvrDevices().some((d) => d.class === "Controller" && d.role === "LeftHand")
@@ -194,15 +197,6 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
       label: t("settings.general.lighthousePowerControl.powerOffMode.standby.title"),
     },
   ]);
-
-  effect(() => {
-    cleanup(() => {
-      if (consoleDebounceTimer !== null) {
-        clearTimeout(consoleDebounceTimer);
-        consoleDebounceTimer = null;
-      }
-    });
-  });
 
   effect(() => {
     const status = openvrStatus();
@@ -272,27 +266,31 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
     });
   };
 
-  const commitConsolePath = async (nextPath: string) => {
-    if (consoleDebounceTimer !== null) {
-      clearTimeout(consoleDebounceTimer);
-      consoleDebounceTimer = null;
+  const commitConsolePath = (path: string) => {
+    clearTimeout(consoleDebounceTimer);
+    consoleDebounceTimer = undefined;
+    if (path !== appSettings().lighthouseConsolePath) {
+      updateAppSettings({ lighthouseConsolePath: path });
     }
-    await setLighthouseConsolePath(nextPath);
-    if (pathDraft() === nextPath) {
-      pathDraft.set(null);
-    }
+    pathDraft.set(null);
+  };
+
+  const flushConsolePath = () => {
+    const path = pathDraft();
+    if (path !== null) commitConsolePath(path);
   };
 
   const handleConsolePathInput = (value: string) => {
     pathDraft.set(value);
-    if (consoleDebounceTimer !== null) {
-      clearTimeout(consoleDebounceTimer);
-    }
-    consoleDebounceTimer = setTimeout(() => {
-      consoleDebounceTimer = null;
-      void commitConsolePath(value);
-    }, 500);
+    clearTimeout(consoleDebounceTimer);
+    consoleDebounceTimer = setTimeout(flushConsolePath, 500);
   };
+
+  const unsubscribe = onQuitRequested(flushConsolePath);
+  cleanup(() => {
+    unsubscribe();
+    flushConsolePath();
+  });
 
   const handleElevatedToggle = async (enable: boolean) => {
     if (elevatedSidecarOperation() !== "idle") return;
@@ -623,7 +621,7 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
               variant="ghost"
               accessibilityLabel={t("shared.common.resetToDefault")}
               onPress={() => {
-                void commitConsolePath(defaults.lighthouseConsolePath);
+                commitConsolePath(defaults.lighthouseConsolePath);
               }}
             />
           </If>
@@ -637,9 +635,8 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
               class="min-w-0 flex-1 font-mono"
               value={consolePathValue()}
               onChange={(event) => handleConsolePathInput(event.value)}
-              onSubmit={() => {
-                void commitConsolePath(consolePathValue());
-              }}
+              onSubmit={flushConsolePath}
+              onBlur={flushConsolePath}
             />
             <IconButton
               testID="general-lighthouse-console-validate-btn"
@@ -647,7 +644,10 @@ export function SettingsGeneralPage(_props: SettingsPageProps) {
               variant="secondary"
               accessibilityLabel={t("settings.general.lighthouseConsole.title")}
               onPress={() => {
-                void commitConsolePath(consolePathValue());
+                if (pathDraft() !== null) flushConsolePath();
+                else if (lighthouseConsoleStatus() !== "CHECKING") {
+                  void setLighthouseConsolePath(consolePathValue(), false);
+                }
               }}
             />
           </View>

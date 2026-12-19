@@ -1,9 +1,10 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import { APP_SETTINGS_DEFAULT, type OSCTarget } from "../../models";
 import {
   appSettings,
   invokeCore,
+  onQuitRequested,
   oscVrchatAddress,
   updateAppSettings,
 } from "../../services";
@@ -39,6 +40,8 @@ function isValidPort(port: number | null): port is number {
   return port !== null && Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
+let hostValidationGen = 0;
+
 export function SettingsOscPage(_props: SettingsPageProps) {
   const defaults = APP_SETTINGS_DEFAULT;
 
@@ -48,28 +51,14 @@ export function SettingsOscPage(_props: SettingsPageProps) {
   const portValidation = signal<FieldValidationState>("valid");
 
   let disposed = false;
-  let hostValidationGen = 0;
-  let hostDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let portDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let hostValidationTask: Promise<void> | undefined;
+  let hostDebounceTimer: number | undefined;
+  let portDebounceTimer: number | undefined;
 
   const hostValue = computed(() => hostDraft() ?? appSettings().oscCustomTargetHost);
   const portValue = computed<number | null>(() =>
     portDraft() !== undefined ? portDraft()! : appSettings().oscCustomTargetPort
   );
-
-  effect(() => {
-    cleanup(() => {
-      disposed = true;
-      if (hostDebounceTimer !== null) {
-        clearTimeout(hostDebounceTimer);
-        hostDebounceTimer = null;
-      }
-      if (portDebounceTimer !== null) {
-        clearTimeout(portDebounceTimer);
-        portDebounceTimer = null;
-      }
-    });
-  });
 
   const isTargetEnabled = (target: OSCTarget): boolean =>
     appSettings().oscTargets.includes(target);
@@ -100,56 +89,64 @@ export function SettingsOscPage(_props: SettingsPageProps) {
   });
 
   const validateHost = async (rawHost: string) => {
-    const gen = ++hostValidationGen;
+    const gen = hostValidationGen;
     const trimmed = rawHost.trim();
     const valid =
       trimmed.length > 0 &&
       (await invokeCore<boolean>("osc_valid_addr", { addr: `${trimmed}:1` }).catch(() => false));
-    if (disposed || gen !== hostValidationGen) return;
+    if (gen !== hostValidationGen) return;
 
     if (valid) {
-      hostValidation.set("valid");
       updateAppSettings({ oscCustomTargetHost: trimmed });
-      if (hostDraft() === rawHost) {
+      if (!disposed) {
+        hostValidation.set("valid");
         hostDraft.set(null);
       }
-    } else {
+    } else if (!disposed) {
       setTargetEnabled("CUSTOM", false);
       hostValidation.set("invalid");
     }
+  };
+
+  const flushHost = () => {
+    if (hostDebounceTimer !== undefined) {
+      clearTimeout(hostDebounceTimer);
+      hostDebounceTimer = undefined;
+      hostValidationTask = validateHost(hostDraft()!);
+    }
+    return hostValidationTask;
   };
 
   const handleHostChange = (value: string) => {
     hostDraft.set(value);
     hostValidationGen += 1;
     hostValidation.set("validating");
-    if (hostDebounceTimer !== null) clearTimeout(hostDebounceTimer);
-    hostDebounceTimer = setTimeout(() => {
-      hostDebounceTimer = null;
-      void validateHost(value);
-    }, 500);
+    clearTimeout(hostDebounceTimer);
+    hostDebounceTimer = setTimeout(flushHost, 500);
   };
 
   const handleHostReset = () => {
-    if (hostDebounceTimer !== null) {
-      clearTimeout(hostDebounceTimer);
-      hostDebounceTimer = null;
-    }
+    clearTimeout(hostDebounceTimer);
+    hostDebounceTimer = undefined;
     hostValidationGen += 1;
+    hostValidationTask = undefined;
     hostDraft.set(null);
     hostValidation.set("valid");
     updateAppSettings({ oscCustomTargetHost: defaults.oscCustomTargetHost });
   };
 
-  const validatePort = (port: number | null) => {
-    if (disposed) return;
+  const flushPort = () => {
+    if (portDebounceTimer === undefined) return;
+    clearTimeout(portDebounceTimer);
+    portDebounceTimer = undefined;
+    const port = portDraft() ?? null;
     if (isValidPort(port)) {
-      portValidation.set("valid");
       updateAppSettings({ oscCustomTargetPort: port });
-      if (portDraft() === port) {
+      if (!disposed) {
+        portValidation.set("valid");
         portDraft.set(undefined);
       }
-    } else {
+    } else if (!disposed) {
       setTargetEnabled("CUSTOM", false);
       portValidation.set("invalid");
     }
@@ -158,22 +155,29 @@ export function SettingsOscPage(_props: SettingsPageProps) {
   const handlePortChange = (port: number | null) => {
     portDraft.set(port);
     portValidation.set("validating");
-    if (portDebounceTimer !== null) clearTimeout(portDebounceTimer);
-    portDebounceTimer = setTimeout(() => {
-      portDebounceTimer = null;
-      validatePort(port);
-    }, 500);
+    clearTimeout(portDebounceTimer);
+    portDebounceTimer = setTimeout(flushPort, 500);
   };
 
   const handlePortReset = () => {
-    if (portDebounceTimer !== null) {
-      clearTimeout(portDebounceTimer);
-      portDebounceTimer = null;
-    }
+    clearTimeout(portDebounceTimer);
+    portDebounceTimer = undefined;
     portDraft.set(undefined);
     portValidation.set("valid");
     updateAppSettings({ oscCustomTargetPort: defaults.oscCustomTargetPort });
   };
+
+  const flushSettings = () => {
+    flushPort();
+    return flushHost();
+  };
+  const unsubscribe = onQuitRequested(flushSettings);
+  cleanup(() => {
+    disposed = true;
+    const pending = flushSettings();
+    if (pending) void pending.then(unsubscribe, unsubscribe);
+    else unsubscribe();
+  });
 
   return (
     <Pane title={t("settings.osc.title")} scrollable testID="settings-osc-page">
@@ -279,13 +283,8 @@ export function SettingsOscPage(_props: SettingsPageProps) {
                   value={hostValue()}
                   invalid={hostValidation() === "invalid"}
                   onChange={(event) => handleHostChange(event.value)}
-                  onSubmit={() => {
-                    if (hostDebounceTimer !== null) {
-                      clearTimeout(hostDebounceTimer);
-                      hostDebounceTimer = null;
-                    }
-                    void validateHost(hostValue());
-                  }}
+                  onSubmit={flushHost}
+                  onBlur={flushHost}
                 />
               </View>
               <If when={hostValidation() === "invalid"}>
@@ -345,6 +344,8 @@ export function SettingsOscPage(_props: SettingsPageProps) {
                   value={portValue()}
                   invalid={portValidation() === "invalid"}
                   onChange={(event) => handlePortChange(event.value)}
+                  onSubmit={flushPort}
+                  onBlur={flushPort}
                 />
               </View>
               <If when={portValidation() === "invalid"}>

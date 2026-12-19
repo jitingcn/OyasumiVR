@@ -10,6 +10,7 @@ import {
   initAutomationConfigs,
   initEventLog,
   initHotkeysService,
+  initLighthouseConsoleService,
   initOscService,
   initSleepModeState,
   modalStack,
@@ -52,6 +53,7 @@ interface StoredCheckpoint {
 }
 
 const simulateTooLargeReport = signal(false);
+const pendingHostCheck = signal<((valid: boolean) => void) | null>(null);
 
 function setupHarnessBackend(commandLog: Signal<string[]>): void {
   resetAllServicesForTest();
@@ -116,6 +118,9 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
         const addr = String(args?.addr ?? "");
         const colonIdx = addr.lastIndexOf(":");
         const host = colonIdx >= 0 ? addr.slice(0, colonIdx) : "";
+        if (host === "slow.test") {
+          return new Promise<boolean>((resolve) => pendingHostCheck.set(resolve));
+        }
         const port = Number.parseInt(colonIdx >= 0 ? addr.slice(colonIdx + 1) : "", 10);
         if (!host || host.includes("invalid") || host.includes(" ")) return false;
         return Number.isInteger(port) && port >= 1 && port <= 65535;
@@ -270,6 +275,7 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
   initEventLog();
   initSleepModeState();
   void initHotkeysService();
+  void initLighthouseConsoleService();
   void initOscService();
 }
 
@@ -330,6 +336,17 @@ function SettingsHarness() {
             });
           }}
         />
+        <If when={pendingHostCheck() !== null}>
+          <Button
+            testID="resolve-host"
+            size="sm"
+            label="Resolve host"
+            onPress={() => {
+              pendingHostCheck()?.(true);
+              pendingHostCheck.set(null);
+            }}
+          />
+        </If>
         <Button
           testID="harness-toggle-too-large"
           variant="outline"
@@ -377,7 +394,7 @@ function SettingsHarness() {
           testID="harness-commands-line"
           class="font-mono text-(length:--type-xs) text-muted-foreground"
         >
-          {`Cmds:${commandLog().join(",")}`}
+          {`OSC:${appSettings().oscCustomTargetHost}:${appSettings().oscCustomTargetPort} Cmds:${commandLog().join(",")}`}
         </Text>
       </View>
 
