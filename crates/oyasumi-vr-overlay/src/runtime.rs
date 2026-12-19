@@ -1714,6 +1714,7 @@ impl LiveOpenVrSession {
 
     fn clear_desktop(&mut self) {
         if let Some((main, _)) = &mut self.desktop_tab {
+            main.hide_keyboard();
             let _ = main.clear_texture();
         }
         self.notice_surface = None;
@@ -2279,12 +2280,17 @@ impl OverlayRuntime {
                 || session.notice_surface.is_some()
                 || self.next_mirror_attempt.is_some()
             {
-                let _ = tab_main.poll_dashboard_input(false, session.desktop_scale);
+                let _ = tab_main.poll_dashboard_input(false, session.desktop_scale, |_| {});
                 self.release_desktop();
             }
             return;
         }
-        let (ray, scroll) = tab_main.poll_dashboard_input(true, session.desktop_scale);
+        let (ray, scroll) = tab_main.poll_dashboard_input(true, session.desktop_scale, |_key| {
+            #[cfg(windows)]
+            if let Some(mirror) = &mut self.desktop_mirror {
+                mirror.keyboard_input(_key);
+            }
+        });
         if self.desktop_mirror.is_none() && self.next_mirror_attempt.is_none_or(|at| now >= at) {
             let pid = self
                 .config
@@ -2353,6 +2359,11 @@ impl OverlayRuntime {
             }
             return;
         };
+        let Some((tab_main, _)) = &mut session.desktop_tab else {
+            return;
+        };
+        #[cfg(windows)]
+        mirror.sync_keyboard(tab_main, now);
         if let Err(err) = mirror.pointer(
             ray.and_then(|r| r.point),
             ray.is_some_and(|r| r.down),
@@ -2363,9 +2374,6 @@ impl OverlayRuntime {
             self.next_mirror_attempt = Some(now + Duration::from_secs(1));
             return;
         }
-        let Some((tab_main, _)) = &mut session.desktop_tab else {
-            return;
-        };
         match mirror.submit_frame(tab_main) {
             Ok(Some([width, height])) => {
                 let next_scale = [width as f32, height as f32];

@@ -109,6 +109,19 @@ struct OverlayTable {
     active_dashboard: unsafe extern "system" fn(u64) -> bool,
     _before_primary: [Slot; 3],
     primary_device: unsafe extern "system" fn() -> u32,
+    _show_keyboard: Slot,
+    show_keyboard_for_overlay: unsafe extern "system" fn(
+        u64,
+        i32,
+        i32,
+        u32,
+        *const c_char,
+        u32,
+        *const c_char,
+        u64,
+    ) -> i32,
+    _get_keyboard_text: Slot,
+    hide_keyboard: unsafe extern "system" fn(),
 }
 
 #[repr(C)]
@@ -165,6 +178,8 @@ const _: () = {
     assert!(offset_of!(OverlayTable, create_dashboard) == 67 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, dashboard_visible) == 68 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, active_dashboard) == 69 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, show_keyboard_for_overlay) == 75 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, hide_keyboard) == 77 * size_of::<Slot>());
 };
 
 #[cfg(windows)]
@@ -511,6 +526,7 @@ pub struct OverlaySurfaceHandle {
     handle: u64,
     submitted: Option<Submitted>,
     mouse: dashboard::Mouse,
+    keyboard: dashboard::Keyboard,
     destroyed: bool,
 }
 
@@ -521,6 +537,7 @@ impl OverlaySurfaceHandle {
             handle,
             submitted: None,
             mouse: dashboard::Mouse::default(),
+            keyboard: dashboard::Keyboard::default(),
             destroyed: false,
         }
     }
@@ -715,15 +732,35 @@ impl OverlaySurfaceHandle {
         unsafe { ((*self.host.api).active_dashboard)(self.handle) }
     }
 
-    /// Poll dashboard mouse/scroll overlay events in normalized top-left coordinates.
-    pub fn poll_dashboard_input(&mut self, open: bool, scale: [f32; 2]) -> (Option<Ray>, f32) {
+    /// Poll normalized mouse/scroll input, forwarding keyboard text and `None` on dismissal.
+    pub fn poll_dashboard_input(
+        &mut self,
+        open: bool,
+        scale: [f32; 2],
+        mut keyboard_input: impl FnMut(Option<&str>),
+    ) -> (Option<Ray>, f32) {
         // SAFETY: `host.api` remains live through polling.
-        self.mouse
-            .poll(unsafe { &*self.host.api }, self.handle, open, scale)
+        let api = unsafe { &*self.host.api };
+        self.mouse.poll(api, self.handle, open, scale, |event| {
+            self.keyboard.input(event, &mut keyboard_input);
+        })
+    }
+
+    pub fn show_keyboard(&mut self, password: bool) -> Result<(), String> {
+        self.hide_keyboard();
+        // SAFETY: The host retains the table for the lifetime of this handle.
+        let api = unsafe { &*self.host.api };
+        self.keyboard.show(api, self.handle, password)
+    }
+
+    pub fn hide_keyboard(&mut self) {
+        // SAFETY: The overlay and host are still live.
+        self.keyboard.hide(unsafe { &*self.host.api });
     }
 
     /// Explicitly clear any bound texture and destroy the OpenVR overlay handle.
     pub fn destroy(mut self) -> Result<(), String> {
+        self.hide_keyboard();
         let _ = self.clear_texture();
         self.destroyed = true;
         // SAFETY: `self.host` outlives the handle destruction.
@@ -738,6 +775,7 @@ impl Drop for OverlaySurfaceHandle {
         if self.destroyed {
             return;
         }
+        self.hide_keyboard();
         let _ = self.clear_texture();
         // SAFETY: `self.host` drops after this `Drop::drop` finishes.
         unsafe {

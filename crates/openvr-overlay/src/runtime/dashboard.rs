@@ -40,6 +40,9 @@ const SCROLL_DISCRETE: u32 = 305;
 const OVERLAY_HIDDEN: u32 = 501;
 const DASHBOARD_DEACTIVATED: u32 = 503;
 const PRIMARY_DEVICE_CHANGED: u32 = 525;
+const KEYBOARD_CLOSED: u32 = 1200;
+const KEYBOARD_CHAR_INPUT: u32 = 1201;
+const KEYBOARD_DONE: u32 = 1202;
 
 // OpenVR preserves four-byte packing for Linux events and eight-byte alignment on Windows.
 #[repr(C)]
@@ -153,6 +156,78 @@ impl Dashboard {
 }
 
 #[derive(Default)]
+pub(super) struct Keyboard {
+    id: u64,
+    open: bool,
+}
+
+impl Keyboard {
+    pub(super) fn show(
+        &mut self,
+        api: &OverlayTable,
+        handle: u64,
+        password: bool,
+    ) -> Result<(), String> {
+        const MINIMAL: u32 = 1;
+        const MODAL: u32 = 2;
+        const SHOW_ARROW_KEYS: u32 = 4;
+        self.id = self.id.wrapping_add(1);
+        // Minimal mode forwards Return to NSH, which decides between submit and newline.
+        let multiline = !password;
+        // SAFETY: SteamVR borrows both strings and associates events with this live overlay.
+        check("ShowKeyboardForOverlay", unsafe {
+            (api.show_keyboard_for_overlay)(
+                handle,
+                i32::from(password),
+                i32::from(multiline),
+                MINIMAL | MODAL | SHOW_ARROW_KEYS,
+                c"OyasumiVR".as_ptr(),
+                16384,
+                c"".as_ptr(),
+                self.id,
+            )
+        })?;
+        self.open = true;
+        Ok(())
+    }
+
+    pub(super) fn hide(&mut self, api: &OverlayTable) {
+        if std::mem::take(&mut self.open) {
+            // SAFETY: Only close a keyboard opened by this live overlay.
+            unsafe { (api.hide_keyboard)() };
+        }
+    }
+
+    pub(super) fn input(&mut self, event: &Event, mut send: impl FnMut(Option<&str>)) {
+        if !self.open
+            || !matches!(
+                event.kind,
+                KEYBOARD_CHAR_INPUT | KEYBOARD_DONE | KEYBOARD_CLOSED
+            )
+        {
+            return;
+        }
+        // SAFETY: VREvent_Keyboard_t starts with eight UTF-8 bytes and a native u64.
+        // EventData has no padding in that range, even on four-byte-aligned Linux.
+        let [text, id] = unsafe { *std::ptr::from_ref(&event.data).cast::<[[u8; 8]; 2]>() };
+        if u64::from_ne_bytes(id) != self.id {
+            return;
+        }
+        if event.kind == KEYBOARD_CHAR_INPUT {
+            let len = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+            if let Ok(key) = std::str::from_utf8(&text[..len])
+                && !key.is_empty()
+            {
+                send(Some(key));
+            }
+        } else {
+            self.open = false;
+            send(None);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Mouse {
     state: MouseState,
 }
@@ -173,6 +248,7 @@ impl Mouse {
         handle: u64,
         open: bool,
         scale: [f32; 2],
+        inspect: impl FnMut(&Event),
     ) -> (Option<Ray>, f32) {
         let events = std::iter::from_fn(|| {
             let mut event = Event::default();
@@ -181,7 +257,7 @@ impl Mouse {
                 unsafe { (api.poll_overlay_event)(handle, &mut event, size_of::<Event>() as u32) };
             ready.then_some(event)
         });
-        self.input(open, scale, events)
+        self.input(open, scale, events.inspect(inspect))
     }
 
     pub(super) fn input(
@@ -288,6 +364,27 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn keyboard_ignores_previous_sessions_and_finishes_once() {
+        let mut keyboard = Keyboard { id: 7, open: true };
+        let mut input = event(KEYBOARD_CHAR_INPUT);
+        input.data.x = f32::from_ne_bytes(*b"\xe7\x8c\xab\0");
+        input.data.button = 6;
+        input.data.cursor_index = 0;
+        let mut keys = Vec::new();
+        let mut send = |key: Option<&str>| keys.push(key.map(str::to_owned));
+        keyboard.input(&input, &mut send);
+        input.data.button = 7;
+        keyboard.input(&input, &mut send);
+        input.kind = KEYBOARD_DONE;
+        keyboard.input(&input, &mut send);
+        input.kind = KEYBOARD_CLOSED;
+        keyboard.input(&input, &mut send);
+        input.kind = KEYBOARD_CHAR_INPUT;
+        keyboard.input(&input, &mut send);
+        assert_eq!(keys, [Some("猫".to_owned()), None]);
     }
 
     #[test]

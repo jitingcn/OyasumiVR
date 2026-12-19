@@ -1,8 +1,34 @@
 //! Windows.Graphics.Capture D3D11 mirror of the OyasumiVR NSH desktop window
-//! (`NshWindow` / `"OyasumiVR"`) with SteamVR dashboard pointer and wheel forwarding.
+//! (`NshWindow` / `"OyasumiVR"`) with SteamVR dashboard pointer, wheel and keyboard input.
 //!
 //! On non-Windows targets (or without the `panel` feature), provides a compile-clean stub
 //! returning a recoverable error on open.
+
+#[cfg(any(test, all(windows, feature = "panel")))]
+fn virtual_key(text: &str) -> Option<usize> {
+    Some(match text {
+        "\x08" => 0x08,
+        "\t" => 0x09,
+        "\r" | "\n" | "\r\n" => 0x0d,
+        "\x1b[F" => 0x23,
+        "\x1b[H" => 0x24,
+        "\x1b[D" => 0x25,
+        "\x1b[A" => 0x26,
+        "\x1b[C" => 0x27,
+        "\x1b[B" => 0x28,
+        "\x7f" | "\x1b[3~" => 0x2e,
+        _ => return None,
+    })
+}
+
+#[test]
+fn steamvr_editing_keys_do_not_turn_into_text() {
+    assert_eq!(virtual_key("\x08"), Some(8));
+    assert_eq!(virtual_key("\x1b[3~"), Some(46));
+    assert_eq!(virtual_key("\x1b[D"), Some(37));
+    assert_eq!(virtual_key("\r\n"), Some(13));
+    assert_eq!(virtual_key("文"), None);
+}
 
 /// Tightly packed RGBA8 client-area frame captured from the desktop OyasumiVR window.
 #[derive(Debug)]
@@ -70,6 +96,7 @@ mod platform {
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     use windows::Win32::System::Threading::*;
     use windows::Win32::System::WinRT::Direct3D11::{
@@ -78,6 +105,11 @@ mod platform {
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
     use windows::Win32::System::WinRT::{
         RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
+        TreeScope_Descendants, UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId,
+        UIA_ValuePatternId,
     };
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::HiDpi::*;
@@ -369,6 +401,58 @@ mod platform {
         }
     }
 
+    struct Editor {
+        element: IUIAutomationElement,
+        value: IUIAutomationValuePattern,
+        password: bool,
+        check_at: Instant,
+    }
+
+    impl Editor {
+        fn at(hwnd: HWND, mut point: POINT, now: Instant) -> WinResult<Option<Self>> {
+            let _dpi = PhysicalPixels::enter()?;
+            // NSH renders windowless RichEdit fields. Search the captured HWND, not the
+            // foreground app or the window currently covering the desktop coordinates.
+            // SAFETY: RoInitialize lives through all UIA calls and interface drops.
+            unsafe {
+                ClientToScreen(hwnd, &mut point).ok()?;
+                let automation: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let root = automation.ElementFromHandle(hwnd)?;
+                let focus = automation
+                    .CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &true.into())?;
+                let element = root.FindFirst(TreeScope_Descendants, &focus)?;
+                if element.CurrentControlType()? != UIA_EditControlTypeId {
+                    return Ok(None);
+                }
+                let bounds = element.CurrentBoundingRectangle()?;
+                if !(bounds.left..bounds.right).contains(&point.x)
+                    || !(bounds.top..bounds.bottom).contains(&point.y)
+                {
+                    return Ok(None);
+                }
+                let editor = Self {
+                    value: element.GetCurrentPatternAs(UIA_ValuePatternId)?,
+                    password: element.CurrentIsPassword()?.as_bool(),
+                    element,
+                    check_at: now + Duration::from_millis(250),
+                };
+                Ok(editor.editable()?.then_some(editor))
+            }
+        }
+
+        fn editable(&self) -> WinResult<bool> {
+            // SAFETY: The retained interfaces refer only to the field that opened the keyboard.
+            unsafe {
+                Ok(self.element.CurrentHasKeyboardFocus()?.as_bool()
+                    && self.element.CurrentIsEnabled()?.as_bool()
+                    && !self.element.CurrentIsOffscreen()?.as_bool()
+                    && !self.value.CurrentIsReadOnly()?.as_bool()
+                    && self.element.CurrentIsPassword()?.as_bool() == self.password)
+            }
+        }
+    }
+
     pub struct DesktopMirror {
         target: Target,
         session: GraphicsCaptureSession,
@@ -389,6 +473,8 @@ mod platform {
         down: bool,
         hovering: bool,
         last_pos: Option<POINT>,
+        keyboard_click: Option<POINT>,
+        editor: Option<Editor>,
         _apartment: Apartment,
     }
 
@@ -522,6 +608,8 @@ mod platform {
                 down: false,
                 hovering: false,
                 last_pos: None,
+                keyboard_click: None,
+                editor: None,
                 _apartment: apartment,
             };
             mirror.session.StartCapture()?;
@@ -713,6 +801,66 @@ mod platform {
                 .map_err(|e| e.to_string())
         }
 
+        pub(crate) fn sync_keyboard(&mut self, tab: &mut OverlaySurfaceHandle, now: Instant) {
+            if let Some(point) = self.keyboard_click.take() {
+                self.editor = None;
+                tab.hide_keyboard();
+                if let Ok(Some(editor)) = Editor::at(self.target.hwnd, point, now) {
+                    match tab.show_keyboard(editor.password) {
+                        Ok(()) => self.editor = Some(editor),
+                        Err(err) => log::warn!("SteamVR keyboard unavailable: {err}"),
+                    }
+                }
+            } else if let Some(editor) = &mut self.editor
+                && now >= editor.check_at
+            {
+                if editor.editable().unwrap_or(false) {
+                    editor.check_at = now + Duration::from_millis(250);
+                } else {
+                    self.editor = None;
+                    tab.hide_keyboard();
+                }
+            }
+        }
+
+        pub(crate) fn keyboard_input(&mut self, key: Option<&str>) {
+            let Some(editor) = &mut self.editor else {
+                return;
+            };
+            if !editor.editable().unwrap_or(false) || !self.target.owns_window() {
+                editor.check_at = Instant::now();
+                return;
+            }
+            // Tab commits without submitting a form or closing a modal with Escape.
+            let result = match key {
+                Some(text) => self.type_key(text),
+                None => {
+                    self.editor = None;
+                    self.type_key("\t")
+                }
+            };
+            if let Err(err) = result {
+                log::warn!("desktop keyboard input failed: {err}");
+            }
+        }
+
+        fn type_key(&self, text: &str) -> WinResult<()> {
+            let hwnd = Some(self.target.hwnd);
+            // SAFETY: Scalar key messages target the verified NSH window, never global input.
+            unsafe {
+                if let Some(key) = super::virtual_key(text) {
+                    PostMessageW(hwnd, WM_KEYDOWN, WPARAM(key), LPARAM(1))?;
+                    let released = LPARAM((1 << 31) | (1 << 30) | 1);
+                    PostMessageW(hwnd, WM_KEYUP, WPARAM(key), released)?;
+                } else if !text.chars().any(char::is_control) {
+                    for unit in text.encode_utf16() {
+                        PostMessageW(hwnd, WM_CHAR, WPARAM(usize::from(unit)), LPARAM(1))?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
         fn post(&self, msg: u32, flags: usize, point: POINT) -> WinResult<()> {
             let pos = u32::from(point.x as u16) | (u32::from(point.y as u16) << 16);
             if !self.target.owns_window() {
@@ -762,6 +910,7 @@ mod platform {
                 let msg = if down { WM_LBUTTONDOWN } else { WM_LBUTTONUP };
                 self.post(msg, usize::from(down), pos)?;
                 self.down = down;
+                self.keyboard_click = (!down).then_some(pos);
             }
             let delta = (scroll * WHEEL_DELTA as f32).round() as i16;
             if delta != 0 {
