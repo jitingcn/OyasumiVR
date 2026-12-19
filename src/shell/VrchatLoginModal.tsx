@@ -18,17 +18,20 @@ import {
 } from "../services";
 import {
   Alert,
+  AlertDialog,
   Badge,
   Button,
   Card,
-  Checkbox,
   Dialog,
   Divider,
   Field,
+  Icon,
   IconButton,
   Input,
   SegmentedControl,
+  SettingRow,
   StatusDot,
+  Switch,
   type StatusDotKind,
 } from "../ui";
 
@@ -75,12 +78,13 @@ function resolveLoginErrorMessage(code: string): string {
 export function VrchatLoginModal() {
   const username = signal("");
   const password = signal("");
-  const remember = signal(false);
+  const remember = signal(true);
   const twoFactorCode = signal("");
   const selectedMethodOverride = signal<VRChatVerify2FAMethod | null>(null);
   const addingAccount = signal(false);
   const submitting = signal(false);
   const errorMessage = signal<string | null>(null);
+  const pendingForgetProfile = signal<{ id: string; label: string } | null>(null);
 
   const isOpen = computed(() => isModalOpen("vrchatLogin"));
   const active2faMethod = computed<VRChatVerify2FAMethod>(
@@ -92,6 +96,17 @@ export function VrchatLoginModal() {
   const showTwoFactorStep = computed(
     () => !showLoggedInAccount() && vrchat2faRequired() !== null
   );
+  const sortedProfiles = computed(() =>
+    [...vrchatProfiles()].sort((a, b) => {
+      const labelA = (a.displayName ?? a.username ?? "").toLowerCase();
+      const labelB = (b.displayName ?? b.username ?? "").toLowerCase();
+      return labelA.localeCompare(labelB);
+    })
+  );
+  const canSubmitLogin = computed(
+    () => !submitting() && username().trim().length > 0 && password().length > 0
+  );
+  const canSubmit2FA = computed(() => !submitting() && /^[0-9]{6}$/.test(twoFactorCode().trim()));
 
   const modalTitle = computed(() => {
     if (showLoggedInAccount()) return t("comp.vrchat-accounts-modal.title");
@@ -106,6 +121,7 @@ export function VrchatLoginModal() {
     addingAccount.set(false);
     errorMessage.set(null);
     submitting.set(false);
+    pendingForgetProfile.set(null);
   };
 
   const handleClose = () => {
@@ -141,7 +157,7 @@ export function VrchatLoginModal() {
 
   const handleVerify2FA = async () => {
     const code = twoFactorCode().trim();
-    if (!code) {
+    if (!/^[0-9]{6}$/.test(code)) {
       errorMessage.set(t("comp.vrchat-login-tfa-modal.errors.INVALID_FORMAT"));
       return;
     }
@@ -192,286 +208,399 @@ export function VrchatLoginModal() {
     }
   };
 
+  const confirmForgetProfile = async () => {
+    const target = pendingForgetProfile();
+    if (!target) return;
+    pendingForgetProfile.set(null);
+    await deleteProfile(target.id);
+  };
+
   return (
-    <Dialog
-      testID="vrchat-login-modal"
-      open={isOpen()}
-      size="md"
-      title={modalTitle()}
-      showCloseButton
-      closeLabel={t("shared.modals.close")}
-      onOpenChange={(event) => {
-        if (!event.open) {
-          handleClose();
-        }
-      }}
-    >
-      <View class="gap-4">
-        <If when={errorMessage() !== null}>
-          <Alert testID="vrc-login-error" tone="destructive" description={errorMessage()!} />
-        </If>
+    <>
+      <Dialog
+        testID="vrchat-login-modal"
+        open={isOpen()}
+        size="md"
+        title={modalTitle()}
+        showCloseButton
+        closeLabel={t("shared.modals.close")}
+        onOpenChange={(event) => {
+          if (!event.open) {
+            handleClose();
+          }
+        }}
+      >
+        <View class="gap-4">
+          <If when={errorMessage() !== null}>
+            <Alert testID="vrc-login-error" tone="destructive" description={errorMessage()!} />
+          </If>
 
-        <If when={showLoggedInAccount()}>
-          <View class="gap-3" testID="vrc-account-panel">
-            <Card variant="elevated" padding="sm">
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="min-w-0 flex-1 gap-1">
-                  <View class="flex-row items-center gap-2">
-                    <StatusDot status={userStatusToDot(vrchatUser()?.status)} size="md" />
-                    <Text class="truncate text-(length:--type-base) font-semibold text-foreground">
-                      {vrchatUser()?.displayName ?? ""}
-                    </Text>
-                  </View>
-                  <If when={Boolean(vrchatUser()?.statusDescription)}>
-                    <Text class="truncate text-(length:--type-xs) text-muted-foreground">
-                      {vrchatUser()?.statusDescription ?? ""}
-                    </Text>
-                  </If>
-                </View>
-                <Button
-                  testID="vrc-logout-btn"
-                  variant="destructive"
-                  size="sm"
-                  icon="log-out"
-                  loading={submitting()}
-                  label={t("settings.integrations.disconnect")}
-                  onPress={() => void handleLogout()}
-                />
-              </View>
-            </Card>
-
-            <If when={vrchatProfiles().length > 0}>
-              <View class="gap-2">
-                <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
-                  {t("comp.vrchat-accounts-modal.description")}
-                </Text>
-                <Each of={vrchatProfiles()} key={(profile) => profile.id}>
-                  {(profile) => {
-                    const isCurrent = () => vrchatActiveProfile()?.id === profile().id;
-                    const displayLabel = () =>
-                      profile().displayName ??
-                      profile().username ??
-                      t("comp.vrchat-accounts-modal.unknownAccount");
-                    return (
-                      <Card variant="inset" padding="sm">
-                        <View class="flex-row items-center justify-between gap-2">
-                          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                            <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
-                              {displayLabel()}
-                            </Text>
-                            <If when={isCurrent()}>
-                              <Badge size="sm" tone="success" label={t("comp.main-status-bar.active")} />
-                            </If>
-                          </View>
-                          <View class="flex-row items-center gap-1.5">
-                            <If when={!isCurrent()}>
-                              <Button
-                                testID={`vrc-switch-profile-${profile().id}`}
-                                variant="secondary"
-                                size="sm"
-                                disabled={submitting() || profile().secretLocked}
-                                label={t("shared.modals.login")}
-                                onPress={() => void handleSwitchProfile(profile().id)}
-                              />
-                            </If>
-                            <IconButton
-                              testID={`vrc-forget-profile-${profile().id}`}
-                              icon="trash"
-                              size="sm"
-                              variant="ghost"
-                              disabled={submitting()}
-                              accessibilityLabel={t("comp.vrchat-accounts-modal.forget.tooltip")}
-                              onPress={() => void deleteProfile(profile().id)}
-                            />
-                          </View>
+          <If when={showLoggedInAccount()}>
+            <View class="gap-3" testID="vrc-account-panel">
+              <If
+                when={sortedProfiles().length > 0}
+                else={
+                  <Card variant="elevated" padding="sm">
+                    <View class="flex-row items-center justify-between gap-3">
+                      <View class="min-w-0 flex-1 gap-1">
+                        <View class="flex-row items-center gap-2">
+                          <StatusDot status={userStatusToDot(vrchatUser()?.status)} size="md" />
+                          <Text class="truncate text-(length:--type-base) font-semibold text-foreground">
+                            {vrchatUser()?.displayName ?? ""}
+                          </Text>
                         </View>
-                      </Card>
-                    );
-                  }}
-                </Each>
-              </View>
-            </If>
-
-            <View class="flex-row items-center justify-between gap-2 pt-1">
-              <Button
-                testID="vrc-add-account-btn"
-                variant="outline"
-                size="sm"
-                icon="plus"
-                label={t("comp.vrchat-accounts-modal.add")}
-                onPress={() => {
-                  errorMessage.set(null);
-                  addingAccount.set(true);
-                }}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                label={t("shared.modals.close")}
-                onPress={handleClose}
-              />
-            </View>
-          </View>
-        </If>
-
-        <If when={showTwoFactorStep()}>
-          <View class="gap-3" testID="vrc-2fa-form">
-            <Text class="text-(length:--type-sm) text-muted-foreground">
-              {t("comp.vrchat-login-tfa-modal.description")}
-            </Text>
-
-            <SegmentedControl<VRChatVerify2FAMethod>
-              testID="vrc-2fa-method"
-              fullWidth
-              value={active2faMethod()}
-              onChange={(event) => selectedMethodOverride.set(event.value)}
-              options={[
-                { value: "totp", label: "TOTP" },
-                { value: "otp", label: "OTP" },
-                { value: "emailotp", label: "Email OTP" },
-              ]}
-            />
-
-            <Field label={t("comp.vrchat-login-tfa-modal.title")}>
-              <Input
-                testID="vrc-2fa-code-input"
-                value={twoFactorCode()}
-                placeholder="123456"
-                onChange={(event) => twoFactorCode.set(event.value)}
-                onSubmit={() => void handleVerify2FA()}
-              />
-            </Field>
-
-            <View class="flex-row items-center justify-end gap-2 pt-1">
-              <Button
-                testID="vrc-2fa-back-btn"
-                variant="secondary"
-                size="sm"
-                label={t("shared.modals.back")}
-                onPress={() => {
-                  vrchat2faRequired.set(null);
-                  twoFactorCode.set("");
-                  errorMessage.set(null);
-                }}
-              />
-              <Button
-                testID="vrc-2fa-submit-btn"
-                variant="primary"
-                size="sm"
-                loading={submitting()}
-                label={t("shared.modals.confirm")}
-                onPress={() => void handleVerify2FA()}
-              />
-            </View>
-          </View>
-        </If>
-
-        <If when={!showLoggedInAccount() && !showTwoFactorStep()}>
-          <View class="gap-3" testID="vrc-login-form">
-            <If when={vrchatProfiles().length > 0 && !addingAccount()}>
-              <View class="gap-2">
-                <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
-                  {t("comp.vrchat-accounts-modal.description")}
-                </Text>
-                <Each of={vrchatProfiles()} key={(profile) => profile.id}>
-                  {(profile) => (
-                    <Card variant="inset" padding="sm">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-foreground">
-                          {profile().displayName ??
-                            profile().username ??
-                            t("comp.vrchat-accounts-modal.unknownAccount")}
-                        </Text>
-                        <View class="flex-row items-center gap-1.5">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={submitting() || profile().secretLocked}
-                            label={t("shared.modals.login")}
-                            onPress={() => void handleSwitchProfile(profile().id)}
-                          />
-                          <IconButton
-                            icon="trash"
-                            size="sm"
-                            variant="ghost"
-                            disabled={submitting()}
-                            accessibilityLabel={t("comp.vrchat-accounts-modal.forget.tooltip")}
-                            onPress={() => void deleteProfile(profile().id)}
-                          />
-                        </View>
+                        <If when={Boolean(vrchatUser()?.statusDescription)}>
+                          <Text class="truncate text-(length:--type-xs) text-muted-foreground">
+                            {vrchatUser()?.statusDescription ?? ""}
+                          </Text>
+                        </If>
                       </View>
-                    </Card>
-                  )}
-                </Each>
-                <Divider />
-              </View>
-            </If>
+                      <Button
+                        testID="vrc-logout-btn"
+                        variant="destructive"
+                        size="sm"
+                        icon="log-out"
+                        loading={submitting()}
+                        label={t("settings.integrations.disconnect")}
+                        onPress={() => void handleLogout()}
+                      />
+                    </View>
+                  </Card>
+                }
+              >
+                <View class="gap-2">
+                  <Text class="text-(length:--type-xs) text-muted-foreground">
+                    {t("comp.vrchat-accounts-modal.description")}
+                  </Text>
+                  <Each of={sortedProfiles()} key={(profile) => profile.id}>
+                    {(profile) => {
+                      const isCurrent = () => vrchatActiveProfile()?.id === profile().id;
+                      const displayLabel = () =>
+                        profile().displayName ??
+                        profile().username ??
+                        t("comp.vrchat-accounts-modal.unknownAccount");
+                      return (
+                        <Card
+                          variant={isCurrent() ? "elevated" : "inset"}
+                          padding="sm"
+                          class={isCurrent() ? "border border-primary/50" : ""}
+                        >
+                          <View class="gap-1.5">
+                            <View class="flex-row items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                                <If when={isCurrent()}>
+                                  <StatusDot
+                                    status={userStatusToDot(vrchatUser()?.status)}
+                                    size="sm"
+                                  />
+                                </If>
+                                <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
+                                  {displayLabel()}
+                                </Text>
+                                <If when={isCurrent()}>
+                                  <Badge
+                                    size="sm"
+                                    tone="success"
+                                    label={t("comp.main-status-bar.active")}
+                                  />
+                                </If>
+                              </View>
+                              <View class="flex-row items-center gap-1.5">
+                                <If
+                                  when={isCurrent()}
+                                  else={
+                                    <Button
+                                      testID={`vrc-switch-profile-${profile().id}`}
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={submitting() || profile().secretLocked}
+                                      label={t("shared.modals.login")}
+                                      onPress={() => void handleSwitchProfile(profile().id)}
+                                    />
+                                  }
+                                >
+                                  <Button
+                                    testID="vrc-logout-btn"
+                                    variant="destructive"
+                                    size="sm"
+                                    icon="log-out"
+                                    loading={submitting()}
+                                    label={t("settings.integrations.disconnect")}
+                                    onPress={() => void handleLogout()}
+                                  />
+                                </If>
+                                <IconButton
+                                  testID={`vrc-forget-profile-${profile().id}`}
+                                  icon="trash"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={submitting()}
+                                  accessibilityLabel={t("comp.vrchat-accounts-modal.forget.tooltip")}
+                                  onPress={() =>
+                                    pendingForgetProfile.set({
+                                      id: profile().id,
+                                      label: displayLabel(),
+                                    })
+                                  }
+                                />
+                              </View>
+                            </View>
+                            <If when={Boolean(profile().secretLocked)}>
+                              <View class="flex-row items-center gap-1.5">
+                                <Icon name="lock" size={12} mono tone="warning" />
+                                <Text class="text-(length:--type-xs) text-warning">
+                                  {t("comp.vrchat-accounts-modal.locked")}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
+                        </Card>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
 
-            <Field label={t("comp.vrchat-login-modal.username")}>
-              <Input
-                testID="vrc-username-input"
-                leadingIcon="user"
-                value={username()}
-                placeholder={t("comp.vrchat-login-modal.username")}
-                onChange={(event) => username.set(event.value)}
-              />
-            </Field>
-
-            <Field label={t("comp.vrchat-login-modal.password")}>
-              <Input
-                testID="vrc-password-input"
-                leadingIcon="lock"
-                masked
-                value={password()}
-                placeholder={t("comp.vrchat-login-modal.password")}
-                onChange={(event) => password.set(event.value)}
-                onSubmit={() => void handleLoginSubmit()}
-              />
-            </Field>
-
-            <Checkbox
-              testID="vrc-remember-checkbox"
-              checked={remember()}
-              label={t("comp.vrchat-login-modal.rememberCredentials")}
-              onChange={(event) => remember.set(event.checked)}
-            />
-
-            <Text class="text-(length:--type-xs) text-muted-foreground">
-              {t("comp.vrchat-login-modal.disclaimers.use")}
-            </Text>
-
-            <View class="flex-row items-center justify-end gap-2 pt-1">
-              <If when={addingAccount() && vrchatStatus() === "LOGGED_IN"}>
+              <View class="flex-row items-center justify-between gap-2 pt-1">
+                <Button
+                  testID="vrc-add-account-btn"
+                  variant="outline"
+                  size="sm"
+                  icon="plus"
+                  label={t("comp.vrchat-accounts-modal.add")}
+                  onPress={() => {
+                    errorMessage.set(null);
+                    addingAccount.set(true);
+                  }}
+                />
                 <Button
                   variant="secondary"
                   size="sm"
-                  label={t("shared.modals.back")}
+                  label={t("shared.modals.close")}
+                  onPress={handleClose}
+                />
+              </View>
+            </View>
+          </If>
+
+          <If when={showTwoFactorStep()}>
+            <View class="gap-3" testID="vrc-2fa-form">
+              <If when={username().trim().length > 0}>
+                <Text class="text-(length:--type-sm) font-medium text-foreground">
+                  {t("comp.vrchat-login-tfa-modal.loggingInAs", { username: username().trim() })}
+                </Text>
+              </If>
+              <Text class="text-(length:--type-sm) text-muted-foreground">
+                {t("comp.vrchat-login-tfa-modal.description")}
+              </Text>
+
+              <SegmentedControl<VRChatVerify2FAMethod>
+                testID="vrc-2fa-method"
+                fullWidth
+                value={active2faMethod()}
+                onChange={(event) => selectedMethodOverride.set(event.value)}
+                options={[
+                  { value: "totp", label: "TOTP" },
+                  { value: "otp", label: "OTP" },
+                  { value: "emailotp", label: "Email OTP" },
+                ]}
+              />
+
+              <Field label={t("comp.vrchat-login-tfa-modal.title")}>
+                <Input
+                  testID="vrc-2fa-code-input"
+                  value={twoFactorCode()}
+                  maxLength={6}
+                  placeholder="123456"
+                  onChange={(event) => twoFactorCode.set(event.value)}
+                  onSubmit={() => {
+                    if (canSubmit2FA()) void handleVerify2FA();
+                  }}
+                />
+              </Field>
+
+              <View class="flex-row items-center justify-end gap-2 pt-1">
+                <Button
+                  testID="vrc-2fa-back-btn"
+                  variant="secondary"
+                  size="sm"
+                  label={t("shared.modals.cancel")}
                   onPress={() => {
-                    addingAccount.set(false);
+                    vrchat2faRequired.set(null);
+                    twoFactorCode.set("");
                     errorMessage.set(null);
                   }}
                 />
-              </If>
-              <Button
-                testID="vrc-login-cancel-btn"
-                variant="secondary"
-                size="sm"
-                label={t("shared.modals.cancel")}
-                onPress={handleClose}
-              />
-              <Button
-                testID="vrc-login-submit-btn"
-                variant="primary"
-                size="sm"
-                icon="log-in"
-                loading={submitting()}
-                label={t("shared.modals.login")}
-                onPress={() => void handleLoginSubmit()}
-              />
+                <Button
+                  testID="vrc-2fa-submit-btn"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canSubmit2FA()}
+                  loading={submitting()}
+                  label={t("shared.modals.login")}
+                  onPress={() => void handleVerify2FA()}
+                />
+              </View>
             </View>
-          </View>
-        </If>
-      </View>
-    </Dialog>
+          </If>
+
+          <If when={!showLoggedInAccount() && !showTwoFactorStep()}>
+            <View class="gap-3" testID="vrc-login-form">
+              <If when={sortedProfiles().length > 0 && !addingAccount()}>
+                <View class="gap-2">
+                  <Text class="text-(length:--type-xs) font-semibold text-muted-foreground">
+                    {t("comp.vrchat-accounts-modal.description")}
+                  </Text>
+                  <Each of={sortedProfiles()} key={(profile) => profile.id}>
+                    {(profile) => {
+                      const displayLabel = () =>
+                        profile().displayName ??
+                        profile().username ??
+                        t("comp.vrchat-accounts-modal.unknownAccount");
+                      return (
+                        <Card variant="inset" padding="sm">
+                          <View class="gap-1.5">
+                            <View class="flex-row items-center justify-between gap-2">
+                              <Text class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-foreground">
+                                {displayLabel()}
+                              </Text>
+                              <View class="flex-row items-center gap-1.5">
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={submitting() || profile().secretLocked}
+                                  label={t("shared.modals.login")}
+                                  onPress={() => void handleSwitchProfile(profile().id)}
+                                />
+                                <IconButton
+                                  icon="trash"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={submitting()}
+                                  accessibilityLabel={t("comp.vrchat-accounts-modal.forget.tooltip")}
+                                  onPress={() =>
+                                    pendingForgetProfile.set({
+                                      id: profile().id,
+                                      label: displayLabel(),
+                                    })
+                                  }
+                                />
+                              </View>
+                            </View>
+                            <If when={Boolean(profile().secretLocked)}>
+                              <View class="flex-row items-center gap-1.5">
+                                <Icon name="lock" size={12} mono tone="warning" />
+                                <Text class="text-(length:--type-xs) text-warning">
+                                  {t("comp.vrchat-accounts-modal.locked")}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
+                        </Card>
+                      );
+                    }}
+                  </Each>
+                  <Divider />
+                </View>
+              </If>
+
+              <Field label={t("comp.vrchat-login-modal.username")}>
+                <Input
+                  testID="vrc-username-input"
+                  leadingIcon="user"
+                  value={username()}
+                  placeholder={t("comp.vrchat-login-modal.username")}
+                  onChange={(event) => username.set(event.value)}
+                />
+              </Field>
+
+              <Field label={t("comp.vrchat-login-modal.password")}>
+                <Input
+                  testID="vrc-password-input"
+                  leadingIcon="lock"
+                  masked
+                  value={password()}
+                  placeholder={t("comp.vrchat-login-modal.password")}
+                  onChange={(event) => password.set(event.value)}
+                  onSubmit={() => {
+                    if (canSubmitLogin()) void handleLoginSubmit();
+                  }}
+                />
+              </Field>
+
+              <Card variant="inset" padding="none">
+                <SettingRow
+                  compact
+                  title={t("comp.vrchat-login-modal.rememberCredentials")}
+                >
+                  <Switch
+                    testID="vrc-remember-checkbox"
+                    checked={remember()}
+                    accessibilityLabel={t("comp.vrchat-login-modal.rememberCredentials")}
+                    onChange={(event) => remember.set(event.checked)}
+                  />
+                </SettingRow>
+              </Card>
+
+              <View class="gap-1.5">
+                <Text class="text-(length:--type-xs) text-muted-foreground">
+                  {t("comp.vrchat-login-modal.disclaimers.use")}
+                </Text>
+                <Text class="text-(length:--type-xs) text-muted-foreground">
+                  {t("comp.vrchat-login-modal.disclaimers.brand")}
+                </Text>
+                <Text class="text-(length:--type-xs) text-muted-foreground">
+                  {t("comp.vrchat-login-modal.disclaimers.liability")}
+                </Text>
+              </View>
+
+              <View class="flex-row items-center justify-end gap-2 pt-1">
+                <If when={addingAccount() && vrchatStatus() === "LOGGED_IN"}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label={t("shared.modals.back")}
+                    onPress={() => {
+                      addingAccount.set(false);
+                      errorMessage.set(null);
+                    }}
+                  />
+                </If>
+                <Button
+                  testID="vrc-login-cancel-btn"
+                  variant="secondary"
+                  size="sm"
+                  label={t("shared.modals.cancel")}
+                  onPress={handleClose}
+                />
+                <Button
+                  testID="vrc-login-submit-btn"
+                  variant="primary"
+                  size="sm"
+                  icon="log-in"
+                  disabled={!canSubmitLogin()}
+                  loading={submitting()}
+                  label={t("shared.modals.login")}
+                  onPress={() => void handleLoginSubmit()}
+                />
+              </View>
+            </View>
+          </If>
+        </View>
+      </Dialog>
+
+      <AlertDialog
+        open={pendingForgetProfile() !== null}
+        title={t("comp.vrchat-accounts-modal.forget.title")}
+        description={t("comp.vrchat-accounts-modal.forget.message", {
+          account: pendingForgetProfile()?.label ?? "",
+        })}
+        cancelLabel={t("shared.modals.cancel")}
+        confirmLabel={t("comp.vrchat-accounts-modal.forget.confirm")}
+        destructive
+        onCancel={() => pendingForgetProfile.set(null)}
+        onConfirm={() => void confirmForgetProfile()}
+      />
+    </>
   );
 }

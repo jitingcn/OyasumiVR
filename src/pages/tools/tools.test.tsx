@@ -20,18 +20,29 @@ const FORBIDDEN_LEGACY_TERMS = [
   "imgui",
 ] as const;
 
-test("AboutPage renders version metadata, all 13 locales, open-source licenses, and excludes legacy runtimes", async () => {
+test("AboutPage renders atmospheric 2-column credits, version metadata, translator flags, and open-source licenses", async () => {
   const app = await openTools();
   const info = runtimeInfo();
 
   await app.waitFor("id:about-page");
-  await app.waitFor(`text:v${info.version}`);
-  await app.waitFor("text:NSH 0.10.1");
-  await app.waitFor(`text:${SUPPORTED_LOCALES.length} Translations`);
+  await app.waitFor("id:about-credits-rail");
+  await app.waitFor("id:about-version-text");
 
+  const initialText = app.texts().join("\n");
+  expect(initialText).toContain(`v${info.version}`);
+  expect(initialText).toContain(info.flavour.toUpperCase());
+  expect(initialText).toContain("Raphii");
+  expect(initialText).toContain("neuroblack");
+
+  for (const code of SUPPORTED_LOCALES.filter((c) => c !== "en" && c !== "nl")) {
+    expect(app.shows(`id:about-locale-row-${code}`)).toBe(true);
+    expect(initialText).toContain(LOCALE_METADATA[code].nativeName);
+  }
+
+  // Expand collapsible open-source licenses accordion and verify native stack entries only.
+  await app.press("text:Open-Source Licenses & Acknowledgements");
+  await app.waitFor("id:about-licenses-list");
   const allText = app.texts().join("\n");
-  expect(allText).toContain(`v${info.version}`);
-  expect(allText).toContain(info.flavour);
   expect(allText).toContain("Native Shell");
   expect(allText).toContain("OpenVR");
   expect(allText).toContain("rosc");
@@ -39,11 +50,6 @@ test("AboutPage renders version metadata, all 13 locales, open-source licenses, 
   expect(allText).toContain("reqwest");
   expect(allText).toContain("tiny-skia");
   expect(allText).toContain("resvg");
-
-  for (const code of SUPPORTED_LOCALES) {
-    expect(app.shows(`id:about-locale-row-${code}`)).toBe(true);
-    expect(allText).toContain(LOCALE_METADATA[code].nativeName);
-  }
 
   const lower = allText.toLowerCase();
   for (const forbidden of FORBIDDEN_LEGACY_TERMS) {
@@ -53,9 +59,8 @@ test("AboutPage renders version metadata, all 13 locales, open-source licenses, 
   await app.press("id:about-link-source");
   expect(app.openedUrls()).toContain("https://github.com/Raphiiko/OyasumiVR");
 
-  await app.press("id:about-back-btn");
-  await app.waitFor("text:Route: overview");
-  await app.waitFor("text:Dashboard Overview");
+  await app.press("id:about-open-editor-btn");
+  await app.waitFor("text:Route: translationEditor");
 });
 
 test("TranslationLoaderPage validates malformed JSON and ICU syntax, applies valid debug translations live, and clears them", async () => {

@@ -30,7 +30,10 @@ export {
   Divider,
   Pane,
   SectionHeader,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   type CardPadding,
   type CardProps,
   type CardVariant,
@@ -38,6 +41,9 @@ export {
   type PaneProps,
   type PaneSurface,
   type SectionHeaderProps,
+  type SettingCategoryProps,
+  type SettingListProps,
+  type SettingRowGroupProps,
   type SettingRowProps,
 } from "./Card";
 export {
@@ -87,6 +93,21 @@ export {
   type TextareaProps,
   type TimeInputProps,
 } from "./Fields";
+export { FlagIcon, resolveFlagCode, type FlagCode, type FlagIconProps } from "./FlagIcon";
+export {
+  ColorPicker,
+  ControllerBindingControl,
+  DurationInput,
+  FrameLimiterSelector,
+  LanguagePickerModal,
+  type ColorPickerProps,
+  type ControllerBindingControlProps,
+  type ControllerBindingError,
+  type ControllerBindingInfo,
+  type DurationInputProps,
+  type FrameLimiterSelectorProps,
+  type LanguagePickerModalProps,
+} from "./OyasumiControls";
 export {
   ICON_NAMES,
   Icon,

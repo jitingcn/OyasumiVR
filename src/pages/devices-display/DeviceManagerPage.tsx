@@ -1,4 +1,5 @@
 import { computed, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import { t } from "../../i18n";
 import {
   DEVICE_MANAGER_TAG_COLORS,
@@ -20,54 +21,58 @@ import {
   isDeviceObserved,
   knownDevices,
   lighthouseDevices,
-  lighthouseScanning,
   navigateTo,
   openvrDevices,
-  refreshLighthouseDevices,
-  refreshOpenvrDevices,
+  reinstallSteamFrameHelper,
   removeSteamFramePairing,
   removeTagFromDevice,
-  scanLighthouses,
-  setDeviceNickname,
-  setLighthousePowerStateForUser,
-  turnOffOvrDeviceForUser,
+  updateSteamFrameHelper,
   updateTag,
 } from "../../services";
 import {
   AlertDialog,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Checkbox,
   Dialog,
-  Divider,
   EmptyState,
-  Field,
   Icon,
   IconButton,
   Input,
   Pane,
-  SectionHeader,
   Select,
+  SettingCategory,
   StatusDot,
   Tabs,
-  type BadgeTone,
+  Tooltip,
+  controlMotion,
+  focusRing,
   type IconName,
   type SelectItem,
 } from "../../ui";
 import {
-  batteryBadgeTone,
+  DevicePowerActionButton,
+  LighthouseForceOnConfirmDialog,
+  LighthouseForceStateButtons,
+  SteamFrameStatusDetailDialog,
+  SteamFrameStatusPill,
+} from "./DeviceRowControls";
+import { LighthouseV1IdWizardModal } from "./LighthouseV1IdWizardModal";
+import {
+  consumeNextDeviceManagerTab,
   deviceDisplayName,
+  deviceRoleLabel,
+  deviceSerialOf,
   deviceTypeIcon,
   findLiveLighthouseForKnown,
   findLiveOvrForKnown,
   formatBatteryPercent,
+  getSteamFrameRow,
   sanitizeTagIdForTest,
+  type SteamFramePill,
+  type SteamFrameRowAction,
 } from "./shared";
+import { SteamFramePairingModal } from "./SteamFramePairingModal";
 
 export interface DeviceManagerPageProps {
   onOpenDevice?: (deviceId: string) => void;
@@ -85,270 +90,270 @@ interface DeviceGroup {
 
 const LIVE_TYPE_ORDER: readonly DMDeviceType[] = ["HMD", "CONTROLLER", "TRACKER", "LIGHTHOUSE"];
 
-function lighthousePowerTone(state: LighthouseDevice["powerState"]): BadgeTone {
-  switch (state) {
-    case "on":
-      return "success";
-    case "booting":
-      return "info";
-    case "sleep":
-    case "standby":
-      return "secondary";
-    default:
-      return "default";
-  }
-}
-
-function lighthousePowerLabel(state: LighthouseDevice["powerState"]): string {
-  switch (state) {
-    case "on":
-      return t("device-manager.actions.powerOn");
-    case "booting":
-      return t("device-manager.status.turningOn");
-    case "sleep":
-      return t("settings.general.lighthousePowerControl.powerOffMode.sleep.title");
-    case "standby":
-      return t("settings.general.lighthousePowerControl.powerOffMode.standby.title");
-    default:
-      return state;
-  }
-}
-
 interface DeviceRowProps {
   device: DMKnownDevice;
   liveOvr?: OVRDevice;
   liveLighthouse?: LighthouseDevice;
   observed: boolean;
   onOpen: (deviceId: string) => void;
-  onEditNickname: (device: DMKnownDevice) => void;
   onRequestForget: (device: DMKnownDevice) => void;
+  onRequestForceOnConfirm: (device: DMKnownDevice, lighthouse: LighthouseDevice) => void;
+  onOpenV1IdWizard: (lighthouse: LighthouseDevice) => void;
+  onSteamFramePill: (device: DMKnownDevice, pill: SteamFramePill, action?: SteamFrameRowAction) => void;
+  onSteamFrameAction: (device: DMKnownDevice, action: SteamFrameRowAction) => void;
 }
 
 function DeviceRow(props: DeviceRowProps) {
   const tags = computed(() => getTagsForKnownDevice(props.device));
-  const displayName = () => deviceDisplayName(props.device);
   const safeId = () => sanitizeTagIdForTest(props.device.id);
   const isOvrLive = () => props.liveOvr !== undefined && props.liveOvr.isConnected;
   const isLhLive = () => props.liveLighthouse !== undefined;
   const isActive = () => props.observed || isOvrLive() || isLhLive();
+  const isRightController = () =>
+    props.device.deviceType === "CONTROLLER" && props.liveOvr?.role === "RightHand";
+  const roleLabel = computed(() => deviceRoleLabel(props.device, props.liveOvr));
+  const serial = computed(() => deviceSerialOf(props.device, props.liveOvr, props.liveLighthouse));
+  const showBattery = computed(
+    () => Boolean(props.liveOvr && (props.liveOvr.providesBatteryStatus || props.liveOvr.isCharging))
+  );
+  const batteryPct = computed(() => formatBatteryPercent(props.liveOvr?.battery));
+  const isLowBattery = computed(() => showBattery() && !props.liveOvr?.isCharging && batteryPct() < 15);
+  const controllableLighthouse = computed(() =>
+    !props.device.disabled && props.liveLighthouse ? props.liveLighthouse : undefined
+  );
+  const frameRow = computed(() => getSteamFrameRow(props.device, isActive()));
 
   return (
-    <Card
+    <View
       testID={`dm-device-card-${safeId()}`}
-      padding="sm"
-      class={props.device.disabled ? "opacity-60" : ""}
+      class={`flex-row overflow-hidden rounded-(--radius) bg-surface-1 ${
+        props.device.disabled ? "opacity-65" : ""
+      }`}
     >
-      <View class="flex-row flex-wrap items-center justify-between gap-3">
+      {/* Left multi-segment tag-color accent strip */}
+      <If when={tags().length > 0}>
         <View
-          testID={`dm-device-row-body-${safeId()}`}
-          onPress={() => props.onOpen(props.device.id)}
-          class="min-w-0 flex-1 flex-row items-center gap-3"
+          testID={`dm-device-tag-strip-${safeId()}`}
+          class="w-1.5 shrink-0 flex-col"
         >
-          <View class="size-9 shrink-0 items-center justify-center rounded-(--radius) bg-surface-2 border border-border">
-            <Icon
-              name={deviceTypeIcon(props.device.deviceType)}
-              size={18}
-              tone={isActive() ? "primary" : "muted-foreground"}
-            />
-          </View>
-          <View class="min-w-0 flex-1 gap-1">
-            <View class="flex-row flex-wrap items-center gap-2">
-              <StatusDot
-                status={
-                  props.device.disabled
-                    ? "muted"
-                    : isActive()
-                      ? "online"
-                      : "offline"
-                }
-                size="sm"
-                accessibilityLabel={
-                  isActive()
-                    ? t("settings.troubleshooting.status.mqtt.CONNECTED")
-                    : t("device-manager.detail.notConnected")
-                }
+          <Each of={tags()} key={(tag) => tag.id}>
+            {(tag) => (
+              <View
+                class="flex-1"
+                style={{ backgroundColor: tag().color }} // data-color
               />
-              <Text class="truncate text-(length:--type-base) font-semibold text-foreground">
-                {displayName()}
-              </Text>
-              <If when={props.device.disabled}>
-                <Badge size="sm" tone="warning" label={t("device-manager.config.disabled.tooltip")} />
-              </If>
-              <If when={!isActive()}>
-                <Badge size="sm" tone="secondary" label={t("device-manager.detail.notConnected")} />
-              </If>
-            </View>
-            <View class="flex-row flex-wrap items-center gap-2">
-              <Text class="text-(length:--type-xs) text-muted-foreground">
-                {props.device.nickname
-                  ? `${props.device.typeName} - ${props.device.defaultName}`
-                  : props.device.typeName}
-              </Text>
-              <If when={props.liveOvr !== undefined && (props.liveOvr.providesBatteryStatus || props.liveOvr.isCharging)}>
-                <Badge
-                  testID={`dm-device-battery-${safeId()}`}
-                  size="sm"
-                  tone={batteryBadgeTone(props.liveOvr?.battery, props.liveOvr?.isCharging)}
-                  icon={props.liveOvr?.isCharging ? "battery-charging" : "battery"}
-                  label={`${formatBatteryPercent(props.liveOvr?.battery)}%`}
-                />
-              </If>
-              <If when={props.liveLighthouse !== undefined}>
-                <Badge
-                  testID={`dm-lh-state-${safeId()}`}
-                  size="sm"
-                  tone={lighthousePowerTone(props.liveLighthouse!.powerState)}
-                  label={lighthousePowerLabel(props.liveLighthouse!.powerState)}
-                />
-              </If>
-            </View>
-            <If when={tags().length > 0}>
-              <View class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                <Each of={tags()} key={(tag) => tag.id}>
-                  {(tag) => (
-                    <Badge size="sm" tone="default" testID={`dm-device-tag-${safeId()}-${sanitizeTagIdForTest(tag().id)}`}>
-                      <View
-                        class="size-2 shrink-0 rounded-full border border-border"
-                        style={{ backgroundColor: tag().color }}
-                      />
-                      <Text class="text-(length:--type-xs) font-medium text-foreground">
-                        {tag().name}
-                      </Text>
-                    </Badge>
-                  )}
-                </Each>
-              </View>
-            </If>
-          </View>
+            )}
+          </Each>
         </View>
+      </If>
 
-        <View class="shrink-0 flex-row flex-wrap items-center gap-1.5">
-          <If when={props.liveOvr !== undefined && props.liveOvr.canPowerOff}>
-            <Button
-              testID={`dm-power-off-${safeId()}`}
-              variant="secondary"
-              size="sm"
-              icon="power"
-              loading={Boolean(props.liveOvr?.isTurningOff)}
-              disabled={props.device.disabled || Boolean(props.liveOvr?.isTurningOff)}
-              label={
-                props.liveOvr?.isTurningOff
-                  ? t("device-manager.status.turningOff")
-                  : t("device-manager.actions.powerOff")
-              }
-              onPress={() => {
-                if (props.liveOvr) {
-                  void turnOffOvrDeviceForUser(props.liveOvr, displayName());
-                }
-              }}
-            />
+      <View class="min-w-0 flex-1 flex-row items-center justify-between gap-3 px-4 py-3">
+        {/* Clickable device summary opening DeviceDetailPage */}
+        <BaseButton
+          testID={`dm-device-row-body-${safeId()}`}
+          accessibilityLabel={deviceDisplayName(props.device)}
+          onPress={() => props.onOpen(props.device.id)}
+          class={`min-w-0 flex-1 flex-col items-stretch gap-2 rounded-sm text-left hover:opacity-90 active:opacity-80 ${focusRing} ${controlMotion}`}
+        >
+          <View class="flex-row items-center gap-3">
+            <View class="relative size-10 shrink-0 items-center justify-center rounded-(--radius) bg-surface-2">
+              <Icon
+                name={deviceTypeIcon(props.device.deviceType)}
+                size={22}
+                mirrored={isRightController()}
+                tone={isActive() ? "primary" : "muted-foreground"}
+              />
+              <If when={frameRow()?.badge !== undefined}>
+                <View class="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface-1 p-0.5">
+                  <StatusDot
+                    testID={`dm-frame-badge-${safeId()}`}
+                    size="sm"
+                    status={frameRow()!.badge === "connected" ? "success" : "warning"}
+                    pulse={frameRow()!.badge === "connecting"}
+                    accessibilityLabel={t(`steamFrame.status.${frameRow()!.badge}`)}
+                  />
+                </View>
+              </If>
+            </View>
+
+            <View class="min-w-0 flex-1 gap-0.5">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
+                  {props.device.typeName}
+                </Text>
+                <If when={props.device.disabled}>
+                  <View
+                    tooltip={
+                      <Tooltip
+                        placement="right"
+                        label={t("device-manager.config.disabled.tooltip")}
+                      />
+                    }
+                  >
+                    <Icon name="eye-off" size={14} mono tone="muted-foreground" />
+                  </View>
+                </If>
+                <If when={Boolean(serial() && props.device.nickname)}>
+                  <Text class="font-mono text-(length:--type-xs) text-muted-foreground">
+                    {`S/N: ${serial()}`}
+                  </Text>
+                </If>
+              </View>
+
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="truncate text-(length:--type-xs) text-muted-foreground">
+                  {deviceDisplayName(props.device)}
+                </Text>
+                <If when={roleLabel() !== null}>
+                  <Text class="text-(length:--type-xs) text-muted-foreground/60">·</Text>
+                  <Text class="text-(length:--type-xs) text-muted-foreground">
+                    {roleLabel()!}
+                  </Text>
+                </If>
+              </View>
+            </View>
+          </View>
+
+          <If when={tags().length > 0}>
+            <View class="flex-row flex-wrap items-center gap-1.5 pl-[52px]">
+              <Each of={tags()} key={(tag) => tag.id}>
+                {(tag) => (
+                  <View
+                    testID={`dm-device-tag-${safeId()}-${sanitizeTagIdForTest(tag().id)}`}
+                    class="flex-row items-center gap-1.5 rounded-full bg-surface-0 px-2 py-0.5 border border-surface-3"
+                  >
+                    <View
+                      class="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: tag().color }} // data-color
+                    />
+                    <Text class="text-(length:--type-xs) text-foreground">{tag().name}</Text>
+                  </View>
+                )}
+              </Each>
+            </View>
           </If>
+        </BaseButton>
 
-          <If when={props.liveLighthouse !== undefined}>
-            <View class="flex-row items-center gap-1">
-              <Button
-                testID={`dm-lh-on-${safeId()}`}
-                variant={props.liveLighthouse?.powerState === "on" ? "success" : "secondary"}
-                size="sm"
-                icon="power"
-                loading={props.liveLighthouse?.transitioningToPowerState === "on"}
-                disabled={
-                  props.device.disabled ||
-                  (props.liveLighthouse !== undefined && deviceNeedsIdentifier(props.liveLighthouse)) ||
-                  props.liveLighthouse?.transitioningToPowerState !== undefined
+        {/* Right-side battery + live power / Steam Frame / Forget actions */}
+        <View class="shrink-0 flex-row flex-wrap items-center gap-2">
+          <If when={showBattery()}>
+            <View
+              testID={`dm-device-battery-${safeId()}`}
+              class="flex-row items-center gap-1 px-1.5"
+            >
+              <Text
+                class={`font-mono text-(length:--type-xs) tabular-nums ${
+                  isLowBattery() ? "text-destructive font-medium" : "text-muted-foreground"
+                }`}
+              >
+                {`${batteryPct()}%`}
+              </Text>
+              <Icon
+                name={props.liveOvr?.isCharging ? "battery" : "battery-level"}
+                size={15}
+                tone={
+                  props.liveOvr?.isCharging
+                    ? "success"
+                    : isLowBattery()
+                      ? "destructive"
+                      : "muted-foreground"
                 }
-                label={t("device-manager.actions.powerOn")}
-                onPress={() => {
-                  if (props.liveLighthouse) {
-                    void setLighthousePowerStateForUser(props.liveLighthouse, "on", displayName());
-                  }
-                }}
-              />
-              <Button
-                testID={`dm-lh-sleep-${safeId()}`}
-                variant={props.liveLighthouse?.powerState === "sleep" ? "primary" : "secondary"}
-                size="sm"
-                icon="moon"
-                loading={props.liveLighthouse?.transitioningToPowerState === "sleep"}
-                disabled={
-                  props.device.disabled ||
-                  (props.liveLighthouse !== undefined && deviceNeedsIdentifier(props.liveLighthouse)) ||
-                  props.liveLighthouse?.transitioningToPowerState !== undefined
-                }
-                label={t("settings.general.lighthousePowerControl.powerOffMode.sleep.title")}
-                onPress={() => {
-                  if (props.liveLighthouse) {
-                    void setLighthousePowerStateForUser(props.liveLighthouse, "sleep", displayName());
-                  }
-                }}
-              />
-              <Button
-                testID={`dm-lh-standby-${safeId()}`}
-                variant={props.liveLighthouse?.powerState === "standby" ? "primary" : "secondary"}
-                size="sm"
-                icon="pause"
-                loading={props.liveLighthouse?.transitioningToPowerState === "standby"}
-                disabled={
-                  props.device.disabled ||
-                  (props.liveLighthouse !== undefined && deviceNeedsIdentifier(props.liveLighthouse)) ||
-                  props.liveLighthouse?.transitioningToPowerState !== undefined
-                }
-                label={t("settings.general.lighthousePowerControl.powerOffMode.standby.title")}
-                onPress={() => {
-                  if (props.liveLighthouse) {
-                    void setLighthousePowerStateForUser(props.liveLighthouse, "standby", displayName());
-                  }
-                }}
               />
             </View>
           </If>
 
-          <IconButton
-            testID={`dm-edit-nickname-${safeId()}`}
-            icon="edit"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel={`${t("device-manager.tags.edit")} ${displayName()}`}
-            onPress={() => props.onEditNickname(props.device)}
+          {/* Steam Frame status pill or action */}
+          <If when={frameRow() !== null}>
+            <If
+              when={frameRow()!.pill !== undefined}
+              else={
+                <If when={frameRow()!.action !== undefined}>
+                  <Button
+                    testID={`dm-frame-action-${safeId()}`}
+                    variant="primary"
+                    size="sm"
+                    label={t(`steamFrame.actions.${frameRow()!.action!}`)}
+                    onPress={() => props.onSteamFrameAction(props.device, frameRow()!.action!)}
+                  />
+                </If>
+              }
+            >
+              <SteamFrameStatusPill
+                testID={`dm-frame-pill-${safeId()}`}
+                pill={frameRow()!.pill!}
+                onPress={
+                  frameRow()!.pill!.detail || frameRow()!.pill!.startsUpdate
+                    ? () =>
+                        props.onSteamFramePill(
+                          props.device,
+                          frameRow()!.pill!,
+                          frameRow()!.action
+                        )
+                    : undefined
+                }
+              />
+            </If>
+          </If>
+
+          {/* Lighthouse compact force-state buttons (hidden when disabled or needing V1 ID; V1 never shows Standby) */}
+          <If
+            when={
+              controllableLighthouse() !== undefined &&
+              !deviceNeedsIdentifier(controllableLighthouse()!)
+            }
+          >
+            <LighthouseForceStateButtons
+              device={props.device}
+              lighthouse={controllableLighthouse()!}
+              onRequestForceOnConfirm={props.onRequestForceOnConfirm}
+              testPrefix="dm-lh"
+            />
+          </If>
+
+          {/* Single power toggle button (opens V1 ID wizard when V1 needs identifier) */}
+          <DevicePowerActionButton
+            testID={`dm-power-btn-${safeId()}`}
+            device={props.device}
+            liveOvr={props.liveOvr}
+            liveLighthouse={props.liveLighthouse}
+            onOpenV1IdWizard={props.onOpenV1IdWizard}
           />
 
+          {/* Forget button for offline / previously seen devices */}
           <If when={!isActive()}>
             <IconButton
               testID={`dm-forget-${safeId()}`}
-              icon="trash"
+              icon="delete"
               size="sm"
               variant="ghost"
-              accessibilityLabel={`${t("device-manager.actions.forget")} ${displayName()}`}
+              accessibilityLabel={`${t("device-manager.actions.forget")} ${deviceDisplayName(props.device)}`}
+              tooltip={<Tooltip placement="left" label={t("device-manager.actions.forget")} />}
               onPress={() => props.onRequestForget(props.device)}
             />
           </If>
-
-          <IconButton
-            testID={`dm-open-device-${safeId()}`}
-            icon="chevron-right"
-            size="sm"
-            variant="ghost"
-            accessibilityLabel={t("shared.modals.open")}
-            onPress={() => props.onOpen(props.device.id)}
-          />
         </View>
       </View>
-    </Card>
+    </View>
   );
 }
 
-/** Device Manager page listing live/known VR devices and device tag management. */
+/** Device Manager page with full-bleed Devices/Tags tabs, grouped live devices, Steam Frame status pills, and Lighthouse controls. */
 export function DeviceManagerPage(props: DeviceManagerPageProps) {
-  const activeTab = signal<"devices" | "tags">(props.initialTab ?? "devices");
+  const initialTab = consumeNextDeviceManagerTab() ?? props.initialTab ?? "devices";
+  const activeTab = signal<"devices" | "tags">(initialTab);
   const searchQuery = signal("");
   const selectedTagFilter = signal<string | null>("all");
 
-  // Nickname edit modal state
-  const nicknameModalDevice = signal<DMKnownDevice | null>(null);
-  const nicknameDraft = signal("");
-
-  // Forget device confirmation modal state
+  // Modal targets
   const forgetTarget = signal<DMKnownDevice | null>(null);
+  const forceOnTarget = signal<{ device: DMKnownDevice; lighthouse: LighthouseDevice } | null>(null);
+  const v1WizardTarget = signal<LighthouseDevice | null>(null);
+  const sfPairingDevice = signal<DMKnownDevice | null>(null);
+  const sfStatusDetail = signal<{
+    device: DMKnownDevice;
+    pill: SteamFramePill;
+    action?: SteamFrameRowAction;
+  } | null>(null);
 
   // Tags tab state
   const newTagName = signal("");
@@ -357,7 +362,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
   const editTagName = signal("");
   const editTagColor = signal<string>(DEVICE_MANAGER_TAG_COLORS[0]);
   const deleteTagTarget = signal<DMDeviceTag | null>(null);
-  const assigningTagId = signal<string | null>(null);
+  const bulkAssignTag = signal<DMDeviceTag | null>(null);
 
   const openDevice = (deviceId: string) => {
     if (props.onOpenDevice) {
@@ -417,7 +422,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     if (unobserved.length > 0) {
       groups.push({
         type: "PREVIOUSLY_SEEN",
-        icon: "clock",
+        icon: "history",
         label: t("device-manager.deviceType.PREVIOUSLY_SEEN"),
         devices: unobserved,
       });
@@ -431,18 +436,35 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
       (selectedTagFilter() !== null && selectedTagFilter() !== "all")
   );
 
-  const openNicknameModal = (device: DMKnownDevice) => {
-    nicknameModalDevice.set(device);
-    nicknameDraft.set(deviceDisplayName(device));
+  const handleSteamFrameAction = (device: DMKnownDevice, action: SteamFrameRowAction) => {
+    const pairing = getSteamFramePairingForDevice(device.id);
+    switch (action) {
+      case "pair":
+      case "pairAgain":
+        sfPairingDevice.set(device);
+        break;
+      case "retryUpdate":
+        if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});
+        break;
+      case "reinstall":
+        if (pairing) void reinstallSteamFrameHelper(pairing).catch(() => {});
+        break;
+    }
   };
 
-  const saveNickname = () => {
-    const target = nicknameModalDevice();
-    if (!target) return;
-    const trimmed = nicknameDraft().trim();
-    const nextNickname = trimmed === target.defaultName ? "" : trimmed;
-    setDeviceNickname(target.id, nextNickname);
-    nicknameModalDevice.set(null);
+  const handleSteamFramePill = (
+    device: DMKnownDevice,
+    pill: SteamFramePill,
+    action?: SteamFrameRowAction
+  ) => {
+    if (pill.startsUpdate) {
+      const pairing = getSteamFramePairingForDevice(device.id);
+      if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});
+      return;
+    }
+    if (pill.detail) {
+      sfStatusDetail.set({ device, pill, action });
+    }
   };
 
   const confirmForget = () => {
@@ -457,7 +479,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
   };
 
   const handleCreateTag = () => {
-    const trimmed = newTagName().trim();
+    const trimmed = newTagName().trim().slice(0, 32);
     if (!trimmed) return;
     createTag(trimmed, newTagColor());
     newTagName.set("");
@@ -472,7 +494,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
 
   const saveEditTag = () => {
     const id = editingTagId();
-    const trimmed = editTagName().trim();
+    const trimmed = editTagName().trim().slice(0, 32);
     if (!id || !trimmed) return;
     updateTag(id, trimmed, editTagColor());
     editingTagId.set(null);
@@ -485,8 +507,8 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     if (selectedTagFilter() === target.id) {
       selectedTagFilter.set("all");
     }
-    if (assigningTagId() === target.id) {
-      assigningTagId.set(null);
+    if (bulkAssignTag()?.id === target.id) {
+      bulkAssignTag.set(null);
     }
     deleteTagTarget.set(null);
   };
@@ -500,63 +522,31 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
   };
 
   return (
-    <Pane scrollable testID="device-manager-page">
-      <SectionHeader
-        title={t("device-manager.title")}
-        actions={
-          <View class="flex-row items-center gap-2">
-            <Button
-              testID="dm-scan-bluetooth-btn"
-              variant="secondary"
-              size="sm"
-              icon="bluetooth"
-              loading={lighthouseScanning()}
-              label={
-                lighthouseScanning()
-                  ? t("steamFrame.waiting.search")
-                  : t("settings.troubleshooting.status.bluetooth.label")
-              }
-              onPress={() => {
-                void scanLighthouses().catch(() => {});
-              }}
-            />
-            <IconButton
-              testID="dm-refresh-devices-btn"
-              icon="refresh"
-              size="sm"
-              variant="outline"
-              accessibilityLabel={t("shared.modals.refresh")}
-              onPress={() => {
-                void refreshOpenvrDevices();
-                void refreshLighthouseDevices();
-              }}
-            />
-          </View>
-        }
-      />
-
-      <Tabs
-        testID="dm-tabs"
-        value={activeTab()}
-        onChange={(e) => activeTab.set(e.value)}
-        options={[
-          {
-            value: "devices",
-            label: t("device-manager.tabs.devices"),
-            icon: "glasses",
-            badge: knownDevices().length,
-          },
-          {
-            value: "tags",
-            label: t("device-manager.tabs.tags"),
-            icon: "tag",
-            badge: deviceTags().length,
-          },
-        ]}
-      />
-
+    <Pane
+      title={t("device-manager.title")}
+      tabs={
+        <Tabs
+          testID="dm-tabs"
+          value={activeTab()}
+          onChange={(e) => activeTab.set(e.value)}
+          options={[
+            {
+              value: "devices",
+              label: t("device-manager.tabs.devices"),
+            },
+            {
+              value: "tags",
+              label: t("device-manager.tabs.tags"),
+            },
+          ]}
+        />
+      }
+      scrollable
+      testID="device-manager-page"
+    >
+      {/* Devices Tab */}
       <If when={activeTab() === "devices"}>
-        <View class="gap-4" testID="dm-devices-tab-panel">
+        <View class="gap-5" testID="dm-devices-tab-panel">
           <View class="flex-row flex-wrap items-center gap-3">
             <View class="min-w-56 flex-1">
               <Input
@@ -585,7 +575,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
             else={
               <EmptyState
                 testID="dm-empty-devices"
-                icon="glasses"
+                icon="info"
                 title={t("device-manager.title")}
                 description={
                   hasActiveFilters()
@@ -600,11 +590,13 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
                 {(group) => (
                   <View class="gap-2.5" testID={`dm-group-${group().type}`}>
                     <View class="flex-row items-center gap-2">
-                      <Icon name={group().icon} size={16} tone="muted-foreground" />
-                      <Text role="header" class="text-(length:--type-sm) font-semibold text-foreground">
+                      <Icon name={group().icon} size={17} tone="muted-foreground" />
+                      <Text role="header" class="text-(length:--type-base) font-normal text-foreground">
                         {group().label}
                       </Text>
-                      <Badge size="sm" tone="secondary" label={String(group().devices.length)} />
+                      <Text class="text-(length:--type-sm) text-muted-foreground">
+                        {`(${group().devices.length})`}
+                      </Text>
                     </View>
                     <View class="gap-2">
                       <Each of={group().devices} key={(d) => d.id}>
@@ -615,8 +607,13 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
                             liveLighthouse={findLiveLighthouseForKnown(dev())}
                             observed={isDeviceObserved(dev().id)}
                             onOpen={openDevice}
-                            onEditNickname={openNicknameModal}
                             onRequestForget={(d) => forgetTarget.set(d)}
+                            onRequestForceOnConfirm={(d, lh) =>
+                              forceOnTarget.set({ device: d, lighthouse: lh })
+                            }
+                            onOpenV1IdWizard={(lh) => v1WizardTarget.set(lh)}
+                            onSteamFramePill={handleSteamFramePill}
+                            onSteamFrameAction={handleSteamFrameAction}
                           />
                         )}
                       </Each>
@@ -629,262 +626,238 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
         </View>
       </If>
 
+      {/* Tags Tab */}
       <If when={activeTab() === "tags"}>
-        <View class="gap-4" testID="dm-tags-tab-panel">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("device-manager.tags.create.title")}</CardTitle>
-              <CardDescription>{t("device-manager.config.tags.description")}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <View class="flex-row flex-wrap items-end gap-3">
-                <Field
-                  label={t("device-manager.tags.create.namePlaceholder")}
-                  class="min-w-56 flex-1"
-                >
-                  <Input
-                    testID="dm-new-tag-input"
-                    placeholder={t("device-manager.tags.create.namePlaceholder")}
-                    value={newTagName()}
-                    onChange={(e) => newTagName.set(e.value)}
-                    onSubmit={handleCreateTag}
-                  />
-                </Field>
-                <Button
-                  testID="dm-create-tag-btn"
-                  variant="primary"
-                  icon="plus"
-                  disabled={newTagName().trim().length === 0}
-                  label={t("device-manager.tags.create.button")}
-                  onPress={handleCreateTag}
+        <View class="gap-5" testID="dm-tags-tab-panel">
+          {/* Compact Single-Line Create Tag Form */}
+          <SettingCategory title={t("device-manager.tags.create.title")}>
+            <View class="flex-row flex-wrap items-center gap-3 rounded-(--radius) bg-surface-1 p-3">
+              <View class="min-w-48 flex-1">
+                <Input
+                  testID="dm-new-tag-input"
+                  size="sm"
+                  maxLength={32}
+                  placeholder={t("device-manager.tags.create.namePlaceholder")}
+                  accessibilityLabel={t("device-manager.tags.create.namePlaceholder")}
+                  value={newTagName()}
+                  onChange={(e) => newTagName.set(e.value.slice(0, 32))}
+                  onSubmit={handleCreateTag}
                 />
               </View>
-              <View class="flex-row flex-wrap items-center gap-2">
+              <View class="flex-row flex-wrap items-center gap-1.5">
                 <Each of={DEVICE_MANAGER_TAG_COLORS} key={(c) => c}>
                   {(color, idx) => (
-                    <Button
+                    <BaseButton
                       testID={`dm-new-tag-color-${idx()}`}
-                      variant={newTagColor() === color() ? "outline" : "ghost"}
-                      size="sm"
                       accessibilityLabel={`Tag color ${idx() + 1}`}
                       onPress={() => newTagColor.set(color())}
+                      class={`size-6 items-center justify-center rounded-full border-2 ${
+                        newTagColor() === color()
+                          ? "border-foreground scale-110"
+                          : "border-transparent hover:scale-105"
+                      } ${focusRing} ${controlMotion}`}
+                      style={{ backgroundColor: color() }} // data-color
                     >
-                      <View
-                        class="size-4 items-center justify-center rounded-full border border-border"
-                        style={{ backgroundColor: color() }}
-                      >
-                        <If when={newTagColor() === color()}>
-                          <Icon name="check" size={11} tone="primary-foreground" />
-                        </If>
-                      </View>
-                    </Button>
+                      <If when={newTagColor() === color()}>
+                        <Icon name="check" size={11} mono tone="primary-foreground" />
+                      </If>
+                    </BaseButton>
                   )}
                 </Each>
               </View>
-            </CardContent>
-          </Card>
+              <Button
+                testID="dm-create-tag-btn"
+                variant="primary"
+                size="sm"
+                disabled={newTagName().trim().length === 0}
+                label={t("device-manager.tags.create.button")}
+                onPress={handleCreateTag}
+              />
+            </View>
+          </SettingCategory>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("device-manager.tags.existing.title")}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <If
-                when={deviceTags().length > 0}
-                else={
-                  <EmptyState
-                    testID="dm-empty-tags"
-                    icon="tag"
-                    title={t("device-manager.tags.existing.title")}
-                    description={t("device-manager.tags.empty.noTags")}
-                  />
-                }
-              >
-                <View class="gap-2.5">
-                  <Each of={deviceTags()} key={(tag) => tag.id}>
-                    {(tag) => {
-                      const assignedCount = () =>
-                        knownDevices().filter((d) => d.tagIds.includes(tag().id)).length;
-                      const isEditing = () => editingTagId() === tag().id;
-                      const isAssigning = () => assigningTagId() === tag().id;
-                      const safeTagId = () => sanitizeTagIdForTest(tag().id);
+          {/* Existing Tags List */}
+          <If
+            when={deviceTags().length > 0}
+            else={
+              <EmptyState
+                testID="dm-empty-tags"
+                icon="tag"
+                title={t("device-manager.tags.existing.title")}
+                description={t("device-manager.tags.empty.noTags")}
+              />
+            }
+          >
+            <SettingCategory title={t("device-manager.tags.existing.title")}>
+              <View class="gap-2">
+                <Each of={deviceTags()} key={(tag) => tag.id}>
+                  {(tag) => {
+                    const assignedCount = () =>
+                      knownDevices().filter((d) => d.tagIds.includes(tag().id)).length;
+                    const isEditing = () => editingTagId() === tag().id;
+                    const safeTagId = () => sanitizeTagIdForTest(tag().id);
 
-                      return (
+                    return (
+                      <View
+                        testID={`dm-tag-row-${safeTagId()}`}
+                        class="flex-row flex-wrap items-center gap-3 rounded-(--radius) bg-surface-1 px-4 py-3"
+                      >
                         <View
-                          testID={`dm-tag-row-${safeTagId()}`}
-                          class="gap-2 rounded-(--radius) border border-border bg-surface-1 p-3"
-                        >
-                          <If
-                            when={isEditing()}
-                            else={
-                              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-                                  <View
-                                    class="size-3.5 shrink-0 rounded-full border border-border"
-                                    style={{ backgroundColor: tag().color }}
-                                  />
-                                  <Text class="truncate text-(length:--type-sm) font-semibold text-foreground">
-                                    {tag().name}
-                                  </Text>
-                                  <Badge
-                                    size="sm"
-                                    tone="secondary"
-                                    label={`${assignedCount()} ${t("device-manager.tabs.devices")}`}
-                                  />
-                                </View>
-                                <View class="flex-row items-center gap-1.5">
-                                  <Button
-                                    testID={`dm-tag-assign-toggle-${safeTagId()}`}
-                                    variant={isAssigning() ? "primary" : "outline"}
-                                    size="sm"
-                                    icon="sliders"
-                                    label={t("device-manager.deviceSelector.selectDevices")}
-                                    onPress={() =>
-                                      assigningTagId.set(isAssigning() ? null : tag().id)
-                                    }
-                                  />
-                                  <IconButton
-                                    testID={`dm-tag-edit-${safeTagId()}`}
-                                    icon="edit"
-                                    size="sm"
-                                    variant="ghost"
-                                    accessibilityLabel={`${t("device-manager.tags.edit")} ${tag().name}`}
-                                    onPress={() => startEditTag(tag())}
-                                  />
-                                  <IconButton
-                                    testID={`dm-tag-delete-${safeTagId()}`}
-                                    icon="trash"
-                                    size="sm"
-                                    variant="ghost"
-                                    accessibilityLabel={`${t("device-manager.tags.delete")} ${tag().name}`}
-                                    onPress={() => deleteTagTarget.set(tag())}
-                                  />
-                                </View>
-                              </View>
-                            }
-                          >
-                            <View class="gap-2">
-                              <View class="flex-row flex-wrap items-center gap-2">
-                                <View class="min-w-44 flex-1">
-                                  <Input
-                                    testID={`dm-tag-edit-input-${safeTagId()}`}
-                                    value={editTagName()}
-                                    onChange={(e) => editTagName.set(e.value)}
-                                    onSubmit={saveEditTag}
-                                  />
-                                </View>
-                                <Button
-                                  testID={`dm-tag-edit-save-${safeTagId()}`}
-                                  variant="primary"
+                          class="size-3.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: tag().color }} // data-color
+                        />
+
+                        <If
+                          when={isEditing()}
+                          else={
+                            <View class="min-w-0 flex-1 flex-row flex-wrap items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                                <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
+                                  {tag().name}
+                                </Text>
+                                <Badge
                                   size="sm"
-                                  icon="save"
-                                  disabled={editTagName().trim().length === 0}
-                                  label={t("device-manager.tags.save")}
-                                  onPress={saveEditTag}
+                                  tone="secondary"
+                                  label={`${assignedCount()} ${t("device-manager.tabs.devices")}`}
                                 />
+                              </View>
+                              <View class="flex-row items-center gap-1">
                                 <Button
-                                  testID={`dm-tag-edit-cancel-${safeTagId()}`}
+                                  testID={`dm-tag-assign-btn-${safeTagId()}`}
                                   variant="secondary"
                                   size="sm"
-                                  label={t("device-manager.tags.cancel")}
-                                  onPress={() => editingTagId.set(null)}
+                                  icon="sliders"
+                                  label={t("device-manager.deviceSelector.selectDevices")}
+                                  onPress={() => bulkAssignTag.set(tag())}
+                                />
+                                <IconButton
+                                  testID={`dm-tag-edit-${safeTagId()}`}
+                                  icon="edit"
+                                  size="sm"
+                                  variant="ghost"
+                                  accessibilityLabel={`${t("device-manager.tags.edit")} ${tag().name}`}
+                                  tooltip={<Tooltip placement="left" label={t("device-manager.tags.edit")} />}
+                                  onPress={() => startEditTag(tag())}
+                                />
+                                <IconButton
+                                  testID={`dm-tag-delete-${safeTagId()}`}
+                                  icon="delete"
+                                  size="sm"
+                                  variant="ghost"
+                                  accessibilityLabel={`${t("device-manager.tags.delete")} ${tag().name}`}
+                                  tooltip={<Tooltip placement="left" label={t("device-manager.tags.delete")} />}
+                                  onPress={() => deleteTagTarget.set(tag())}
                                 />
                               </View>
-                              <View class="flex-row flex-wrap items-center gap-1.5">
-                                <Each of={DEVICE_MANAGER_TAG_COLORS} key={(c) => c}>
-                                  {(color, idx) => (
-                                    <Button
-                                      variant={editTagColor() === color() ? "outline" : "ghost"}
-                                      size="sm"
-                                      accessibilityLabel={`Edit tag color ${idx() + 1}`}
-                                      onPress={() => editTagColor.set(color())}
-                                    >
-                                      <View
-                                        class="size-3.5 rounded-full border border-border"
-                                        style={{ backgroundColor: color() }}
-                                      />
-                                    </Button>
-                                  )}
-                                </Each>
-                              </View>
                             </View>
-                          </If>
-
-                          <If when={isAssigning()}>
-                            <View class="gap-2 pt-1">
-                              <Divider />
-                              <If
-                                when={knownDevices().length > 0}
-                                else={
-                                  <Text class="text-(length:--type-xs) text-muted-foreground">
-                                    {t("device-manager.deviceSelector.noApplicableDevicesKnown")}
-                                  </Text>
-                                }
-                              >
-                                <View class="flex-row flex-wrap gap-2">
-                                  <Each of={knownDevices()} key={(d) => d.id}>
-                                    {(dev) => (
-                                      <Checkbox
-                                        testID={`dm-assign-tag-${safeTagId()}-${sanitizeTagIdForTest(dev().id)}`}
-                                        size="sm"
-                                        label={deviceDisplayName(dev())}
-                                        checked={dev().tagIds.includes(tag().id)}
-                                        onChange={() => toggleTagOnDevice(dev(), tag().id)}
-                                      />
-                                    )}
-                                  </Each>
-                                </View>
-                              </If>
+                          }
+                        >
+                          <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+                            <View class="min-w-40 flex-1">
+                              <Input
+                                testID={`dm-tag-edit-input-${safeTagId()}`}
+                                size="sm"
+                                maxLength={32}
+                                value={editTagName()}
+                                onChange={(e) => editTagName.set(e.value.slice(0, 32))}
+                                onSubmit={saveEditTag}
+                              />
                             </View>
-                          </If>
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-            </CardContent>
-          </Card>
+                            <View class="flex-row flex-wrap items-center gap-1">
+                              <Each of={DEVICE_MANAGER_TAG_COLORS} key={(c) => c}>
+                                {(color, idx) => (
+                                  <BaseButton
+                                    accessibilityLabel={`Edit tag color ${idx() + 1}`}
+                                    onPress={() => editTagColor.set(color())}
+                                    class={`size-5 items-center justify-center rounded-full border-2 ${
+                                      editTagColor() === color()
+                                        ? "border-foreground scale-110"
+                                        : "border-transparent"
+                                    } ${focusRing} ${controlMotion}`}
+                                    style={{ backgroundColor: color() }} // data-color
+                                  />
+                                )}
+                              </Each>
+                            </View>
+                            <IconButton
+                              testID={`dm-tag-edit-save-${safeTagId()}`}
+                              icon="check"
+                              size="sm"
+                              variant="success"
+                              disabled={editTagName().trim().length === 0}
+                              accessibilityLabel={t("device-manager.tags.save")}
+                              onPress={saveEditTag}
+                            />
+                            <IconButton
+                              testID={`dm-tag-edit-cancel-${safeTagId()}`}
+                              icon="close"
+                              size="sm"
+                              variant="ghost"
+                              accessibilityLabel={t("device-manager.tags.cancel")}
+                              onPress={() => editingTagId.set(null)}
+                            />
+                          </View>
+                        </If>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </SettingCategory>
+          </If>
         </View>
       </If>
 
+      {/* Bulk Device Assignment Modal for Tags */}
       <Dialog
-        testID="dm-nickname-dialog"
-        open={nicknameModalDevice() !== null}
-        title={nicknameModalDevice() ? deviceDisplayName(nicknameModalDevice()!) : ""}
-        description={nicknameModalDevice()?.defaultName}
+        testID="dm-tag-bulk-assign-dialog"
+        open={bulkAssignTag() !== null}
+        size="md"
+        title={bulkAssignTag()?.name ?? t("device-manager.deviceSelector.title")}
+        description={t("device-manager.deviceSelector.selectDevices")}
         showCloseButton
         onOpenChange={(e) => {
-          if (!e.open) nicknameModalDevice.set(null);
+          if (!e.open) bulkAssignTag.set(null);
         }}
         footer={
-          <>
-            <Button
-              variant="secondary"
-              label={t("shared.modals.cancel")}
-              onPress={() => nicknameModalDevice.set(null)}
-            />
-            <Button
-              testID="dm-nickname-save-btn"
-              variant="primary"
-              icon="save"
-              label={t("shared.modals.save")}
-              onPress={saveNickname}
-            />
-          </>
+          <Button
+            variant="primary"
+            label={t("shared.modals.close")}
+            onPress={() => bulkAssignTag.set(null)}
+          />
         }
       >
-        <Field label={nicknameModalDevice()?.defaultName ?? ""}>
-          <Input
-            testID="dm-nickname-input"
-            value={nicknameDraft()}
-            placeholder={nicknameModalDevice()?.defaultName ?? ""}
-            onChange={(e) => nicknameDraft.set(e.value)}
-            onSubmit={saveNickname}
-          />
-        </Field>
+        <If
+          when={knownDevices().length > 0}
+          else={
+            <Text class="text-(length:--type-sm) text-muted-foreground">
+              {t("device-manager.deviceSelector.noApplicableDevicesKnown")}
+            </Text>
+          }
+        >
+          <View class="gap-2">
+            <Each of={knownDevices()} key={(d) => d.id}>
+              {(dev) => {
+                const activeTag = () => bulkAssignTag();
+                return (
+                  <Checkbox
+                    testID={`dm-assign-tag-${activeTag() ? sanitizeTagIdForTest(activeTag()!.id) : "none"}-${sanitizeTagIdForTest(dev().id)}`}
+                    size="sm"
+                    label={`${dev().typeName} (${deviceDisplayName(dev())})`}
+                    checked={Boolean(activeTag() && dev().tagIds.includes(activeTag()!.id))}
+                    onChange={() => {
+                      const tag = activeTag();
+                      if (tag) toggleTagOnDevice(dev(), tag.id);
+                    }}
+                  />
+                );
+              }}
+            </Each>
+          </View>
+        </If>
       </Dialog>
 
+      {/* Forget Device Confirmation */}
       <AlertDialog
         testID="dm-forget-dialog"
         open={forgetTarget() !== null}
@@ -900,6 +873,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
         }}
       />
 
+      {/* Delete Tag Confirmation */}
       <AlertDialog
         testID="dm-delete-tag-dialog"
         open={deleteTagTarget() !== null}
@@ -913,6 +887,31 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
         onOpenChange={(e) => {
           if (!e.open) deleteTagTarget.set(null);
         }}
+      />
+
+      {/* Force On Confirmation */}
+      <LighthouseForceOnConfirmDialog
+        target={forceOnTarget()}
+        onClose={() => forceOnTarget.set(null)}
+      />
+
+      {/* Lighthouse V1 ID Wizard */}
+      <LighthouseV1IdWizardModal
+        device={v1WizardTarget()}
+        onClose={() => v1WizardTarget.set(null)}
+      />
+
+      {/* Steam Frame Status Pill Detail Modal */}
+      <SteamFrameStatusDetailDialog
+        detail={sfStatusDetail()}
+        onAction={handleSteamFrameAction}
+        onClose={() => sfStatusDetail.set(null)}
+      />
+
+      {/* Steam Frame Pairing Modal */}
+      <SteamFramePairingModal
+        device={sfPairingDevice()}
+        onClose={() => sfPairingDevice.set(null)}
       />
     </Pane>
   );

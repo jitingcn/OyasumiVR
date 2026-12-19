@@ -16,6 +16,8 @@ import {
 } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Window } from "nsh/desktop";
+import aboutBg from "../../assets/images/about_bg.jpg";
+import hassLogoMono from "../../assets/images/hass_logo_mono.png";
 import icon150 from "../../assets/images/icon_150x150.png";
 import type { RouteId, RouteState } from "../contracts/routes";
 import { t } from "../i18n";
@@ -23,23 +25,32 @@ import { UserStatus } from "../models";
 import {
   anyBrightnessTransitionActive,
   anyCctTransitionActive,
+  appSettings,
   availableUpdate,
   brightnessAdvancedMode,
+  bsbConnected,
+  bsbFanSafetyActive,
+  bsbFanSpeed,
   cctBounds,
+  cctCssColor,
   cctEnabled,
   cctTransitionTarget,
   cctTransitioning,
   cctValue,
+  getIdForOpenVRDevice,
   hardwareBrightness,
   hardwareBrightnessAvailable,
   hardwareBrightnessBounds,
   hardwareBrightnessTransitionTarget,
   hardwareBrightnessTransitioning,
+  mqttStatus,
   openModal,
+  openvrDevices,
   openvrStatus,
   pulsoidConnected,
   pulsoidHeartRate,
   runtimeInfo,
+  setBsbFanSpeed,
   setCct,
   setHardwareBrightness,
   setSimpleBrightness,
@@ -65,6 +76,7 @@ import {
   ColorTempSlider,
   Icon,
   Popover,
+  Slider,
   Spinner,
   StatusDot,
   ToastHost,
@@ -226,7 +238,7 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "statusAutomations",
       labelKey: "comp.dashboard-navbar.statusAutomations",
-      icon: "account",
+      icon: "status",
     },
     {
       id: "autoInviteRequestAccept",
@@ -236,7 +248,7 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "vrchatMicMuteAutomations",
       labelKey: "comp.dashboard-navbar.vrchatMicMuteAutomations",
-      icon: "mic",
+      icon: "mic-off",
     },
     {
       id: "vrchatAvatarAutomations",
@@ -251,7 +263,7 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "joinNotifications",
       labelKey: "comp.dashboard-navbar.joinNotifications",
-      icon: "bell",
+      icon: "person-alert",
     },
     {
       id: "oscAutomations",
@@ -261,7 +273,7 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "sleepAnimations",
       labelKey: "comp.dashboard-navbar.sleepAnimations",
-      icon: "sleep",
+      icon: "sleep-animation",
     },
   ],
   MISCELLANEOUS: [
@@ -310,7 +322,7 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "settingsUpdates",
       labelKey: "comp.dashboard-navbar.settings.updates",
-      icon: "refresh",
+      icon: "update",
     },
     {
       id: "settingsIntegrations",
@@ -320,12 +332,12 @@ const SUBMENU_ITEMS: Readonly<Record<DrilldownSubMenuId, readonly SubMenuNavItem
     {
       id: "settingsTroubleshooting",
       labelKey: "comp.dashboard-navbar.settings.troubleshooting",
-      icon: "exclamation-circle",
+      icon: "checklist",
     },
     {
       id: "settingsTranslationAndData",
       labelKey: "comp.dashboard-navbar.settings.translationAndData",
-      icon: "globe",
+      icon: "sliders",
     },
   ],
 };
@@ -526,15 +538,38 @@ export function DesktopShell(props: DesktopShellProps) {
   const activeSubMenu = linkedSignal<SubMenuId>(() => submenuForRoute(props.route.id));
   const hasSwitchedMenu = signal(false);
   const versionHovered = signal(false);
+  const closeHovered = signal(false);
   const brightnessPopoverOpen = signal(false);
   const cctPopoverOpen = signal(false);
+  const bsbFanPopoverOpen = signal(false);
   const sleepPillHovered = signal(false);
   const micPillHovered = signal(false);
+  const bsbPillHovered = signal(false);
+  const mqttPillHovered = signal(false);
   const heartPillHovered = signal(false);
   const cctPillHovered = signal(false);
   const brightnessPillHovered = signal(false);
   const steamvrPillHovered = signal(false);
   const vrchatPillHovered = signal(false);
+
+  const isAboutRoute = computed(() => props.route.id === "about");
+  const activeHmdDeviceId = computed<string | null>(() => {
+    const hmd = openvrDevices().find((d) => d.class === "HMD");
+    return hmd ? getIdForOpenVRDevice(hmd) : null;
+  });
+  const isOnSystemMicRoute = computed(() => props.route.id === "systemMicMuteAutomations");
+  const isOnBrightnessRoute = computed(() => props.route.id === "brightnessAutomations");
+  const isOnHmdRoute = computed(() => props.route.id === "hmdAutomations");
+  const mqttDotStatus = computed<StatusDotKind>(() => {
+    switch (mqttStatus()) {
+      case "CONNECTED":
+        return "success";
+      case "ERROR":
+        return "destructive";
+      default:
+        return "warning";
+    }
+  });
 
   const setPillHovered = (target: { set: (value: boolean) => void }, hovered: boolean) => {
     animateLayoutChange(180);
@@ -607,14 +642,33 @@ export function DesktopShell(props: DesktopShellProps) {
     }
   };
 
-  const navigateFromPopover = (routeId: RouteId) => {
+  const navigateFromPopover = (routeId: RouteId, deviceId?: string) => {
     brightnessPopoverOpen.set(false);
     cctPopoverOpen.set(false);
-    props.onNavigate(routeId);
+    bsbFanPopoverOpen.set(false);
+    props.onNavigate(routeId, deviceId);
   };
 
   return (
-    <View testID="desktop-shell" class="flex-1 flex-col bg-surface-0">
+    <View
+      testID="desktop-shell"
+      class="relative flex-1 flex-col bg-surface-0 border border-surface-3 overflow-hidden"
+    >
+      {/* Full-window atmospheric background for About view */}
+      <If when={isAboutRoute()}>
+        <View
+          accessibilityElementsHidden
+          class="absolute inset-0 top-8 overflow-hidden"
+          style={{ pointerEvents: "none" }}
+        >
+          <Image
+            src={aboutBg}
+            class="w-full h-full object-cover opacity-25"
+          />
+          <View class="absolute inset-0 bg-surface-0/40" />
+        </View>
+      </If>
+
       {/* Custom 32px frameless title bar */}
       <View
         testID="shell-titlebar"
@@ -711,15 +765,22 @@ export function DesktopShell(props: DesktopShellProps) {
             desktop={{ windowControl: "close" }}
             class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-destructive active:bg-destructive/85 ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("shared.modals.close")}
+            onMouseEnter={() => closeHovered.set(true)}
+            onMouseLeave={() => closeHovered.set(false)}
             onPress={handleClose}
           >
-            <Icon name="window-close" size={12} mono tone="muted-foreground" />
+            <Icon
+              name="window-close"
+              size={12}
+              mono
+              tone={closeHovered() ? "destructive-foreground" : "muted-foreground"}
+            />
           </BaseButton>
         </View>
       </View>
 
       {/* Floating main pane: 225px left navbar + right content host with 12px gutter */}
-      <View class="flex-1 min-h-0 flex-row gap-3 px-3 pb-3 bg-surface-0">
+      <View class={`flex-1 min-h-0 flex-row gap-3 px-3 pb-3 ${isAboutRoute() ? "bg-transparent" : "bg-surface-0"}`}>
         {/* Left Sidebar */}
         <View testID="shell-sidebar" class="w-[225px] shrink-0 min-h-0 flex-col">
           {/* Logo header */}
@@ -735,41 +796,50 @@ export function DesktopShell(props: DesktopShellProps) {
           </View>
 
           {/* Rounded menu container with 2-level drill-down */}
-          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2.5 flex-col overflow-hidden">
+          <View
+            class={`flex-1 min-h-0 ${
+              isAboutRoute() ? "bg-surface-1/80 border border-surface-3/60" : "bg-surface-1"
+            } rounded-(--radius) flex-col overflow-hidden`}
+          >
             <If
               when={activeSubMenu() === "GENERAL"}
               else={
                 <MenuSlideView fromX={48} class="flex-1 min-h-0 flex-col">
-                  <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
-                    <BaseButton
-                      testID="nav-submenu-back"
-                      class={`w-full bg-surface-0 hover:bg-surface-2 active:opacity-80 rounded-(--radius) px-2.5 py-2 mb-1.5 flex-row items-center gap-2 ${focusRing} ${controlMotion}`}
-                      accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
-                      onPress={() => openSubMenu("GENERAL")}
+                  <BaseButton
+                    testID="nav-submenu-back"
+                    class={`w-full shrink-0 bg-surface-0/90 hover:bg-surface-2 active:opacity-80 border-b border-surface-3 px-3.5 py-2.5 flex-row items-center gap-2 ${focusRing} ${controlMotion}`}
+                    accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
+                    onPress={() => openSubMenu("GENERAL")}
+                  >
+                    <Icon name="chevron-left" size={13} mono tone="muted-foreground" class="opacity-70" />
+                    <Text
+                      style={{ numberOfLines: 1, textAlignVertical: "center" }}
+                      class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
                     >
-                      <Icon name="chevron-left" size={13} mono tone="muted-foreground" class="opacity-70" />
-                      <Text
-                        style={{ numberOfLines: 1, textAlignVertical: "center" }}
-                        class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
-                      >
-                        {t(submenuTitleKey(activeSubMenu()))}
-                      </Text>
-                    </BaseButton>
-
+                      {t(submenuTitleKey(activeSubMenu()))}
+                    </Text>
+                  </BaseButton>
+                  <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="p-2.5 gap-1">
                     <Each of={activeSubMenuItems()} key={(item) => item.id}>
                       {(item) => {
                         const isSelected = () => matchesNavRoute(props.route.id, item().id);
                         const label = () => t(item().labelKey);
+                        const isBrightnessActive = () =>
+                          item().id === "brightnessAutomations" &&
+                          (anyBrightnessTransitionActive() || anyCctTransitionActive());
                         return (
                           <BaseButton
                             testID={`nav-${item().id}`}
                             selected={isSelected()}
-                            class={`group w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
+                            class={`group relative w-full rounded-(--radius) px-2.5 py-2.5 flex-row items-center gap-2.5 ${
                               isSelected() ? "bg-surface-3" : "hover:bg-surface-2"
                             } hover:translate-x-[2px] active:opacity-85 ${focusRing} ${navItemMotion}`}
                             accessibilityLabel={label()}
                             onPress={() => props.onNavigate(item().id)}
                           >
+                            <If when={isBrightnessActive()}>
+                              <BreathingPillBorder />
+                            </If>
                             <View class="w-6 shrink-0 items-center justify-center">
                               <Icon name={item().icon} size={21} />
                             </View>
@@ -795,7 +865,7 @@ export function DesktopShell(props: DesktopShellProps) {
               }
             >
               <MenuSlideView fromX={-32} animate={hasSwitchedMenu()} class="flex-1 min-h-0 flex-col">
-                <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="gap-1">
+                <Scroll testID="shell-nav-scroll" class="flex-1 min-h-0" contentClass="p-2.5 gap-1">
                   <Each of={ROOT_NAV_ENTRIES} key={(entry) => entry.key}>
                     {(entry) => {
                       const isSelected = () => {
@@ -877,7 +947,9 @@ export function DesktopShell(props: DesktopShellProps) {
       {/* Bottom main-status-bar */}
       <View
         testID="shell-status-bar"
-        class="h-8 shrink-0 bg-surface-2 px-1.5 flex-row items-center justify-between gap-2"
+        class={`h-8 shrink-0 ${
+          isAboutRoute() ? "bg-surface-2/80 border-t border-surface-3/60" : "bg-surface-2"
+        } px-1.5 flex-row items-center justify-between gap-2`}
       >
         {/* Left: Sleep Mode toggle pill */}
         <View class="flex-row items-center gap-1.5">
@@ -907,7 +979,7 @@ export function DesktopShell(props: DesktopShellProps) {
           </BaseButton>
         </View>
 
-        {/* Right: Mic mute, Heartrate, CCT popover, Brightness popover, SteamVR, VRChat */}
+        {/* Right: Mic mute, BSB fan, MQTT, Heartrate, CCT popover, Brightness popover, SteamVR, VRChat */}
         <View class="flex-row items-center gap-1.5 shrink-0">
           <If when={systemMicMuted() === true}>
             <BaseButton
@@ -917,19 +989,131 @@ export function DesktopShell(props: DesktopShellProps) {
               tooltip={
                 <Tooltip
                   placement="top"
-                  label={t("comp.main-status-bar.systemMicMuted.tooltip.TOGGLE_MUTE")}
+                  label={
+                    isOnSystemMicRoute()
+                      ? t("comp.main-status-bar.systemMicMuted.tooltip.TOGGLE_MUTE")
+                      : t("comp.main-status-bar.systemMicMuted.tooltip.NAVIGATE")
+                  }
                 />
               }
               onMouseEnter={() => setPillHovered(micPillHovered, true)}
               onMouseLeave={() => setPillHovered(micPillHovered, false)}
               onPress={() => {
-                void toggleSystemMicMute();
+                if (isOnSystemMicRoute()) {
+                  void toggleSystemMicMute();
+                } else {
+                  openSubMenu("HARDWARE");
+                  props.onNavigate("systemMicMuteAutomations");
+                }
               }}
             >
               <Icon name="mic-off" size={15} mono tone="destructive" />
               <If when={micPillHovered()}>
                 <Text class="text-xs text-foreground">
                   {t("comp.main-status-bar.systemMicMuted.label")}
+                </Text>
+              </If>
+            </BaseButton>
+          </If>
+
+          <If when={bsbConnected()}>
+            <Popover
+              open={bsbFanPopoverOpen()}
+              onOpenChange={(event) => bsbFanPopoverOpen.set(event.open)}
+              placement="top"
+              align="end"
+              offset={8}
+              popupClass="w-72 gap-2.5 p-3"
+              trigger={
+                <BaseButton
+                  testID="status-pill-bsb-fan"
+                  class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+                  accessibilityLabel={t("comp.main-status-bar.bsbFanSpeed.tooltip")}
+                  tooltip={
+                    <Tooltip placement="top" label={t("comp.main-status-bar.bsbFanSpeed.tooltip")} />
+                  }
+                  onMouseEnter={() => setPillHovered(bsbPillHovered, true)}
+                  onMouseLeave={() => setPillHovered(bsbPillHovered, false)}
+                >
+                  <Icon
+                    name="fan"
+                    size={15}
+                    mono
+                    tone={bsbFanSafetyActive() ? "warning" : "foreground"}
+                  />
+                  <If when={bsbPillHovered()}>
+                    <Text class="text-xs text-foreground/50">
+                      {`${t("comp.main-status-bar.bsbFanSpeed.label")}:`}
+                    </Text>
+                  </If>
+                  <Text class="font-mono text-xs tabular-nums text-foreground">
+                    {`${Math.round(bsbFanSpeed())}%`}
+                  </Text>
+                </BaseButton>
+              }
+            >
+              <View testID="status-bsb-fan-popover" class="gap-2.5">
+                <View class="flex-row items-center justify-between gap-2">
+                  <View class="flex-row items-center gap-2">
+                    <Icon name="fan" size={15} tone="primary" />
+                    <Text class="text-(length:--type-sm) font-medium text-foreground">
+                      {t("comp.bsb-fan-speed-control-modal.fanSpeed")}
+                    </Text>
+                  </View>
+                  <Text class="font-mono text-(length:--type-sm) tabular-nums text-foreground">
+                    {`${Math.round(bsbFanSpeed())}%`}
+                  </Text>
+                </View>
+                <Slider
+                  testID="status-bsb-fan-slider"
+                  min={appSettings().bigscreenBeyondAllowUnsafeFanSpeed ? 0 : 40}
+                  max={100}
+                  step={1}
+                  value={bsbFanSpeed()}
+                  accessibilityLabel={t("comp.bsb-fan-speed-control-modal.fanSpeed")}
+                  onChange={(event) => {
+                    const next = Array.isArray(event.value) ? event.value[0] : event.value;
+                    void setBsbFanSpeed(next);
+                  }}
+                />
+                <If when={!isOnHmdRoute()}>
+                  <View class="flex-row items-center justify-end">
+                    <BaseButton
+                      testID="status-bsb-automations-btn"
+                      class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
+                      onPress={() => navigateFromPopover("hmdAutomations")}
+                    >
+                      <Icon name="automations" size={13} />
+                      <Text class="text-xs text-text-2">
+                        {t("comp.dashboard-navbar.hmdAutomations")}
+                      </Text>
+                    </BaseButton>
+                  </View>
+                </If>
+              </View>
+            </Popover>
+          </If>
+
+          <If when={mqttStatus() !== "DISABLED"}>
+            <BaseButton
+              testID="status-pill-mqtt"
+              class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+              accessibilityLabel={t("comp.main-status-bar.mqttStatus.tooltip")}
+              tooltip={
+                <Tooltip placement="top" label={t("comp.main-status-bar.mqttStatus.tooltip")} />
+              }
+              onMouseEnter={() => setPillHovered(mqttPillHovered, true)}
+              onMouseLeave={() => setPillHovered(mqttPillHovered, false)}
+              onPress={() => {
+                openSubMenu("SETTINGS");
+                props.onNavigate("settingsIntegrations");
+              }}
+            >
+              <Image src={hassLogoMono} class="size-3.5 shrink-0 opacity-85" />
+              <StatusDot status={mqttDotStatus()} size="sm" />
+              <If when={mqttPillHovered()}>
+                <Text class="text-xs text-foreground/50">
+                  {t("comp.main-status-bar.mqttStatus.label")}
                 </Text>
               </If>
             </BaseButton>
@@ -977,13 +1161,10 @@ export function DesktopShell(props: DesktopShellProps) {
                   <If when={anyCctTransitionActive()}>
                     <BreathingPillBorder />
                   </If>
-                  <Icon
-                    name="brightness-cct"
-                    size={15}
-                    mono
-                    tone={
-                      cctValue() <= 4000 ? "warning" : cctValue() >= 7000 ? "info" : "foreground"
-                    }
+                  <View
+                    accessibilityElementsHidden
+                    class="size-3 rounded-full border border-surface-4 shrink-0"
+                    style={{ backgroundColor: cctCssColor() }} // data-color
                   />
                   <If when={cctPillHovered()}>
                     <Text class="text-xs text-foreground/50">
@@ -1010,18 +1191,32 @@ export function DesktopShell(props: DesktopShellProps) {
                     void setCct(value, { cancelActiveTransition: true });
                   }}
                 />
-                <View class="flex-row items-center justify-end">
-                  <BaseButton
-                    testID="status-cct-automations-btn"
-                    class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
-                    onPress={() => navigateFromPopover("brightnessAutomations")}
-                  >
-                    <Icon name="automations" size={13} />
-                    <Text class="text-xs text-text-2">
-                      {t("comp.dashboard-navbar.brightnessAutomations")}
-                    </Text>
-                  </BaseButton>
-                </View>
+                <If when={!isOnBrightnessRoute() || activeHmdDeviceId() !== null}>
+                  <View class="flex-row items-center justify-end gap-1.5">
+                    <If when={activeHmdDeviceId() !== null}>
+                      <BaseButton
+                        testID="status-cct-hmd-settings-btn"
+                        class={`size-6 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 items-center justify-center ${focusRing} ${controlMotion}`}
+                        accessibilityLabel={t("comp.dashboard-navbar.deviceManager")}
+                        onPress={() => navigateFromPopover("deviceDetail", activeHmdDeviceId()!)}
+                      >
+                        <Icon name="settings" size={13} mono tone="muted-foreground" />
+                      </BaseButton>
+                    </If>
+                    <If when={!isOnBrightnessRoute()}>
+                      <BaseButton
+                        testID="status-cct-automations-btn"
+                        class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
+                        onPress={() => navigateFromPopover("brightnessAutomations")}
+                      >
+                        <Icon name="automations" size={13} />
+                        <Text class="text-xs text-text-2">
+                          {t("comp.dashboard-navbar.brightnessAutomations")}
+                        </Text>
+                      </BaseButton>
+                    </If>
+                  </View>
+                </If>
               </View>
             </Popover>
           </If>
@@ -1132,18 +1327,32 @@ export function DesktopShell(props: DesktopShellProps) {
                   }}
                 />
               </If>
-              <View class="flex-row items-center justify-end">
-                <BaseButton
-                  testID="status-brightness-automations-btn"
-                  class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
-                  onPress={() => navigateFromPopover("brightnessAutomations")}
-                >
-                  <Icon name="automations" size={13} />
-                  <Text class="text-xs text-text-2">
-                    {t("comp.dashboard-navbar.brightnessAutomations")}
-                  </Text>
-                </BaseButton>
-              </View>
+              <If when={!isOnBrightnessRoute() || activeHmdDeviceId() !== null}>
+                <View class="flex-row items-center justify-end gap-1.5">
+                  <If when={activeHmdDeviceId() !== null}>
+                    <BaseButton
+                      testID="status-brightness-hmd-settings-btn"
+                      class={`size-6 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 items-center justify-center ${focusRing} ${controlMotion}`}
+                      accessibilityLabel={t("comp.dashboard-navbar.deviceManager")}
+                      onPress={() => navigateFromPopover("deviceDetail", activeHmdDeviceId()!)}
+                    >
+                      <Icon name="settings" size={13} mono tone="muted-foreground" />
+                    </BaseButton>
+                  </If>
+                  <If when={!isOnBrightnessRoute()}>
+                    <BaseButton
+                      testID="status-brightness-automations-btn"
+                      class={`h-6 px-2 rounded-sm bg-surface-2 hover:bg-surface-3 active:opacity-80 flex-row items-center gap-1.5 ${focusRing} ${controlMotion}`}
+                      onPress={() => navigateFromPopover("brightnessAutomations")}
+                    >
+                      <Icon name="automations" size={13} />
+                      <Text class="text-xs text-text-2">
+                        {t("comp.dashboard-navbar.brightnessAutomations")}
+                      </Text>
+                    </BaseButton>
+                  </If>
+                </View>
+              </If>
             </View>
           </Popover>
 

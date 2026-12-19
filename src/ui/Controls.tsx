@@ -64,7 +64,7 @@ export function Checkbox(props: CheckboxProps) {
       {...rest}
       accessibilityLabel={own.accessibilityLabel ?? own.label}
       class={`${choiceClass} ${own.label !== undefined || own.children !== undefined ? controlSize[own.size ?? "md"] : "p-0.5"} ${own.class ?? ""}`}
-      indicatorClass={`size-4 shrink-0 items-center justify-center rounded-sm border border-surface-4 bg-surface-0 checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary ${rest.invalid ? "border-destructive" : ""} ${controlMotion}`}
+      indicatorClass={`size-4 shrink-0 items-center justify-center rounded-sm border border-surface-5/80 bg-surface-0 checked:border-primary checked:bg-primary indeterminate:border-primary indeterminate:bg-primary ${rest.invalid ? "border-destructive" : ""} ${controlMotion}`}
       indicator={
         <If when={rest.checked || rest.indeterminate}>
           <Icon name={rest.indeterminate ? "minus" : "check"} size={11} tone="primary-foreground" mono />
@@ -119,7 +119,7 @@ export function RadioGroup<T extends string = string>(props: RadioGroupProps<T>)
             disabled={Boolean(own.disabled || option().disabled)}
             onChange={() => own.onChange({ value: option().value })}
           >
-            <View class="size-4 shrink-0 items-center justify-center rounded-full border border-surface-4 bg-surface-0 group-checked:border-primary">
+            <View class="size-4 shrink-0 items-center justify-center rounded-full border border-surface-5/80 bg-surface-0 group-checked:border-primary">
               <If when={own.value === option().value}>
                 <View class="size-2 rounded-full bg-primary" />
               </If>

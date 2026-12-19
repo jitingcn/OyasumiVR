@@ -85,6 +85,7 @@ export interface VRChatLimitedUserGroup {
   bannerUrl?: string;
   memberCount?: number;
   isRepresenting?: boolean;
+  privacy?: string;
   lastPostReadAt?: string | null;
 }
 

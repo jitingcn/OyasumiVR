@@ -1,71 +1,35 @@
-import { computed, signal, View } from "nsh";
+import { computed, openUrl, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import {
   LOCALE_METADATA,
   SUPPORTED_LOCALES,
   setAppLocale,
-  t,
   type LocaleCode,
 } from "../i18n";
-import type { AppSettings } from "../models";
 import {
   appSettings,
   closeModal,
+  cnComplianceMode,
   isModalOpen,
   setOneTimeFlag,
-  telemetrySettings,
   updateAppSettings,
-  updateTelemetrySettings,
 } from "../services";
-import {
-  Button,
-  Dialog,
-  Divider,
-  Field,
-  RadioGroup,
-  Select,
-  SettingRow,
-  Switch,
-  type SelectItem,
-} from "../ui";
+import { Dialog, FlagIcon, Icon, controlMotion, focusRing, pressScale } from "../ui";
 
-const LANGUAGE_ITEMS: SelectItem[] = SUPPORTED_LOCALES.map((code: LocaleCode) => ({
-  value: code,
-  title: `${LOCALE_METADATA[code].nativeName} (${LOCALE_METADATA[code].englishName})`,
-}));
+const CONTRIBUTE_TRANSLATIONS_URL = "https://github.com/Raphiiko/OyasumiVR/wiki/Adding-Translations";
 
-/** First-run onboarding modal for language, sleep startup behavior, and telemetry choice. */
+/** Upstream first-run language selection modal presenting a 4-column flag tile grid + Contribute tile. */
 export function FirstRunOnboardingModal() {
-  const draftLanguage = signal<string | null>(null);
-  const draftStartupBehaviour = signal<AppSettings["sleepModeStartupBehaviour"] | null>(null);
-  const draftTelemetryEnabled = signal<boolean | null>(null);
-
-  const selectedLanguage = computed(() => draftLanguage() ?? (appSettings().userLanguage || "en"));
-  const startupBehaviour = computed<AppSettings["sleepModeStartupBehaviour"]>(
-    () => draftStartupBehaviour() ?? appSettings().sleepModeStartupBehaviour
-  );
-  const telemetryEnabled = computed<boolean>(
-    () => draftTelemetryEnabled() ?? telemetrySettings().enabled
-  );
-
   const isOpen = computed(() => isModalOpen("firstRunOnboarding"));
+  const currentLang = computed(() => appSettings().userLanguage || "en");
 
-  const handleLanguageChange = (value: string | null) => {
-    if (!value) return;
-    draftLanguage.set(value);
-    setAppLocale(value);
-  };
-
-  const handleComplete = () => {
+  const handleSelectLanguage = (code: LocaleCode) => {
+    setAppLocale(code);
     updateAppSettings({
-      userLanguage: selectedLanguage(),
+      userLanguage: code,
       userLanguagePicked: true,
-      sleepModeStartupBehaviour: startupBehaviour(),
     });
-    void updateTelemetrySettings({ enabled: telemetryEnabled() });
     setOneTimeFlag("OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO");
-    draftLanguage.set(null);
-    draftStartupBehaviour.set(null);
-    draftTelemetryEnabled.set(null);
     closeModal("firstRunOnboarding");
   };
 
@@ -73,86 +37,60 @@ export function FirstRunOnboardingModal() {
     <Dialog
       testID="first-run-onboarding-modal"
       open={isOpen()}
-      size="md"
-      title={t("comp.language-picker-modal.title")}
-      description={t("shared.logo.tagline")}
+      size="lg"
       closeOnEscape={false}
       closeOnBackdropPress={false}
-      footer={
-        <Button
-          testID="onboarding-complete-btn"
-          variant="primary"
-          icon="check"
-          label={t("shared.modals.confirm")}
-          onPress={handleComplete}
-        />
-      }
     >
       <View class="gap-4">
-        <Field
-          label={t("settings.general.language.title")}
-          description={t("settings.general.language.description")}
-        >
-          <Select
-            testID="onboarding-language-select"
-            accessibilityLabel={t("settings.general.language.title")}
-            items={LANGUAGE_ITEMS}
-            value={selectedLanguage()}
-            onChange={(event) => handleLanguageChange(event.value)}
-          />
-        </Field>
+        <View class="gap-1">
+          <Text role="header" class="text-(length:--type-xl) font-medium text-foreground">
+            Welcome to OyasumiVR!
+          </Text>
+          <Text class="text-(length:--type-sm) text-muted-foreground">
+            Please select your preferred language:
+          </Text>
+        </View>
 
-        <Divider />
+        <View class="flex-row flex-wrap gap-2.5">
+          <Each of={SUPPORTED_LOCALES} key={(code) => code}>
+            {(code) => {
+              const meta = () => LOCALE_METADATA[code()];
+              const isSelected = () => currentLang() === code();
+              return (
+                <BaseButton
+                  testID={`onboarding-lang-${code()}`}
+                  selected={isSelected()}
+                  accessibilityLabel={`${meta().nativeName} (${meta().englishName})`}
+                  onPress={() => handleSelectLanguage(code())}
+                  class={`w-[23%] min-w-[140px] grow rounded-(--radius) border p-3 items-center justify-center gap-2 ${
+                    isSelected()
+                      ? "bg-surface-3 border-primary"
+                      : "bg-surface-1 border-surface-3 hover:bg-surface-2 hover:border-surface-4"
+                  } active:opacity-85 ${focusRing} ${controlMotion} ${pressScale}`}
+                >
+                  <FlagIcon code={code()} cnCompliance={cnComplianceMode()} width={32} height={24} />
+                  <Text class="text-center text-(length:--type-sm) font-medium text-foreground">
+                    {meta().nativeName}
+                  </Text>
+                </BaseButton>
+              );
+            }}
+          </Each>
 
-        <Field
-          label={t("settings.general.sleepMode.startupBehaviour.title")}
-          description={t("settings.general.sleepMode.startupBehaviour.description")}
-        >
-          <RadioGroup<AppSettings["sleepModeStartupBehaviour"]>
-            testID="onboarding-startup-behaviour"
-            value={startupBehaviour()}
-            onChange={(event) => draftStartupBehaviour.set(event.value)}
-            options={[
-              {
-                value: "PERSIST",
-                label: t("settings.general.sleepMode.startupBehaviour.option.persist.title"),
-                description: t(
-                  "settings.general.sleepMode.startupBehaviour.option.persist.description"
-                ),
-              },
-              {
-                value: "ACTIVE",
-                label: t("settings.general.sleepMode.startupBehaviour.option.enabled.title"),
-                description: t(
-                  "settings.general.sleepMode.startupBehaviour.option.enabled.description"
-                ),
-              },
-              {
-                value: "INACTIVE",
-                label: t("settings.general.sleepMode.startupBehaviour.option.disabled.title"),
-                description: t(
-                  "settings.general.sleepMode.startupBehaviour.option.disabled.description"
-                ),
-              },
-            ]}
-          />
-        </Field>
-
-        <Divider />
-
-        <SettingRow
-          compact
-          icon="shield"
-          title={t("settings.general.telemetry.title")}
-          description={t("settings.general.telemetry.description")}
-        >
-          <Switch
-            testID="onboarding-telemetry-switch"
-            accessibilityLabel={t("settings.general.telemetry.label")}
-            checked={telemetryEnabled()}
-            onChange={(event) => draftTelemetryEnabled.set(event.checked)}
-          />
-        </SettingRow>
+          <BaseButton
+            testID="onboarding-lang-contribute"
+            accessibilityLabel="Contribute"
+            onPress={() => {
+              void openUrl(CONTRIBUTE_TRANSLATIONS_URL);
+            }}
+            class={`w-[23%] min-w-[140px] grow rounded-(--radius) border border-dashed border-surface-4 bg-surface-0 p-3 items-center justify-center gap-2 hover:bg-surface-2 active:opacity-85 ${focusRing} ${controlMotion} ${pressScale}`}
+          >
+            <View class="w-8 h-6 rounded-[2px] bg-surface-2 items-center justify-center">
+              <Icon name="add" size={16} mono tone="muted-foreground" />
+            </View>
+            <Text class="text-center text-(length:--type-sm) text-muted-foreground">Contribute</Text>
+          </BaseButton>
+        </View>
       </View>
     </Dialog>
   );

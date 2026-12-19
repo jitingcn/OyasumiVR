@@ -8,6 +8,7 @@ import {
   hideMainWindow,
   mainWindowOpen,
   navigateTo,
+  openModal,
   requestQuit,
   showMainWindow,
 } from "./src/services";
@@ -34,7 +35,11 @@ function App() {
     })
   );
 
-  void bootstrapApp();
+  void bootstrapApp().then(() => {
+    if (!appSettings().userLanguagePicked) {
+      openModal("firstRunOnboarding");
+    }
+  });
 
   const handleCloseAction = () => {
     if (appSettings().exitInSystemTray) {

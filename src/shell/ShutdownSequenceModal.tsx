@@ -1,4 +1,4 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { t } from "../i18n";
 import { ShutdownSequenceStageOrder, type ShutdownSequenceStage } from "../models";
 import {
@@ -27,14 +27,21 @@ function stageLabel(stage: ShutdownSequenceStage): string {
 
 /** Global modal displaying live shutdown sequence stage progress, countdown, and cancellation. */
 export function ShutdownSequenceModal() {
+  const cancelling = signal(false);
   const isOpen = computed(() => isModalOpen("shutdownSequence") || shutdownSequenceRunning());
   const currentStageIndex = computed(() =>
     ShutdownSequenceStageOrder.indexOf(shutdownSequenceStage())
   );
 
-  const handleCancel = () => {
-    void cancelShutdownSequence("MANUAL");
-    closeModal("shutdownSequence");
+  const handleCancel = async () => {
+    if (cancelling()) return;
+    cancelling.set(true);
+    try {
+      await cancelShutdownSequence("MANUAL");
+      closeModal("shutdownSequence");
+    } finally {
+      cancelling.set(false);
+    }
   };
 
   return (
@@ -51,8 +58,10 @@ export function ShutdownSequenceModal() {
           testID="shutdown-cancel-btn"
           variant="destructive"
           icon="x-circle"
+          loading={cancelling()}
+          disabled={cancelling()}
           label={t("shutdown-automations.overlay.cancel")}
-          onPress={handleCancel}
+          onPress={() => void handleCancel()}
         />
       }
     >

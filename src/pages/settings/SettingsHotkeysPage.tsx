@@ -2,8 +2,16 @@ import { signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import type { HotkeyId } from "../../models";
 import { getHotkeyStringForId, unregisterHotkey } from "../../services";
-import { Button, Card, IconButton, Pane, SectionHeader, SettingRow } from "../../ui";
-import { HotkeySelectorModal } from "./HotkeySelectorModal";
+import {
+  Button,
+  Divider,
+  IconButton,
+  Pane,
+  SettingCategory,
+  SettingList,
+  SettingRow,
+} from "../../ui";
+import { formatHotkeyDisplay, HotkeySelectorModal } from "./HotkeySelectorModal";
 import type { SettingsPageProps } from "./shared";
 
 const HOTKEY_IDS: readonly HotkeyId[] = [
@@ -54,7 +62,7 @@ function HotkeySelector(props: HotkeySelectorProps) {
           testID={`hotkey-select-${props.actionId}`}
           variant="secondary"
           size="sm"
-          label={props.binding ?? ""}
+          label={props.binding ? formatHotkeyDisplay(props.binding) : ""}
           class="rounded-l-none font-mono"
           onPress={props.onSelect}
         />
@@ -72,39 +80,39 @@ export function SettingsHotkeysPage(_props: SettingsPageProps) {
   };
 
   return (
-    <Pane scrollable testID="settings-hotkeys-page">
-      <SectionHeader
-        title={t("settings.hotkeys.title")}
-        description={t("settings.hotkeys.description")}
-      />
+    <Pane title={t("settings.hotkeys.title")} scrollable testID="settings-hotkeys-page">
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("settings.hotkeys.description")}
+      </Text>
 
-      <View class="gap-2.5">
-        <Text role="header" class="text-(length:--type-base) font-medium text-foreground">
-          {t("settings.hotkeys.actions")}
-        </Text>
-
-        <Card testID="hotkeys-list-card" padding="none" class="py-1.5">
+      <SettingCategory title={t("settings.hotkeys.actions")}>
+        <SettingList testID="hotkeys-list-card">
           <Each of={HOTKEY_IDS} key={(id) => id}>
-            {(id) => (
-              <SettingRow
-                testID={`hotkey-row-${id()}`}
-                compact
-                title={t(`settings.hotkeys.action.${id()}`)}
-                description={t("settings.hotkeys.actionDescription")}
-              >
-                <HotkeySelector
-                  actionId={id()}
-                  binding={getHotkeyStringForId(id())}
-                  onSelect={() => recordingAction.set(id())}
-                  onClear={() => {
-                    void handleClear(id());
-                  }}
-                />
-              </SettingRow>
+            {(id, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <Divider />
+                </If>
+                <SettingRow
+                  testID={`hotkey-row-${id()}`}
+                  compact
+                  title={t(`settings.hotkeys.action.${id()}`)}
+                  description={t("settings.hotkeys.actionDescription")}
+                >
+                  <HotkeySelector
+                    actionId={id()}
+                    binding={getHotkeyStringForId(id())}
+                    onSelect={() => recordingAction.set(id())}
+                    onClear={() => {
+                      void handleClear(id());
+                    }}
+                  />
+                </SettingRow>
+              </View>
             )}
           </Each>
-        </Card>
-      </View>
+        </SettingList>
+      </SettingCategory>
 
       <HotkeySelectorModal
         actionId={recordingAction()}

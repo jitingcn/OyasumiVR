@@ -135,24 +135,24 @@ const alertStyles = {
     iconTone: "foreground" as IconTone,
   },
   info: {
-    container: "border-info/50 bg-info/15",
+    container: "border-info bg-info/45",
     icon: "info" as IconName,
-    iconTone: "info" as IconTone,
+    iconTone: "foreground" as IconTone,
   },
   warning: {
-    container: "border-warning/50 bg-warning/15",
+    container: "border-warning bg-warning/45",
     icon: "alert-triangle" as IconName,
-    iconTone: "warning" as IconTone,
+    iconTone: "foreground" as IconTone,
   },
   success: {
-    container: "border-success/50 bg-success/15",
+    container: "border-success bg-success/45",
     icon: "check-circle" as IconName,
-    iconTone: "success" as IconTone,
+    iconTone: "foreground" as IconTone,
   },
   destructive: {
-    container: "border-destructive/50 bg-destructive/15",
+    container: "border-destructive bg-destructive/45",
     icon: "alert-circle" as IconName,
-    iconTone: "destructive" as IconTone,
+    iconTone: "foreground" as IconTone,
   },
 } satisfies Record<AlertTone, { container: string; icon: IconName; iconTone: IconTone }>;
 
@@ -178,14 +178,14 @@ export function Alert(props: AlertProps) {
       class={`flex-row items-start gap-3 rounded-(--radius) border p-3 ${style().container} ${props.class ?? ""}`}
     >
       <View class="mt-0.5 shrink-0">
-        <Icon name={props.icon ?? style().icon} size={18} tone={style().iconTone} />
+        <Icon name={props.icon ?? style().icon} size={18} mono tone={style().iconTone} />
       </View>
       <View class="min-w-0 flex-1 gap-1">
         <If when={props.title !== undefined}>
           <Text class="text-(length:--type-sm) font-semibold text-foreground">{props.title}</Text>
         </If>
         <If when={props.description !== undefined}>
-          <Text class="text-(length:--type-sm) text-muted-foreground">{props.description}</Text>
+          <Text class="text-(length:--type-sm) text-foreground/90">{props.description}</Text>
         </If>
         {props.children}
       </View>

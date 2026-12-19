@@ -1,4 +1,14 @@
-import { cleanup, computed, effect, signal, Text, View, type KeyEvent, type ViewRef } from "nsh";
+import {
+  cleanup,
+  computed,
+  effect,
+  platform,
+  signal,
+  Text,
+  View,
+  type KeyEvent,
+  type ViewRef,
+} from "nsh";
 import { t } from "../../i18n";
 import type { HotkeyId } from "../../models";
 import {
@@ -8,7 +18,7 @@ import {
   registerHotkey,
   resumeHotkeys,
 } from "../../services";
-import { Badge, Button, Dialog } from "../../ui";
+import { Alert, Badge, Button, Dialog } from "../../ui";
 
 export interface HotkeySelectorModalProps {
   actionId: HotkeyId | null;
@@ -27,6 +37,11 @@ const MODIFIER_ONLY_KEYS = new Set([
   "Process",
   "Unidentified",
 ]);
+
+export function formatHotkeyDisplay(combo: string, os: string = platform.os): string {
+  if (os !== "windows") return combo;
+  return combo.replace(/(^|\+)Super(?=\+|$)/g, "$1Win");
+}
 
 export function resolveCapturedKey(event: Pick<KeyEvent, "key" | "code">): string | null {
   const rawKey = event.key;
@@ -55,7 +70,7 @@ export function resolveCapturedKey(event: Pick<KeyEvent, "key" | "code">): strin
 
 function formatHotkeyCombo(
   modifiers: { ctrl: boolean; alt: boolean; shift: boolean; superKey: boolean },
-  key: string,
+  key: string
 ): string {
   const parts: string[] = [];
   if (modifiers.ctrl) parts.push("Ctrl");
@@ -74,6 +89,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
   const superKey = signal(false);
   const capturedKey = signal<string | null>(null);
   const recordingSuccess = signal(false);
+  const registrationFailedCombo = signal<string | null>(null);
 
   let captureRef: ViewRef | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,6 +109,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
     superKey.set(false);
     capturedKey.set(null);
     recordingSuccess.set(false);
+    registrationFailedCombo.set(null);
   };
 
   const closeModal = () => {
@@ -118,7 +135,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
     if (ctrl()) chips.push("Ctrl");
     if (alt()) chips.push("Alt");
     if (shift()) chips.push("Shift");
-    if (superKey()) chips.push("Super");
+    if (superKey()) chips.push(platform.os === "windows" ? "Win" : "Super");
     const key = capturedKey();
     if (key) chips.push(key);
     return chips;
@@ -133,11 +150,16 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
       return;
     }
 
+    registrationFailedCombo.set(null);
+
     const nextCtrl = event.modifiers.control || event.key === "Control";
     const nextAlt = event.modifiers.alt || event.key === "Alt";
     const nextShift = event.modifiers.shift || event.key === "Shift";
     const nextSuper =
-      event.modifiers.platform || event.key === "Meta" || event.key === "Super" || event.key === "OS";
+      event.modifiers.platform ||
+      event.key === "Meta" ||
+      event.key === "Super" ||
+      event.key === "OS";
 
     ctrl.set(nextCtrl);
     alt.set(nextAlt);
@@ -149,7 +171,7 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
 
     const combo = formatHotkeyCombo(
       { ctrl: nextCtrl, alt: nextAlt, shift: nextShift, superKey: nextSuper },
-      key,
+      key
     );
     if (!normalizeShortcutForNsh(combo)) return;
 
@@ -158,12 +180,14 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
       if (props.actionId !== actionId) return;
       if (ok) {
         recordingSuccess.set(true);
+        registrationFailedCombo.set(null);
         clearPendingClose();
         closeTimer = setTimeout(() => {
           closeModal();
-        }, 250);
+        }, 500);
       } else {
         capturedKey.set(null);
+        registrationFailedCombo.set(formatHotkeyDisplay(combo));
       }
     });
   };
@@ -183,11 +207,9 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
       size="md"
       title={t("comp.hotkey-selector-modal.title")}
       description={
-        props.actionId !== null
-          ? t(`settings.hotkeys.action.${props.actionId}`)
-          : undefined
+        props.actionId !== null ? t(`settings.hotkeys.action.${props.actionId}`) : undefined
       }
-      closeOnEscape
+      closeOnEscape={!recordingSuccess()}
       closeOnBackdropPress={!recordingSuccess()}
       onOpen={() => {
         resetCaptureState();
@@ -255,6 +277,14 @@ export function HotkeySelectorModal(props: HotkeySelectorModalProps) {
             </Each>
           </If>
         </View>
+
+        <If when={registrationFailedCombo() !== null}>
+          <Alert
+            testID="hotkey-register-error"
+            tone="destructive"
+            description={`Could not register ${registrationFailedCombo()}. It may already be in use.`}
+          />
+        </If>
       </View>
     </Dialog>
   );

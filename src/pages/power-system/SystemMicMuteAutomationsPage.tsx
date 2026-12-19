@@ -1,18 +1,29 @@
-import { computed, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { t } from "../../i18n";
-import type {
-  SystemMicMuteControllerBindingBehavior,
-  SystemMicMuteStateOption,
-  VRChatMicrophoneWorldJoinBehaviour,
+import {
+  AUTOMATION_CONFIGS_DEFAULT,
+  OVRInputEventAction,
+  OVRInputEventActionSet,
+  type SystemMicMuteAutomationsConfig,
+  type SystemMicMuteControllerBindingBehavior,
+  type SystemMicMuteStateOption,
+  type VRChatMicrophoneWorldJoinBehaviour,
 } from "../../models";
 import {
   automationConfigs,
   captureDevices,
   effectiveMicControllerBehavior,
+  getAudioDeviceNameForPersistentId,
+  getOpenvrActionBindings,
   getPersistentIdForAudioDevice,
+  onCoreEvent,
   openSteamVRBindingConfiguration,
+  openvrDashboardVisible,
+  openvrDevices,
+  openvrStatus,
   setDefaultMicControllerBehavior,
   systemMicMuted,
+  systemMicVoiceActive,
   toggleSystemMicMute,
   updateAutomationConfig,
 } from "../../services";
@@ -20,18 +31,18 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  ControllerBindingControl,
   Divider,
   Pane,
-  SectionHeader,
   Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Slider,
   Switch,
+  type ControllerBindingError,
+  type ControllerBindingInfo,
   type SelectItem,
 } from "../../ui";
 import { sliderNumber } from "./shared";
@@ -53,9 +64,118 @@ const BEHAVIOR_AUTOMATION_OPTIONS: readonly (SystemMicMuteControllerBindingBehav
   "PUSH_TO_TALK",
 ];
 
+function parseMicLevelPercent(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object" || !("level" in payload)) return null;
+  const raw = Number((payload as { level: unknown }).level);
+  if (!Number.isFinite(raw)) return null;
+  const pct = raw <= 1 ? raw * 100 : raw;
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
 /** System Microphone Mute Automations view for capture device control, sleep rules, controller binding, and VR overlay indicator. */
 export function SystemMicMuteAutomationsPage() {
   const config = computed(() => automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS);
+  const defaults = AUTOMATION_CONFIGS_DEFAULT.SYSTEM_MIC_MUTE_AUTOMATIONS;
+
+  const micLevelPct = signal<number>(0);
+  const fetchedBinding = signal<ControllerBindingInfo | null>(null);
+  const fetchedBindingError = signal<ControllerBindingError | null>(null);
+  const hasLeftHand = signal<boolean>(false);
+  const hasRightHand = signal<boolean>(false);
+
+  const activeBinding = computed<ControllerBindingInfo | null>(() =>
+    openvrStatus() === "INITIALIZED" ? fetchedBinding() : null
+  );
+  const bindingError = computed<ControllerBindingError | null>(() =>
+    openvrStatus() !== "INITIALIZED" ? "STEAMVR_INACTIVE" : fetchedBindingError()
+  );
+
+  const updateConfig = (patch: Partial<SystemMicMuteAutomationsConfig>) => {
+    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+      enabled: true,
+      ...patch,
+    });
+  };
+
+  effect(() => {
+    const showMeter =
+      config().overlayMuteIndicator && config().voiceActivationMode === "HARDWARE";
+    if (!showMeter) return;
+    const unsub = onCoreEvent("mic-level-event", (payload) => {
+      const pct = parseMicLevelPercent(payload);
+      if (pct !== null) {
+        micLevelPct.set(pct);
+      }
+    });
+    cleanup(() => {
+      unsub();
+    });
+  });
+
+  effect(() => {
+    const enabled = config().controllerBinding;
+    const status = openvrStatus();
+    if (!enabled || status !== "INITIALIZED") return;
+
+    let cancelled = false;
+    let generation = 0;
+
+    const refreshBindings = async () => {
+      const currentGen = ++generation;
+      try {
+        const bindings = await getOpenvrActionBindings(
+          OVRInputEventActionSet.Main,
+          OVRInputEventAction.MuteMicrophone
+        );
+        if (cancelled || currentGen !== generation) return;
+        if (bindings.length > 0) {
+          const first = bindings[0];
+          fetchedBinding.set({
+            localizedControllerType: first.localizedControllerType,
+            localizedHand: first.localizedHand,
+            localizedInputSource: first.localizedInputSource,
+            slotName: first.slotName,
+          });
+          fetchedBindingError.set(null);
+          return;
+        }
+
+        fetchedBinding.set(null);
+        const controllers = untracked(() =>
+          openvrDevices().filter((d) => d.class === "Controller")
+        );
+        const left = controllers.some((d) => d.role === "LeftHand");
+        const right = controllers.some((d) => d.role === "RightHand");
+        hasLeftHand.set(left);
+        hasRightHand.set(right);
+
+        if (controllers.length === 0) {
+          fetchedBindingError.set("NO_CONTROLLERS");
+        } else if (!left || !right) {
+          fetchedBindingError.set("MISSING_CONTROLLER");
+        } else if (untracked(() => openvrDashboardVisible())) {
+          fetchedBindingError.set("DASHBOARD_OPEN");
+        } else {
+          fetchedBindingError.set("UNKNOWN");
+        }
+      } catch {
+        if (!cancelled && currentGen === generation) {
+          fetchedBinding.set(null);
+          fetchedBindingError.set("LOOKUP_FAILED");
+        }
+      }
+    };
+
+    void refreshBindings();
+    const timer = setInterval(() => {
+      void refreshBindings();
+    }, 1000);
+
+    cleanup(() => {
+      cancelled = true;
+      clearInterval(timer);
+    });
+  });
 
   const captureDeviceItems = computed<SelectItem[]>(() => {
     const devices = captureDevices();
@@ -76,6 +196,18 @@ export function SystemMicMuteAutomationsPage() {
         : device.name;
       items.push({ value: pid, title: label });
     }
+
+    const configuredId = config().audioDevicePersistentId;
+    if (configuredId && !items.some((item) => item.value === configuredId)) {
+      const parsed = getAudioDeviceNameForPersistentId(configuredId);
+      const offlineLabel = parsed
+        ? parsed.driver
+          ? `${parsed.display} (${parsed.driver})`
+          : parsed.display
+        : configuredId;
+      items.splice(1, 0, { value: configuredId, title: offlineLabel });
+    }
+
     return items;
   });
 
@@ -126,97 +258,104 @@ export function SystemMicMuteAutomationsPage() {
       : t("systemMicMuteAutomations.muteOptions.UNMUTE");
   });
 
+  const meterAboveThreshold = computed(
+    () =>
+      systemMicVoiceActive() ||
+      micLevelPct() >= config().hardwareVoiceActivationThreshold
+  );
+
   return (
-    <Pane scrollable testID="system-mic-mute-page">
-      <SectionHeader
-        icon="mic"
-        title={t("systemMicMuteAutomations.title")}
-        description={t("systemMicMuteAutomations.description")}
-        actions={
-          <Switch
-            testID="mic-automations-master-switch"
-            accessibilityLabel={t("systemMicMuteAutomations.title")}
-            checked={config().enabled}
-            onChange={(e) =>
-              updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", { enabled: e.checked })
-            }
-          />
-        }
-      />
+    <Pane
+      scrollable
+      testID="system-mic-mute-page"
+      title={t("systemMicMuteAutomations.title")}
+    >
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("systemMicMuteAutomations.description")}
+      </Text>
 
-      <Card testID="mic-device-card">
-        <CardContent class="gap-0">
-          <SettingRow
-            icon={systemMicMuted() ? "mic-off" : "mic"}
-            iconTone={systemMicMuted() ? "destructive" : "success"}
-            title={t("systemMicMuteAutomations.audioDevice.title")}
-            description={t("systemMicMuteAutomations.audioDevice.description")}
-          >
-            <View class="flex-row flex-wrap items-center gap-2">
-              <Badge
-                testID="mic-mute-status-badge"
-                tone={
-                  systemMicMuted() === null
-                    ? "default"
-                    : systemMicMuted()
-                      ? "destructive"
-                      : "success"
-                }
-                icon={systemMicMuted() ? "mic-off" : "mic"}
-                label={muteStatusLabel()}
-              />
-              <Button
-                testID="mic-quick-toggle-btn"
-                size="sm"
-                variant={systemMicMuted() ? "destructive" : "outline"}
-                icon={systemMicMuted() ? "mic-off" : "mic"}
-                disabled={systemMicMuted() === null}
-                label={
-                  systemMicMuted()
-                    ? t("systemMicMuteAutomations.muteOptions.UNMUTE")
-                    : t("systemMicMuteAutomations.muteOptions.MUTE")
-                }
-                onPress={() => void toggleSystemMicMute()}
-              />
-              <Select
-                testID="mic-device-select"
-                accessibilityLabel={t("systemMicMuteAutomations.audioDevice.title")}
-                size="sm"
-                class="w-64"
-                items={captureDeviceItems()}
-                value={config().audioDevicePersistentId ?? NONE_DEVICE_VALUE}
-                onChange={(e) =>
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                    audioDevicePersistentId:
-                      !e.value || e.value === NONE_DEVICE_VALUE ? null : e.value,
-                  })
-                }
-              />
-            </View>
-          </SettingRow>
-        </CardContent>
-      </Card>
+      <SettingList testID="mic-device-card">
+        <SettingRow
+          title={t("systemMicMuteAutomations.audioDevice.title")}
+          description={t("systemMicMuteAutomations.audioDevice.description")}
+          onResetDefault={
+            config().audioDevicePersistentId !== defaults.audioDevicePersistentId
+              ? () => updateConfig({ audioDevicePersistentId: defaults.audioDevicePersistentId })
+              : undefined
+          }
+        >
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Badge
+              testID="mic-mute-status-badge"
+              tone={
+                systemMicMuted() === null
+                  ? "default"
+                  : systemMicMuted()
+                    ? "destructive"
+                    : "success"
+              }
+              icon={systemMicMuted() ? "mic-off" : "mic"}
+              label={muteStatusLabel()}
+            />
+            <Button
+              testID="mic-quick-toggle-btn"
+              size="sm"
+              variant={systemMicMuted() ? "destructive" : "outline"}
+              icon={systemMicMuted() ? "mic-off" : "mic"}
+              disabled={systemMicMuted() === null}
+              label={
+                systemMicMuted()
+                  ? t("systemMicMuteAutomations.muteOptions.UNMUTE")
+                  : t("systemMicMuteAutomations.muteOptions.MUTE")
+              }
+              onPress={() => void toggleSystemMicMute()}
+            />
+            <Select
+              testID="mic-device-select"
+              accessibilityLabel={t("systemMicMuteAutomations.audioDevice.title")}
+              size="sm"
+              class="w-64"
+              items={captureDeviceItems()}
+              value={config().audioDevicePersistentId ?? NONE_DEVICE_VALUE}
+              onChange={(e) =>
+                updateConfig({
+                  audioDevicePersistentId:
+                    !e.value || e.value === NONE_DEVICE_VALUE ? null : e.value,
+                })
+              }
+            />
+          </View>
+        </SettingRow>
+      </SettingList>
 
-      <Card testID="mic-state-automations-card">
-        <CardHeader>
-          <CardTitle>{t("systemMicMuteAutomations.stateAutomations.title")}</CardTitle>
-        </CardHeader>
-        <CardContent class="gap-0">
+      <SettingCategory
+        testID="mic-state-automations-card"
+        title={t("systemMicMuteAutomations.stateAutomations.title")}
+      >
+        <SettingList>
           <SettingRow
-            icon="moon"
             title={t("systemMicMuteAutomations.stateAutomations.onSleepModeEnable.title")}
-            description={t("systemMicMuteAutomations.stateAutomations.onSleepModeEnable.description")}
+            description={t(
+              "systemMicMuteAutomations.stateAutomations.onSleepModeEnable.description"
+            )}
+            onResetDefault={
+              config().onSleepModeEnableState !== defaults.onSleepModeEnableState
+                ? () => updateConfig({ onSleepModeEnableState: defaults.onSleepModeEnableState })
+                : undefined
+            }
           >
             <Select
               testID="mic-sleep-enable-select"
-              accessibilityLabel={t("systemMicMuteAutomations.stateAutomations.onSleepModeEnable.title")}
+              accessibilityLabel={t(
+                "systemMicMuteAutomations.stateAutomations.onSleepModeEnable.title"
+              )}
               size="sm"
               class="w-44"
               items={muteActionItems()}
               value={config().onSleepModeEnableState}
               onChange={(e) => {
                 if (e.value) {
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+                  updateConfig({
                     onSleepModeEnableState: e.value as SystemMicMuteStateOption,
                   });
                 }
@@ -227,20 +366,28 @@ export function SystemMicMuteAutomationsPage() {
           <Divider />
 
           <SettingRow
-            icon="sun"
             title={t("systemMicMuteAutomations.stateAutomations.onSleepModeDisable.title")}
-            description={t("systemMicMuteAutomations.stateAutomations.onSleepModeDisable.description")}
+            description={t(
+              "systemMicMuteAutomations.stateAutomations.onSleepModeDisable.description"
+            )}
+            onResetDefault={
+              config().onSleepModeDisableState !== defaults.onSleepModeDisableState
+                ? () => updateConfig({ onSleepModeDisableState: defaults.onSleepModeDisableState })
+                : undefined
+            }
           >
             <Select
               testID="mic-sleep-disable-select"
-              accessibilityLabel={t("systemMicMuteAutomations.stateAutomations.onSleepModeDisable.title")}
+              accessibilityLabel={t(
+                "systemMicMuteAutomations.stateAutomations.onSleepModeDisable.title"
+              )}
               size="sm"
               class="w-44"
               items={muteActionItems()}
               value={config().onSleepModeDisableState}
               onChange={(e) => {
                 if (e.value) {
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+                  updateConfig({
                     onSleepModeDisableState: e.value as SystemMicMuteStateOption,
                   });
                 }
@@ -251,33 +398,53 @@ export function SystemMicMuteAutomationsPage() {
           <Divider />
 
           <SettingRow
-            icon="sunset"
             title={t("systemMicMuteAutomations.stateAutomations.onSleepPreparation.title")}
-            description={t("systemMicMuteAutomations.stateAutomations.onSleepPreparation.description")}
+            description={t(
+              "systemMicMuteAutomations.stateAutomations.onSleepPreparation.description"
+            )}
+            onResetDefault={
+              config().onSleepPreparationState !== defaults.onSleepPreparationState
+                ? () => updateConfig({ onSleepPreparationState: defaults.onSleepPreparationState })
+                : undefined
+            }
           >
             <Select
               testID="mic-sleep-prep-select"
-              accessibilityLabel={t("systemMicMuteAutomations.stateAutomations.onSleepPreparation.title")}
+              accessibilityLabel={t(
+                "systemMicMuteAutomations.stateAutomations.onSleepPreparation.title"
+              )}
               size="sm"
               class="w-44"
               items={muteActionItems()}
               value={config().onSleepPreparationState}
               onChange={(e) => {
                 if (e.value) {
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+                  updateConfig({
                     onSleepPreparationState: e.value as SystemMicMuteStateOption,
                   });
                 }
               }}
             />
           </SettingRow>
+        </SettingList>
+      </SettingCategory>
 
-          <Divider />
-
+      <SettingCategory
+        testID="mic-vrchat-category"
+        title={t("systemMicMuteAutomations.vrchat.title")}
+      >
+        <SettingList>
           <SettingRow
-            icon="globe"
             title={t("systemMicMuteAutomations.vrchat.worldJoinBehaviour.title")}
             description={t("systemMicMuteAutomations.vrchat.worldJoinBehaviour.description")}
+            onResetDefault={
+              config().vrchatWorldJoinBehaviour !== defaults.vrchatWorldJoinBehaviour
+                ? () =>
+                    updateConfig({
+                      vrchatWorldJoinBehaviour: defaults.vrchatWorldJoinBehaviour,
+                    })
+                : undefined
+            }
           >
             <Select
               testID="mic-world-join-select"
@@ -288,58 +455,66 @@ export function SystemMicMuteAutomationsPage() {
               value={config().vrchatWorldJoinBehaviour}
               onChange={(e) => {
                 if (e.value) {
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+                  updateConfig({
                     vrchatWorldJoinBehaviour: e.value as VRChatMicrophoneWorldJoinBehaviour,
                   });
                 }
               }}
             />
           </SettingRow>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
 
-      <Card testID="mic-overlay-indicator-card">
-        <CardHeader>
-          <CardTitle>{t("systemMicMuteAutomations.overlayIndicator.title")}</CardTitle>
-          <CardDescription>{t("systemMicMuteAutomations.overlayIndicator.description")}</CardDescription>
-        </CardHeader>
-        <CardContent class="gap-0">
+      <SettingCategory
+        testID="mic-overlay-indicator-card"
+        title={t("systemMicMuteAutomations.overlayIndicator.title")}
+        description={t("systemMicMuteAutomations.overlayIndicator.description")}
+      >
+        <SettingList>
           <SettingRow
-            icon="eye"
             title={t("systemMicMuteAutomations.overlayIndicator.enabled.title")}
             description={t("systemMicMuteAutomations.overlayIndicator.enabled.description")}
+            onResetDefault={
+              config().overlayMuteIndicator !== defaults.overlayMuteIndicator
+                ? () => updateConfig({ overlayMuteIndicator: defaults.overlayMuteIndicator })
+                : undefined
+            }
           >
             <Switch
               testID="mic-overlay-indicator-switch"
               accessibilityLabel={t("systemMicMuteAutomations.overlayIndicator.enabled.title")}
               checked={config().overlayMuteIndicator}
-              onChange={(e) =>
-                updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                  overlayMuteIndicator: e.checked,
-                })
-              }
+              onChange={(e) => updateConfig({ overlayMuteIndicator: e.checked })}
             />
           </SettingRow>
 
           <If when={config().overlayMuteIndicator}>
-            <View class="gap-0 border-l-2 border-border pl-4">
-              <Divider />
-
+            <SettingRowGroup>
               <SettingRow
                 title={t("systemMicMuteAutomations.overlayIndicator.opacity.title")}
                 description={t("systemMicMuteAutomations.overlayIndicator.opacity.description")}
+                onResetDefault={
+                  config().overlayMuteIndicatorOpacity !== defaults.overlayMuteIndicatorOpacity
+                    ? () =>
+                        updateConfig({
+                          overlayMuteIndicatorOpacity: defaults.overlayMuteIndicatorOpacity,
+                        })
+                    : undefined
+                }
                 bottom={
                   <View class="flex-row items-center gap-3">
                     <View class="min-w-0 flex-1">
                       <Slider
                         testID="mic-overlay-opacity-slider"
-                        accessibilityLabel={t("systemMicMuteAutomations.overlayIndicator.opacity.title")}
+                        accessibilityLabel={t(
+                          "systemMicMuteAutomations.overlayIndicator.opacity.title"
+                        )}
                         min={5}
                         max={100}
                         step={1}
                         value={config().overlayMuteIndicatorOpacity}
                         onChange={(e) =>
-                          updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
+                          updateConfig({
                             overlayMuteIndicatorOpacity: Math.round(sliderNumber(e.value)),
                           })
                         }
@@ -360,16 +535,20 @@ export function SystemMicMuteAutomationsPage() {
               <SettingRow
                 title={t("systemMicMuteAutomations.overlayIndicator.fade.title")}
                 description={t("systemMicMuteAutomations.overlayIndicator.fade.description")}
+                onResetDefault={
+                  config().overlayMuteIndicatorFade !== defaults.overlayMuteIndicatorFade
+                    ? () =>
+                        updateConfig({
+                          overlayMuteIndicatorFade: defaults.overlayMuteIndicatorFade,
+                        })
+                    : undefined
+                }
               >
                 <Switch
                   testID="mic-overlay-fade-switch"
                   accessibilityLabel={t("systemMicMuteAutomations.overlayIndicator.fade.title")}
                   checked={config().overlayMuteIndicatorFade}
-                  onChange={(e) =>
-                    updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                      overlayMuteIndicatorFade: e.checked,
-                    })
-                  }
+                  onChange={(e) => updateConfig({ overlayMuteIndicatorFade: e.checked })}
                 />
               </SettingRow>
 
@@ -380,6 +559,11 @@ export function SystemMicMuteAutomationsPage() {
                 description={t(
                   "systemMicMuteAutomations.overlayIndicator.voiceActivityMode.description"
                 )}
+                onResetDefault={
+                  config().voiceActivationMode !== defaults.voiceActivationMode
+                    ? () => updateConfig({ voiceActivationMode: defaults.voiceActivationMode })
+                    : undefined
+                }
               >
                 <Select
                   testID="mic-voice-mode-select"
@@ -392,9 +576,7 @@ export function SystemMicMuteAutomationsPage() {
                   value={config().voiceActivationMode}
                   onChange={(e) => {
                     if (e.value === "VRCHAT" || e.value === "HARDWARE") {
-                      updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                        voiceActivationMode: e.value,
-                      });
+                      updateConfig({ voiceActivationMode: e.value });
                     }
                   }}
                 />
@@ -409,253 +591,327 @@ export function SystemMicMuteAutomationsPage() {
                   description={t(
                     "systemMicMuteAutomations.overlayIndicator.hardwareVoiceActivityThreshold.description"
                   )}
+                  onResetDefault={
+                    config().hardwareVoiceActivationThreshold !==
+                    defaults.hardwareVoiceActivationThreshold
+                      ? () =>
+                          updateConfig({
+                            hardwareVoiceActivationThreshold:
+                              defaults.hardwareVoiceActivationThreshold,
+                          })
+                      : undefined
+                  }
                   bottom={
-                    <View class="flex-row items-center gap-3">
-                      <View class="min-w-0 flex-1">
-                        <Slider
-                          testID="mic-hardware-threshold-slider"
-                          accessibilityLabel={t(
-                            "systemMicMuteAutomations.overlayIndicator.hardwareVoiceActivityThreshold.title"
-                          )}
-                          min={0}
-                          max={100}
-                          step={1}
-                          value={config().hardwareVoiceActivationThreshold}
-                          onChange={(e) =>
-                            updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                              hardwareVoiceActivationThreshold: Math.round(sliderNumber(e.value)),
-                            })
-                          }
-                        />
+                    <View class="gap-2">
+                      <View class="flex-row items-center gap-3">
+                        <View class="min-w-0 flex-1 gap-1.5">
+                          <Slider
+                            testID="mic-hardware-threshold-slider"
+                            accessibilityLabel={t(
+                              "systemMicMuteAutomations.overlayIndicator.hardwareVoiceActivityThreshold.title"
+                            )}
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={config().hardwareVoiceActivationThreshold}
+                            onChange={(e) =>
+                              updateConfig({
+                                hardwareVoiceActivationThreshold: Math.round(
+                                  sliderNumber(e.value)
+                                ),
+                              })
+                            }
+                          />
+                          <View
+                            testID="mic-live-level-meter"
+                            class="relative h-2 w-full overflow-hidden rounded-full bg-surface-2"
+                          >
+                            <View
+                              testID="mic-live-level-fill"
+                              class={`h-full rounded-full ${
+                                meterAboveThreshold() ? "bg-success" : "bg-primary/70"
+                              }`}
+                              style={{ width: `${micLevelPct()}%` }}
+                            />
+                            <View
+                              class="absolute inset-y-0 w-0.5 bg-foreground/80"
+                              style={{ left: `${config().hardwareVoiceActivationThreshold}%` }}
+                            />
+                          </View>
+                        </View>
+                        <Text
+                          testID="mic-hardware-threshold-value"
+                          class="w-12 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
+                        >
+                          {`${config().hardwareVoiceActivationThreshold}%`}
+                        </Text>
                       </View>
-                      <Text
-                        testID="mic-hardware-threshold-value"
-                        class="w-12 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
-                      >
-                        {`${config().hardwareVoiceActivationThreshold}%`}
-                      </Text>
                     </View>
                   }
                 />
               </If>
-            </View>
+            </SettingRowGroup>
           </If>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
 
-      <Card testID="mic-controller-binding-card">
-        <CardHeader>
-          <CardTitle>{t("systemMicMuteAutomations.controllerBinding.title")}</CardTitle>
-          <CardDescription>{t("systemMicMuteAutomations.controllerBinding.description")}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Alert
-            tone="info"
-            icon="alert-triangle"
-            description={t("systemMicMuteAutomations.controllerBinding.conflictWarning")}
-          />
+      <SettingCategory
+        testID="mic-controller-binding-card"
+        title={t("systemMicMuteAutomations.controllerBinding.title")}
+        description={t("systemMicMuteAutomations.controllerBinding.description")}
+      >
+        <Alert
+          tone="info"
+          icon="alert-triangle"
+          description={t("systemMicMuteAutomations.controllerBinding.conflictWarning")}
+        />
 
-          <View class="gap-0">
-            <SettingRow
-              icon="gamepad"
-              title={t("systemMicMuteAutomations.controllerBinding.enabled.title")}
-              description={t("systemMicMuteAutomations.controllerBinding.enabled.description")}
-            >
-              <Switch
-                testID="mic-controller-binding-switch"
-                accessibilityLabel={t("systemMicMuteAutomations.controllerBinding.enabled.title")}
-                checked={config().controllerBinding}
-                onChange={(e) =>
-                  updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                    controllerBinding: e.checked,
-                  })
+        <SettingList>
+          <SettingRow
+            title={t("systemMicMuteAutomations.controllerBinding.enabled.title")}
+            description={t("systemMicMuteAutomations.controllerBinding.enabled.description")}
+            onResetDefault={
+              config().controllerBinding !== defaults.controllerBinding
+                ? () => updateConfig({ controllerBinding: defaults.controllerBinding })
+                : undefined
+            }
+          >
+            <Switch
+              testID="mic-controller-binding-switch"
+              accessibilityLabel={t("systemMicMuteAutomations.controllerBinding.enabled.title")}
+              checked={config().controllerBinding}
+              onChange={(e) => updateConfig({ controllerBinding: e.checked })}
+            />
+          </SettingRow>
+
+          <If when={config().controllerBinding}>
+            <SettingRowGroup>
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.binding.title")}
+                description={t("systemMicMuteAutomations.controllerBinding.binding.description")}
+              >
+                <ControllerBindingControl
+                  testID="mic-controller-binding-control"
+                  binding={activeBinding()}
+                  error={bindingError()}
+                  hasLeftHand={hasLeftHand()}
+                  hasRightHand={hasRightHand()}
+                  disabled={openvrStatus() !== "INITIALIZED"}
+                  onOpenDesktop={() => void openSteamVRBindingConfiguration(true)}
+                  onOpenVr={() => void openSteamVRBindingConfiguration(false)}
+                />
+              </SettingRow>
+
+              <Divider />
+
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.mode.title")}
+                description={t("systemMicMuteAutomations.controllerBinding.mode.description")}
+                onResetDefault={
+                  config().controllerBindingBehavior !== defaults.controllerBindingBehavior
+                    ? () => {
+                        setDefaultMicControllerBehavior(defaults.controllerBindingBehavior);
+                        updateConfig({
+                          controllerBindingBehavior: defaults.controllerBindingBehavior,
+                        });
+                      }
+                    : undefined
+                }
+              >
+                <Select
+                  testID="mic-controller-behavior-select"
+                  accessibilityLabel={t("systemMicMuteAutomations.controllerBinding.mode.title")}
+                  size="sm"
+                  class="w-44"
+                  items={behaviorItems()}
+                  value={config().controllerBindingBehavior}
+                  onChange={(e) => {
+                    if (e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
+                      setDefaultMicControllerBehavior(e.value);
+                      updateConfig({ controllerBindingBehavior: e.value });
+                    }
+                  }}
+                />
+              </SettingRow>
+
+              <Divider />
+
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.currentMode.title")}
+                description={t(
+                  "systemMicMuteAutomations.controllerBinding.currentMode.description"
+                )}
+              >
+                <Badge
+                  testID="mic-active-behavior-badge"
+                  tone="primary"
+                  label={t(
+                    `systemMicMuteAutomations.controllerBinding.currentMode.${effectiveMicControllerBehavior()}`
+                  )}
+                />
+              </SettingRow>
+
+              <Divider />
+
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.volume.title")}
+                description={t("systemMicMuteAutomations.controllerBinding.volume.description")}
+                onResetDefault={
+                  config().muteSoundVolume !== defaults.muteSoundVolume
+                    ? () => updateConfig({ muteSoundVolume: defaults.muteSoundVolume })
+                    : undefined
+                }
+                bottom={
+                  <View class="flex-row items-center gap-3">
+                    <View class="min-w-0 flex-1">
+                      <Slider
+                        testID="mic-mute-sound-volume-slider"
+                        accessibilityLabel={t(
+                          "systemMicMuteAutomations.controllerBinding.volume.title"
+                        )}
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={config().muteSoundVolume}
+                        onChange={(e) =>
+                          updateConfig({
+                            muteSoundVolume: Math.round(sliderNumber(e.value)),
+                          })
+                        }
+                      />
+                    </View>
+                    <Text
+                      testID="mic-mute-sound-volume-value"
+                      class="w-14 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
+                    >
+                      {`${config().muteSoundVolume}%`}
+                    </Text>
+                  </View>
                 }
               />
-            </SettingRow>
+            </SettingRowGroup>
+          </If>
+        </SettingList>
 
-            <If when={config().controllerBinding}>
-              <View class="gap-0 border-l-2 border-border pl-4">
-                <Divider />
-
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.binding.title")}
-                  description={t("systemMicMuteAutomations.controllerBinding.binding.description")}
-                >
-                  <Button
-                    testID="mic-open-binding-btn"
-                    variant="outline"
-                    size="sm"
-                    icon="external-link"
-                    label={t("shared.modals.open")}
-                    onPress={() => void openSteamVRBindingConfiguration(true)}
-                  />
-                </SettingRow>
-
-                <Divider />
-
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.mode.title")}
-                  description={t("systemMicMuteAutomations.controllerBinding.mode.description")}
-                >
-                  <Select
-                    testID="mic-controller-behavior-select"
-                    accessibilityLabel={t("systemMicMuteAutomations.controllerBinding.mode.title")}
-                    size="sm"
-                    class="w-44"
-                    items={behaviorItems()}
-                    value={config().controllerBindingBehavior}
-                    onChange={(e) => {
-                      if (e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
-                        setDefaultMicControllerBehavior(e.value);
-                      }
-                    }}
-                  />
-                </SettingRow>
-
-                <Divider />
-
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.currentMode.title")}
-                  description={t("systemMicMuteAutomations.controllerBinding.currentMode.description")}
-                >
-                  <Badge
-                    testID="mic-active-behavior-badge"
-                    tone="primary"
-                    label={t(
-                      `systemMicMuteAutomations.controllerBinding.currentMode.${effectiveMicControllerBehavior()}`
-                    )}
-                  />
-                </SettingRow>
-
-                <Divider />
-
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.volume.title")}
-                  description={t("systemMicMuteAutomations.controllerBinding.volume.description")}
-                  bottom={
-                    <View class="flex-row items-center gap-3">
-                      <View class="min-w-0 flex-1">
-                        <Slider
-                          testID="mic-mute-sound-volume-slider"
-                          accessibilityLabel={t("systemMicMuteAutomations.controllerBinding.volume.title")}
-                          min={0}
-                          max={200}
-                          step={5}
-                          value={config().muteSoundVolume}
-                          onChange={(e) =>
-                            updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                              muteSoundVolume: Math.round(sliderNumber(e.value)),
-                            })
-                          }
-                        />
-                      </View>
-                      <Text
-                        testID="mic-mute-sound-volume-value"
-                        class="w-14 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
-                      >
-                        {`${config().muteSoundVolume}%`}
-                      </Text>
-                    </View>
-                  }
+        <If when={config().controllerBinding}>
+          <SettingCategory
+            testID="mic-controller-binding-automations-category"
+            title={t("systemMicMuteAutomations.controllerBinding.automations")}
+            class="pt-2"
+          >
+            <SettingList>
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.onSleepModeEnable.title")}
+                description={t(
+                  "systemMicMuteAutomations.controllerBinding.onSleepModeEnable.description"
+                )}
+                onResetDefault={
+                  config().onSleepModeEnableControllerBindingBehavior !==
+                  defaults.onSleepModeEnableControllerBindingBehavior
+                    ? () =>
+                        updateConfig({
+                          onSleepModeEnableControllerBindingBehavior:
+                            defaults.onSleepModeEnableControllerBindingBehavior,
+                        })
+                    : undefined
+                }
+              >
+                <Select
+                  testID="mic-behavior-sleep-enable-select"
+                  accessibilityLabel={t(
+                    "systemMicMuteAutomations.controllerBinding.onSleepModeEnable.title"
+                  )}
+                  size="sm"
+                  class="w-44"
+                  items={behaviorAutomationItems()}
+                  value={config().onSleepModeEnableControllerBindingBehavior}
+                  onChange={(e) => {
+                    if (e.value === "NONE" || e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
+                      updateConfig({
+                        onSleepModeEnableControllerBindingBehavior: e.value,
+                      });
+                    }
+                  }}
                 />
+              </SettingRow>
 
-                <Divider />
+              <Divider />
 
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.onSleepModeEnable.title")}
-                  description={t(
-                    "systemMicMuteAutomations.controllerBinding.onSleepModeEnable.description"
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.onSleepModeDisable.title")}
+                description={t(
+                  "systemMicMuteAutomations.controllerBinding.onSleepModeDisable.description"
+                )}
+                onResetDefault={
+                  config().onSleepModeDisableControllerBindingBehavior !==
+                  defaults.onSleepModeDisableControllerBindingBehavior
+                    ? () =>
+                        updateConfig({
+                          onSleepModeDisableControllerBindingBehavior:
+                            defaults.onSleepModeDisableControllerBindingBehavior,
+                        })
+                    : undefined
+                }
+              >
+                <Select
+                  testID="mic-behavior-sleep-disable-select"
+                  accessibilityLabel={t(
+                    "systemMicMuteAutomations.controllerBinding.onSleepModeDisable.title"
                   )}
-                >
-                  <Select
-                    testID="mic-behavior-sleep-enable-select"
-                    accessibilityLabel={t(
-                      "systemMicMuteAutomations.controllerBinding.onSleepModeEnable.title"
-                    )}
-                    size="sm"
-                    class="w-44"
-                    items={behaviorAutomationItems()}
-                    value={config().onSleepModeEnableControllerBindingBehavior}
-                    onChange={(e) => {
-                      if (
-                        e.value === "NONE" ||
-                        e.value === "TOGGLE" ||
-                        e.value === "PUSH_TO_TALK"
-                      ) {
-                        updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                          onSleepModeEnableControllerBindingBehavior: e.value,
-                        });
-                      }
-                    }}
-                  />
-                </SettingRow>
+                  size="sm"
+                  class="w-44"
+                  items={behaviorAutomationItems()}
+                  value={config().onSleepModeDisableControllerBindingBehavior}
+                  onChange={(e) => {
+                    if (e.value === "NONE" || e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
+                      updateConfig({
+                        onSleepModeDisableControllerBindingBehavior: e.value,
+                      });
+                    }
+                  }}
+                />
+              </SettingRow>
 
-                <Divider />
+              <Divider />
 
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.onSleepModeDisable.title")}
-                  description={t(
-                    "systemMicMuteAutomations.controllerBinding.onSleepModeDisable.description"
+              <SettingRow
+                title={t("systemMicMuteAutomations.controllerBinding.onSleepPreparation.title")}
+                description={t(
+                  "systemMicMuteAutomations.controllerBinding.onSleepPreparation.description"
+                )}
+                onResetDefault={
+                  config().onSleepPreparationControllerBindingBehavior !==
+                  defaults.onSleepPreparationControllerBindingBehavior
+                    ? () =>
+                        updateConfig({
+                          onSleepPreparationControllerBindingBehavior:
+                            defaults.onSleepPreparationControllerBindingBehavior,
+                        })
+                    : undefined
+                }
+              >
+                <Select
+                  testID="mic-behavior-sleep-prep-select"
+                  accessibilityLabel={t(
+                    "systemMicMuteAutomations.controllerBinding.onSleepPreparation.title"
                   )}
-                >
-                  <Select
-                    testID="mic-behavior-sleep-disable-select"
-                    accessibilityLabel={t(
-                      "systemMicMuteAutomations.controllerBinding.onSleepModeDisable.title"
-                    )}
-                    size="sm"
-                    class="w-44"
-                    items={behaviorAutomationItems()}
-                    value={config().onSleepModeDisableControllerBindingBehavior}
-                    onChange={(e) => {
-                      if (
-                        e.value === "NONE" ||
-                        e.value === "TOGGLE" ||
-                        e.value === "PUSH_TO_TALK"
-                      ) {
-                        updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                          onSleepModeDisableControllerBindingBehavior: e.value,
-                        });
-                      }
-                    }}
-                  />
-                </SettingRow>
-
-                <Divider />
-
-                <SettingRow
-                  title={t("systemMicMuteAutomations.controllerBinding.onSleepPreparation.title")}
-                  description={t(
-                    "systemMicMuteAutomations.controllerBinding.onSleepPreparation.description"
-                  )}
-                >
-                  <Select
-                    testID="mic-behavior-sleep-prep-select"
-                    accessibilityLabel={t(
-                      "systemMicMuteAutomations.controllerBinding.onSleepPreparation.title"
-                    )}
-                    size="sm"
-                    class="w-44"
-                    items={behaviorAutomationItems()}
-                    value={config().onSleepPreparationControllerBindingBehavior}
-                    onChange={(e) => {
-                      if (
-                        e.value === "NONE" ||
-                        e.value === "TOGGLE" ||
-                        e.value === "PUSH_TO_TALK"
-                      ) {
-                        updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", {
-                          onSleepPreparationControllerBindingBehavior: e.value,
-                        });
-                      }
-                    }}
-                  />
-                </SettingRow>
-              </View>
-            </If>
-          </View>
-        </CardContent>
-      </Card>
+                  size="sm"
+                  class="w-44"
+                  items={behaviorAutomationItems()}
+                  value={config().onSleepPreparationControllerBindingBehavior}
+                  onChange={(e) => {
+                    if (e.value === "NONE" || e.value === "TOGGLE" || e.value === "PUSH_TO_TALK") {
+                      updateConfig({
+                        onSleepPreparationControllerBindingBehavior: e.value,
+                      });
+                    }
+                  }}
+                />
+              </SettingRow>
+            </SettingList>
+          </SettingCategory>
+        </If>
+      </SettingCategory>
     </Pane>
   );
 }

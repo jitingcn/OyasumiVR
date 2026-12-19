@@ -28,6 +28,9 @@ const openApp = () =>
 test("OyasumiVR mounts DesktopShell, navigates across all route groups, and toggles Sleep Mode", async () => {
   const app = await openApp();
   await app.waitFor("id:desktop-shell");
+  await app.waitFor("id:first-run-onboarding-modal");
+  await app.press("id:onboarding-lang-en");
+  await app.waitFor("id:first-run-onboarding-modal", { state: "gone" });
   await app.waitFor("id:overview-page");
 
   await app.press("id:status-sleep-toggle");
@@ -66,25 +69,28 @@ test("OyasumiVR mounts DesktopShell, navigates across all route groups, and togg
 test("OyasumiVR switches locales live from General Settings and supports close-to-tray reopen", async () => {
   const app = await openApp();
   await app.waitFor("id:desktop-shell");
+  await app.waitFor("id:first-run-onboarding-modal");
+  await app.press("id:onboarding-lang-en");
+  await app.waitFor("id:first-run-onboarding-modal", { state: "gone" });
 
   await app.press("id:nav-group-settings");
   await app.press("id:nav-settingsGeneral");
   await app.waitFor("id:settings-general-page");
 
-  // Switch locale live en -> ja -> cn -> en via General Settings language selector
-  await app.press("label:Language");
-  await app.waitFor("text:日本語 (Japanese)");
-  await app.press("text:日本語 (Japanese)");
+  // Switch locale live en -> ja -> cn -> en via General Settings searchable LanguagePickerModal
+  await app.press("id:general-language-select");
+  await app.waitFor("id:general-language-picker-modal");
+  await app.press("id:language-picker-option-ja");
   await app.waitFor("text:一般設定");
 
-  await app.press("label:言語");
-  await app.waitFor("text:简体中文 (Chinese (Simplified))");
-  await app.press("text:简体中文 (Chinese (Simplified))");
+  await app.press("id:general-language-select");
+  await app.waitFor("id:general-language-picker-modal");
+  await app.press("id:language-picker-option-cn");
   await app.waitFor("text:语言");
 
-  await app.press("label:语言");
-  await app.waitFor("text:English (English)");
-  await app.press("text:English (English)");
+  await app.press("id:general-language-select");
+  await app.waitFor("id:general-language-picker-modal");
+  await app.press("id:language-picker-option-en");
   await app.waitFor("text:General Settings");
 
   // Enable close-to-tray, close window via titlebar button, confirm app stays running and reopens

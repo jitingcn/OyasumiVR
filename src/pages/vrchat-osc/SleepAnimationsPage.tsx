@@ -1,6 +1,7 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, openUrl, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
+  AUTOMATION_CONFIGS_DEFAULT,
   SLEEPING_ANIMATION_PRESETS,
   type OscScript,
   type SleepingAnimationPreset,
@@ -21,16 +22,14 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Dialog,
   Divider,
   Pane,
-  SectionHeader,
   Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Slider,
   Switch,
   type AlertTone,
@@ -43,7 +42,7 @@ import { resolveTString, stripHtmlTags } from "./shared";
 type SleepingScriptSlot = SleepingPose | "FOOT_LOCK" | "FOOT_UNLOCK";
 
 interface ManualPoseAction {
-  id: "BACK" | "FRONT" | "SIDE_LEFT" | "SIDE_RIGHT" | "UPRIGHT";
+  id: "BACK" | "FRONT" | "SIDE_LEFT" | "SIDE_RIGHT";
   pose: SleepingPose;
   labelKey: string;
 }
@@ -69,14 +68,9 @@ const MANUAL_POSE_ACTIONS: readonly ManualPoseAction[] = [
     pose: "SIDE_RIGHT",
     labelKey: "oscAutomations.sleepingAnimations.options.positions.SIDE_RIGHT",
   },
-  {
-    id: "UPRIGHT",
-    pose: "UNKNOWN",
-    labelKey: "oscAutomations.sleepingAnimations.options.positions.UNKNOWN",
-  },
 ];
 
-const SCRIPT_SLOTS: readonly { slot: SleepingScriptSlot; labelKey: string }[] = [
+const POSITION_SCRIPT_SLOTS: readonly { slot: SleepingPose; labelKey: string }[] = [
   {
     slot: "SIDE_FRONT",
     labelKey: "oscAutomations.sleepingAnimations.options.positions.SIDE_FRONT",
@@ -93,6 +87,9 @@ const SCRIPT_SLOTS: readonly { slot: SleepingScriptSlot; labelKey: string }[] = 
     slot: "SIDE_RIGHT",
     labelKey: "oscAutomations.sleepingAnimations.options.positions.SIDE_RIGHT",
   },
+];
+
+const FOOT_LOCK_SCRIPT_SLOTS: readonly { slot: "FOOT_LOCK" | "FOOT_UNLOCK"; labelKey: string }[] = [
   {
     slot: "FOOT_LOCK",
     labelKey: "oscAutomations.sleepingAnimations.options.footLock.FOOT_LOCK",
@@ -119,7 +116,7 @@ function mapNoteTone(noteType: SleepingAnimationPresetNote["type"]): AlertTone {
 
 function resolveEffectiveScripts(
   presetId: string | null,
-  customScripts: Partial<Record<SleepingScriptSlot, OscScript>>,
+  customScripts: Partial<Record<SleepingScriptSlot, OscScript>>
 ): Partial<Record<SleepingScriptSlot, OscScript>> {
   const preset =
     presetId && presetId !== "CUSTOM"
@@ -131,9 +128,17 @@ function resolveEffectiveScripts(
   };
 }
 
+/** Sleeping Animations view for preset selection, manual pose control, foot lock options, and per-slot OSC scripts. */
 export function SleepAnimationsPage() {
   const config = computed(() => automationConfigs().SLEEPING_ANIMATIONS);
-  const expandedScripts = signal<string[]>([]);
+  const defaults = AUTOMATION_CONFIGS_DEFAULT.SLEEPING_ANIMATIONS;
+  const expandedPositionScripts = signal<string[]>([]);
+  const expandedFootLockScripts = signal<string[]>([]);
+  const infoLinksOpen = signal(false);
+
+  const update = (patch: Partial<ReturnType<typeof config>>) => {
+    updateAutomationConfig("SLEEPING_ANIMATIONS", patch);
+  };
 
   const presetItems = computed<SelectItem[]>(() => [
     {
@@ -152,46 +157,63 @@ export function SleepAnimationsPage() {
     return SLEEPING_ANIMATION_PRESETS.find((p) => p.id === id);
   });
 
+  const activeInfoLinks = computed(() => activePreset()?.infoLinks ?? []);
+
   const effectiveScripts = computed(() =>
-    resolveEffectiveScripts(config().preset, config().oscScripts),
+    resolveEffectiveScripts(config().preset, config().oscScripts)
   );
 
   const currentPoseLabel = computed(() =>
-    t(`oscAutomations.sleepingAnimations.options.positions.${currentSleepingPose()}`),
+    t(`oscAutomations.sleepingAnimations.options.positions.${currentSleepingPose()}`)
+  );
+
+  const hasCustomOrPresetConfig = computed(
+    () => config().preset !== defaults.preset || Object.keys(config().oscScripts).length > 0
   );
 
   const handleSelectPreset = (presetId: string | null) => {
     if (!presetId) return;
     if (presetId === "CUSTOM") {
-      updateAutomationConfig("SLEEPING_ANIMATIONS", { preset: "CUSTOM" });
+      update({ preset: "CUSTOM" });
       return;
     }
     const preset = SLEEPING_ANIMATION_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
-    updateAutomationConfig("SLEEPING_ANIMATIONS", {
+    update({
       preset: preset.id,
       oscScripts: deepClone(preset.oscScripts),
     });
   };
 
+  const handleOpenPresetInfo = () => {
+    const links = activeInfoLinks();
+    if (links.length === 0) return;
+    if (links.length === 1) {
+      void openUrl(links[0].url).catch(() => undefined);
+      return;
+    }
+    infoLinksOpen.set(true);
+  };
+
   const handleUpdateScript = (slot: SleepingScriptSlot, script: OscScript | undefined) => {
-    const nextScripts = { ...config().oscScripts };
+    const nextScripts = { ...effectiveScripts() };
     if (script && script.commands.length > 0) {
       nextScripts[slot] = script;
     } else {
       delete nextScripts[slot];
     }
-    updateAutomationConfig("SLEEPING_ANIMATIONS", {
+    update({
       preset: "CUSTOM",
       oscScripts: nextScripts,
     });
   };
 
   const handleForcePose = async (pose: SleepingPose) => {
+    const script = effectiveScripts()[pose];
+    if (!script) return;
     await forceSleepingPose(pose);
     updateSleepingPose(pose);
-    const script = effectiveScripts()[pose];
-    if (script && !config().enabled) {
+    if (!config().enabled) {
       await testOscScript(script).catch(() => undefined);
     }
   };
@@ -203,302 +225,451 @@ export function SleepAnimationsPage() {
   };
 
   return (
-    <Pane scrollable testID="sleep-animations-page">
-      <SectionHeader
-        title={t("sleepAnimations.title")}
-        description={stripHtmlTags(t("oscAutomations.sleepingAnimations.description"))}
-        icon="bed"
-        badge={
-          <Badge
-            testID="sleep-anim-current-pose-badge"
-            tone={currentSleepingPose() === "UNKNOWN" ? "default" : "primary"}
-            icon="compass"
-            label={`${t("oscAutomations.sleepingAnimations.currentPose")}: ${currentPoseLabel()}`}
-          />
-        }
-      />
+    <Pane
+      scrollable
+      testID="sleep-animations-page"
+      title={t("sleepAnimations.title")}
+      headerEnd={
+        <Badge
+          testID="sleep-anim-current-pose-badge"
+          tone={currentSleepingPose() === "UNKNOWN" ? "default" : "primary"}
+          icon="compass"
+          label={`${t("oscAutomations.sleepingAnimations.currentPose")}: ${currentPoseLabel()}`}
+        />
+      }
+    >
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {stripHtmlTags(t("oscAutomations.sleepingAnimations.description"))}
+      </Text>
 
-      <Card testID="sleep-anim-preset-card">
-        <CardContent>
+      <SettingCategory testID="sleep-anim-preset-card">
+        <SettingList>
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.enable")}
-            icon="sparkles"
+            onResetDefault={
+              config().enabled !== defaults.enabled
+                ? () => update({ enabled: defaults.enabled })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-enable-switch"
               accessibilityLabel={t("oscAutomations.sleepingAnimations.enable")}
               checked={config().enabled}
-              onChange={(e) => updateAutomationConfig("SLEEPING_ANIMATIONS", { enabled: e.checked })}
+              onChange={(e) => update({ enabled: e.checked })}
             />
           </SettingRow>
 
           <Divider />
 
           <SettingRow
-            title={t("oscAutomations.sleepingAnimations.options.positions.title")}
-            description={t("oscAutomations.sleepingAnimations.options.positions.description")}
-            icon="layers"
+            title="Preset"
+            description={
+              activePreset()
+                ? `${activePreset()!.versions} — ${t("oscAutomations.sleepingAnimations.presetAuthor", { author: activePreset()!.author })}`
+                : t("oscAutomations.sleepingAnimations.customPreset")
+            }
+            onResetDefault={
+              hasCustomOrPresetConfig()
+                ? () => update({ preset: defaults.preset, oscScripts: {} })
+                : undefined
+            }
           >
-            <View class="w-72">
-              <Select
-                testID="sleep-anim-preset-select"
-                accessibilityLabel="Sleeping animation preset"
-                items={presetItems()}
-                value={config().preset ?? "CUSTOM"}
-                placeholder={t("comp.select-box.defaultPlaceholder")}
-                onChange={(e) => handleSelectPreset(e.value)}
+            <View class="flex-row flex-wrap items-center gap-2">
+              <View class="w-72">
+                <Select
+                  testID="sleep-anim-preset-select"
+                  accessibilityLabel="Sleeping animation preset"
+                  size="sm"
+                  items={presetItems()}
+                  value={config().preset ?? "CUSTOM"}
+                  placeholder={t("comp.select-box.defaultPlaceholder")}
+                  onChange={(e) => handleSelectPreset(e.value)}
+                />
+              </View>
+              <If when={activeInfoLinks().length > 0}>
+                <Button
+                  testID="sleep-anim-preset-info-btn"
+                  variant="outline"
+                  size="sm"
+                  icon="external-link"
+                  label={t("shared.modals.open")}
+                  onPress={handleOpenPresetInfo}
+                />
+              </If>
+            </View>
+          </SettingRow>
+        </SettingList>
+
+        <If when={(activePreset()?.notes?.length ?? 0) > 0}>
+          <View testID="sleep-anim-preset-notes" class="gap-2">
+            <Each of={activePreset()?.notes ?? []} key={(note, idx) => `${note.type}-${idx}`}>
+              {(note) => (
+                <Alert
+                  tone={mapNoteTone(note().type)}
+                  description={resolveTString(note().text)}
+                />
+              )}
+            </Each>
+          </View>
+        </If>
+      </SettingCategory>
+
+      <SettingCategory
+        testID="sleep-anim-manual-card"
+        title={t("oscAutomations.sleepingAnimations.manualControl")}
+        headerEnd={
+          <Badge
+            testID="sleep-anim-manual-pose-badge"
+            tone={currentSleepingPose() === "UNKNOWN" ? "secondary" : "primary"}
+            label={currentPoseLabel()}
+          />
+        }
+      >
+        <SettingList>
+          <SettingRow title={t("oscAutomations.sleepingAnimations.options.positions.title")}>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Each of={MANUAL_POSE_ACTIONS} key={(item) => item.id}>
+                {(item) => {
+                  const isActive = () => currentSleepingPose() === item().pose;
+                  const hasScript = () => Boolean(effectiveScripts()[item().pose]);
+                  return (
+                    <Button
+                      testID={`sleep-anim-pose-btn-${item().id}`}
+                      variant={isActive() ? "primary" : "secondary"}
+                      size="sm"
+                      icon="play"
+                      label={t(item().labelKey)}
+                      disabled={!hasScript()}
+                      onPress={() => void handleForcePose(item().pose)}
+                    />
+                  );
+                }}
+              </Each>
+            </View>
+          </SettingRow>
+
+          <Divider />
+
+          <SettingRow title={t("oscAutomations.sleepingAnimations.options.footLock.title")}>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                testID="sleep-anim-foot-lock-test-btn"
+                variant="outline"
+                size="sm"
+                icon="lock"
+                label={t("oscAutomations.sleepingAnimations.options.footLock.FOOT_LOCK")}
+                disabled={!effectiveScripts().FOOT_LOCK}
+                onPress={() => void handleTriggerFootLock(true)}
+              />
+              <Button
+                testID="sleep-anim-foot-unlock-test-btn"
+                variant="outline"
+                size="sm"
+                icon="unlock"
+                label={t("oscAutomations.sleepingAnimations.options.footLock.FOOT_UNLOCK")}
+                disabled={!effectiveScripts().FOOT_UNLOCK}
+                onPress={() => void handleTriggerFootLock(false)}
               />
             </View>
           </SettingRow>
+        </SettingList>
+      </SettingCategory>
 
-          <If when={(activePreset()?.notes?.length ?? 0) > 0}>
-            <View class="gap-2">
-              <Each of={activePreset()?.notes ?? []} key={(note, idx) => `${note.type}-${idx}`}>
-                {(note) => (
-                  <Alert
-                    tone={mapNoteTone(note().type)}
-                    description={resolveTString(note().text)}
-                  />
-                )}
-              </Each>
-            </View>
-          </If>
-        </CardContent>
-      </Card>
-
-      <Card testID="sleep-anim-manual-card">
-        <CardHeader>
-          <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle>{t("oscAutomations.sleepingAnimations.manualControl")}</CardTitle>
-            <Badge
-              testID="sleep-anim-manual-pose-badge"
-              tone={currentSleepingPose() === "UNKNOWN" ? "secondary" : "primary"}
-              label={currentPoseLabel()}
-            />
-          </View>
-          <CardDescription>
-            {t("oscAutomations.sleepingAnimations.options.positions.description")}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Each of={MANUAL_POSE_ACTIONS} key={(item) => item.id}>
-              {(item) => {
-                const isActive = () => currentSleepingPose() === item().pose;
-                return (
-                  <Button
-                    testID={`sleep-anim-pose-btn-${item().id}`}
-                    variant={isActive() ? "primary" : "secondary"}
-                    size="sm"
-                    icon="play"
-                    label={t(item().labelKey)}
-                    onPress={() => void handleForcePose(item().pose)}
-                  />
-                );
-              }}
-            </Each>
-          </View>
-
-          <Divider />
-
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Button
-              testID="sleep-anim-foot-lock-test-btn"
-              variant="outline"
-              size="sm"
-              icon="lock"
-              label={t("oscAutomations.sleepingAnimations.options.footLock.FOOT_LOCK")}
-              disabled={!effectiveScripts().FOOT_LOCK}
-              onPress={() => void handleTriggerFootLock(true)}
-            />
-            <Button
-              testID="sleep-anim-foot-unlock-test-btn"
-              variant="outline"
-              size="sm"
-              icon="unlock"
-              label={t("oscAutomations.sleepingAnimations.options.footLock.FOOT_UNLOCK")}
-              disabled={!effectiveScripts().FOOT_UNLOCK}
-              onPress={() => void handleTriggerFootLock(false)}
-            />
-          </View>
-        </CardContent>
-      </Card>
-
-      <Card testID="sleep-anim-general-card">
-        <CardHeader>
-          <CardTitle>{t("oscAutomations.sleepingAnimations.options.general.title")}</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <SettingCategory
+        testID="sleep-anim-general-card"
+        title={t("oscAutomations.sleepingAnimations.options.general.title")}
+      >
+        <SettingList>
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.options.general.onlySwitchAnimations")}
             description={t("oscAutomations.sleepingAnimations.options.general.onlyIfSleepModeEnabled")}
-            icon="moon"
+            onResetDefault={
+              config().onlyIfSleepModeEnabled !== defaults.onlyIfSleepModeEnabled
+                ? () => update({ onlyIfSleepModeEnabled: defaults.onlyIfSleepModeEnabled })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-only-sleep-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.onlyIfSleepModeEnabled")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.onlyIfSleepModeEnabled"
+              )}
               checked={config().onlyIfSleepModeEnabled}
-              onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  onlyIfSleepModeEnabled: e.checked,
-                })
-              }
+              onChange={(e) => update({ onlyIfSleepModeEnabled: e.checked })}
             />
           </SettingRow>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
 
-      <Card testID="sleep-anim-footlock-card">
-        <CardHeader>
-          <CardTitle>{t("oscAutomations.sleepingAnimations.options.general.footLock.title")}</CardTitle>
-          <CardDescription>
-            {t("oscAutomations.sleepingAnimations.options.general.footLock.description")}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+      <SettingCategory
+        testID="sleep-anim-footlock-card"
+        title={t("oscAutomations.sleepingAnimations.options.general.footLock.title")}
+        description={t("oscAutomations.sleepingAnimations.options.general.footLock.description")}
+      >
+        <SettingList>
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.options.general.lockFeetOnSleepModeEnable")}
-            icon="lock"
+            onResetDefault={
+              config().lockFeetOnSleepModeEnable !== defaults.lockFeetOnSleepModeEnable
+                ? () => update({ lockFeetOnSleepModeEnable: defaults.lockFeetOnSleepModeEnable })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-lock-enable-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.lockFeetOnSleepModeEnable")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.lockFeetOnSleepModeEnable"
+              )}
               checked={config().lockFeetOnSleepModeEnable}
-              onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  lockFeetOnSleepModeEnable: e.checked,
-                })
-              }
+              onChange={(e) => update({ lockFeetOnSleepModeEnable: e.checked })}
             />
           </SettingRow>
+
           <Divider />
+
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.options.general.unlockFeetOnSleepModeDisable")}
-            icon="unlock"
+            onResetDefault={
+              config().unlockFeetOnSleepModeDisable !== defaults.unlockFeetOnSleepModeDisable
+                ? () =>
+                    update({
+                      unlockFeetOnSleepModeDisable: defaults.unlockFeetOnSleepModeDisable,
+                    })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-unlock-disable-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.unlockFeetOnSleepModeDisable")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.unlockFeetOnSleepModeDisable"
+              )}
               checked={config().unlockFeetOnSleepModeDisable}
-              onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  unlockFeetOnSleepModeDisable: e.checked,
-                })
-              }
+              onChange={(e) => update({ unlockFeetOnSleepModeDisable: e.checked })}
             />
           </SettingRow>
+
           <Divider />
+
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.options.general.unlockFeetOnAutomationDisable")}
-            icon="unlock"
+            onResetDefault={
+              config().unlockFeetOnAutomationDisable !== defaults.unlockFeetOnAutomationDisable
+                ? () =>
+                    update({
+                      unlockFeetOnAutomationDisable: defaults.unlockFeetOnAutomationDisable,
+                    })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-unlock-auto-disable-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.unlockFeetOnAutomationDisable")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.unlockFeetOnAutomationDisable"
+              )}
               checked={config().unlockFeetOnAutomationDisable}
-              onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  unlockFeetOnAutomationDisable: e.checked,
-                })
-              }
+              onChange={(e) => update({ unlockFeetOnAutomationDisable: e.checked })}
             />
           </SettingRow>
+
           <Divider />
+
           <SettingRow
             title={t("oscAutomations.sleepingAnimations.options.general.releaseFootLockOnPoseChange")}
-            icon="refresh"
+            onResetDefault={
+              config().releaseFootLockOnPoseChange !== defaults.releaseFootLockOnPoseChange
+                ? () =>
+                    update({
+                      releaseFootLockOnPoseChange: defaults.releaseFootLockOnPoseChange,
+                    })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-release-on-pose-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.releaseFootLockOnPoseChange")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.releaseFootLockOnPoseChange"
+              )}
               checked={config().releaseFootLockOnPoseChange}
-              onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  releaseFootLockOnPoseChange: e.checked,
-                })
-              }
+              onChange={(e) => update({ releaseFootLockOnPoseChange: e.checked })}
             />
           </SettingRow>
-          <View class={`gap-1.5 pl-7 ${config().releaseFootLockOnPoseChange ? "" : "opacity-50"}`}>
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
-                {t("oscAutomations.sleepingAnimations.options.general.footLockReleaseWindow")}
-              </Text>
+
+          <SettingRowGroup>
+            <SettingRow
+              compact
+              title={t("oscAutomations.sleepingAnimations.options.general.footLockReleaseWindow")}
+              disabled={!config().releaseFootLockOnPoseChange}
+              onResetDefault={
+                config().footLockReleaseWindow !== defaults.footLockReleaseWindow
+                  ? () => update({ footLockReleaseWindow: defaults.footLockReleaseWindow })
+                  : undefined
+              }
+              bottom={
+                <Slider
+                  testID="sleep-anim-release-window-slider"
+                  accessibilityLabel={t(
+                    "oscAutomations.sleepingAnimations.options.general.footLockReleaseWindow"
+                  )}
+                  min={100}
+                  max={5000}
+                  step={100}
+                  value={config().footLockReleaseWindow}
+                  disabled={!config().releaseFootLockOnPoseChange}
+                  onChange={(e) => {
+                    const val = Array.isArray(e.value) ? e.value[0] : e.value;
+                    update({ footLockReleaseWindow: Math.round(val) });
+                  }}
+                />
+              }
+            >
               <Text
                 testID="sleep-anim-release-window-value"
                 class="font-mono text-(length:--type-xs) tabular-nums text-foreground"
               >
                 {`${Math.round(config().footLockReleaseWindow)}ms`}
               </Text>
-            </View>
-            <Slider
-              testID="sleep-anim-release-window-slider"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.footLockReleaseWindow")}
-              min={100}
-              max={5000}
-              step={50}
-              value={config().footLockReleaseWindow}
-              disabled={!config().releaseFootLockOnPoseChange}
-              onChange={(e) => {
-                const val = Array.isArray(e.value) ? e.value[0] : e.value;
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  footLockReleaseWindow: Math.round(val),
-                });
-              }}
-            />
-          </View>
-        </CardContent>
-      </Card>
+            </SettingRow>
+          </SettingRowGroup>
+        </SettingList>
+      </SettingCategory>
 
-      <Card testID="sleep-anim-advanced-card">
-        <CardHeader>
-          <CardTitle>{t("oscAutomations.sleepingAnimations.options.general.advanced.title")}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <SettingRow
-            title={t("oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.title")}
-            description={stripHtmlTags(
-              t("oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.description"),
+      <SettingCategory
+        testID="sleep-anim-positions-scripts-section"
+        title={t("oscAutomations.sleepingAnimations.options.positions.title")}
+        description={t("oscAutomations.sleepingAnimations.options.positions.description")}
+      >
+        <Accordion
+          testID="sleep-anim-positions-accordion"
+          value={expandedPositionScripts()}
+          onChange={(e) => expandedPositionScripts.set(e.value)}
+        >
+          <Each of={POSITION_SCRIPT_SLOTS} key={(entry) => entry.slot}>
+            {(entry) => (
+              <AccordionItem
+                value={entry().slot}
+                label={t(entry().labelKey)}
+                icon="code"
+              >
+                <OscScriptEditor
+                  testIDPrefix={`sleep-anim-script-${entry().slot}`}
+                  script={effectiveScripts()[entry().slot]}
+                  minRows={3}
+                  maxRows={8}
+                  onChange={(next) => handleUpdateScript(entry().slot, next)}
+                />
+              </AccordionItem>
             )}
-            icon="wrench"
+          </Each>
+        </Accordion>
+      </SettingCategory>
+
+      <SettingCategory
+        testID="sleep-anim-footlock-scripts-section"
+        title={t("oscAutomations.sleepingAnimations.options.footLock.title")}
+        description={t("oscAutomations.sleepingAnimations.options.footLock.description")}
+      >
+        <Accordion
+          testID="sleep-anim-footlock-accordion"
+          value={expandedFootLockScripts()}
+          onChange={(e) => expandedFootLockScripts.set(e.value)}
+        >
+          <Each of={FOOT_LOCK_SCRIPT_SLOTS} key={(entry) => entry.slot}>
+            {(entry) => (
+              <AccordionItem
+                value={entry().slot}
+                label={t(entry().labelKey)}
+                icon="code"
+              >
+                <OscScriptEditor
+                  testIDPrefix={`sleep-anim-script-${entry().slot}`}
+                  script={effectiveScripts()[entry().slot]}
+                  minRows={3}
+                  maxRows={8}
+                  onChange={(next) => handleUpdateScript(entry().slot, next)}
+                />
+              </AccordionItem>
+            )}
+          </Each>
+        </Accordion>
+      </SettingCategory>
+
+      <SettingCategory
+        testID="sleep-anim-advanced-card"
+        title={t("oscAutomations.sleepingAnimations.options.general.advanced.title")}
+      >
+        <SettingList>
+          <SettingRow
+            title={t(
+              "oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.title"
+            )}
+            description={stripHtmlTags(
+              t(
+                "oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.description"
+              )
+            )}
+            onResetDefault={
+              config().enableAvatarReloadOnFBTDisableWorkaround !==
+              defaults.enableAvatarReloadOnFBTDisableWorkaround
+                ? () =>
+                    update({
+                      enableAvatarReloadOnFBTDisableWorkaround:
+                        defaults.enableAvatarReloadOnFBTDisableWorkaround,
+                    })
+                : undefined
+            }
           >
             <Switch
               testID="sleep-anim-fbt-workaround-switch"
-              accessibilityLabel={t("oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.title")}
+              accessibilityLabel={t(
+                "oscAutomations.sleepingAnimations.options.general.advanced.avatarReloadWorkaround.title"
+              )}
               checked={config().enableAvatarReloadOnFBTDisableWorkaround}
               onChange={(e) =>
-                updateAutomationConfig("SLEEPING_ANIMATIONS", {
-                  enableAvatarReloadOnFBTDisableWorkaround: e.checked,
-                })
+                update({ enableAvatarReloadOnFBTDisableWorkaround: e.checked })
               }
             />
           </SettingRow>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
 
-      <Accordion
-        testID="sleep-anim-scripts-accordion"
-        value={expandedScripts()}
-        onChange={(e) => expandedScripts.set(e.value)}
+      <Dialog
+        testID="sleep-anim-preset-links-dialog"
+        open={infoLinksOpen()}
+        size="md"
+        title={activePreset()?.name ?? ""}
+        description={
+          activePreset()
+            ? `${activePreset()!.versions} — ${t("oscAutomations.sleepingAnimations.presetAuthor", { author: activePreset()!.author })}`
+            : undefined
+        }
+        showCloseButton
+        closeLabel={t("shared.modals.close")}
+        onOpenChange={(e) => infoLinksOpen.set(e.open)}
+        footer={
+          <Button
+            testID="sleep-anim-preset-links-close-btn"
+            variant="secondary"
+            label={t("shared.modals.close")}
+            onPress={() => infoLinksOpen.set(false)}
+          />
+        }
       >
-        <Each of={SCRIPT_SLOTS} key={(entry) => entry.slot}>
-          {(entry) => (
-            <AccordionItem
-              value={entry().slot}
-              label={t(entry().labelKey)}
-              icon="code"
-            >
-              <OscScriptEditor
-                testIDPrefix={`sleep-anim-script-${entry().slot}`}
-                script={effectiveScripts()[entry().slot]}
-                minRows={3}
-                maxRows={8}
-                onChange={(next) => handleUpdateScript(entry().slot, next)}
+        <View class="gap-2">
+          <Each of={activeInfoLinks()} key={(link) => link.url}>
+            {(link) => (
+              <Button
+                testID={`sleep-anim-preset-link-${activeInfoLinks().indexOf(link())}`}
+                variant="outline"
+                fullWidth
+                trailingIcon="external-link"
+                label={resolveTString(link().label)}
+                onPress={() => void openUrl(link().url).catch(() => undefined)}
               />
-            </AccordionItem>
-          )}
-        </Each>
-      </Accordion>
+            )}
+          </Each>
+        </View>
+      </Dialog>
     </Pane>
   );
 }

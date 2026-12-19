@@ -259,9 +259,7 @@ export function Select(props: SelectProps) {
           icon="x"
           size={own.size}
           disabled={Boolean(rest.disabled || currentValue() === null)}
-          accessibilityLabel={
-            own.clearButtonAccessibilityLabel ?? t("comp.event-log.clearLog")
-          }
+          accessibilityLabel={own.clearButtonAccessibilityLabel ?? "Clear"}
           onPress={() => handleChange({ value: null })}
         />
       </If>

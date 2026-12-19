@@ -13,6 +13,7 @@ import {
 import { navigateTo, showToast } from "../../services";
 import {
   Alert,
+  AlertDialog,
   Badge,
   Button,
   Card,
@@ -28,7 +29,6 @@ import {
   Icon,
   Input,
   Pane,
-  SectionHeader,
   Select,
   Textarea,
   type DataTableCell,
@@ -51,7 +51,7 @@ interface EditorRow {
   readonly status: "Edited" | "Translated" | "Missing";
 }
 
-type DraftMap = Readonly<Partial<Record<LocaleCode, Readonly<Record<string, string>>>>>;
+type DraftMap = Readonly<Record<string, Readonly<Record<string, string>>>>;
 
 const LOCALE_SELECT_ITEMS: SelectItem[] = SUPPORTED_LOCALES.map((code) => ({
   value: code,
@@ -98,7 +98,9 @@ export function TranslationEditorPage() {
   );
   const totalEnglishKeys = englishKeys.length;
 
-  const targetLocale = signal<LocaleCode>("ja");
+  const targetLocale = signal<string>("ja");
+  const customLocaleInput = signal("");
+  const pendingNavigation = signal<(() => void) | null>(null);
   const searchQuery = signal("");
   const missingOnly = signal(false);
   const draftsByLocale = signal<DraftMap>({});
@@ -110,13 +112,26 @@ export function TranslationEditorPage() {
 
   let editorTextareaRef: InputRef | null = null;
 
+  const targetLocaleLabel = computed(() => {
+    const code = targetLocale();
+    if (isSupportedLocale(code)) {
+      return `${LOCALE_METADATA[code].nativeName} (${code})`;
+    }
+    return `Custom (${code})`;
+  });
+
+  const targetLocaleEnglishName = computed(() => {
+    const code = targetLocale();
+    return isSupportedLocale(code) ? LOCALE_METADATA[code].englishName : code.toUpperCase();
+  });
+
   const currentDrafts = computed<Readonly<Record<string, string>>>(
     () => draftsByLocale()[targetLocale()] ?? {},
   );
 
   const effectiveTargetCatalog = computed<Record<string, string>>(() => {
     const locale = targetLocale();
-    const baseTarget = getRawCatalog(locale);
+    const baseTarget = isSupportedLocale(locale) ? getRawCatalog(locale) : {};
     const drafts = currentDrafts();
     const merged: Record<string, string> = {};
     for (const key of englishKeys) {
@@ -177,6 +192,10 @@ export function TranslationEditorPage() {
         status: isMissing ? "Missing" : isEdited ? "Edited" : "Translated",
       });
     }
+    // Upstream order: untranslated keys first, then edited, then translated.
+    const priority = (status: EditorRow["status"]) =>
+      status === "Missing" ? 0 : status === "Edited" ? 1 : 2;
+    rows.sort((a, b) => priority(a.status) - priority(b.status) || a.key.localeCompare(b.key));
     return rows;
   });
 
@@ -225,7 +244,11 @@ export function TranslationEditorPage() {
       value.includes("{") ? value : activeBaseValue(),
       pluralSampleCount(),
     );
-    return formatIcu(value, sampleParams, targetLocale());
+    return formatIcu(
+      value,
+      sampleParams,
+      isSupportedLocale(targetLocale()) ? (targetLocale() as LocaleCode) : "en",
+    );
   });
 
   const exportedJson = computed(() => {
@@ -246,7 +269,7 @@ export function TranslationEditorPage() {
     const key = selectedKey();
     if (!key) return;
     const locale = targetLocale();
-    const original = getRawCatalog(locale)[key] ?? "";
+    const original = isSupportedLocale(locale) ? (getRawCatalog(locale)[key] ?? "") : "";
     draftsByLocale.update((prev) => {
       const existing = { ...(prev[locale] ?? {}) };
       if (nextValue === original) {
@@ -283,8 +306,8 @@ export function TranslationEditorPage() {
     }
     addDebugTranslations(nonEmpty);
     livePreviewActive.set(true);
-    showToast(t("comp.osc-script-code-editor.test"), {
-      description: `${Object.keys(nonEmpty).length} · ${LOCALE_METADATA[targetLocale()].nativeName}`,
+    showToast("Live preview applied", {
+      description: `${Object.keys(nonEmpty).length} · ${targetLocaleLabel()}`,
       tone: "success",
     });
   };
@@ -292,9 +315,24 @@ export function TranslationEditorPage() {
   const handleClearLivePreview = () => {
     clearDebugTranslations();
     livePreviewActive.set(false);
-    showToast(t("comp.event-log.clearLog"), {
+    showToast("Live preview cleared", {
       tone: "info",
     });
+  };
+
+  const guardUnsavedAction = (action: () => void) => {
+    if (editedCount() > 0) {
+      pendingNavigation.set(() => action);
+      return;
+    }
+    action();
+  };
+
+  const handleStartCustomLocale = () => {
+    const code = customLocaleInput().trim().toLowerCase();
+    if (!/^[a-z]{2}$/.test(code)) return;
+    targetLocale.set(code);
+    customLocaleInput.set("");
   };
 
   const handleOpenExport = () => {
@@ -311,7 +349,7 @@ export function TranslationEditorPage() {
       await Clipboard.writeText(json);
       copiedExport.set(true);
       showToast(t("toasts.clipboard.copied"), {
-        description: `${LOCALE_METADATA[targetLocale()].code}.json`,
+        description: `${targetLocale()}.json`,
         tone: "success",
       });
     } catch {
@@ -329,9 +367,7 @@ export function TranslationEditorPage() {
         style={{ numberOfLines: 1 }}
         class="truncate text-(length:--type-xs) font-semibold text-muted-foreground"
       >
-        {cell.key === "target"
-          ? `${LOCALE_METADATA[targetLocale()].nativeName} (${targetLocale()})`
-          : cell.title}
+        {cell.key === "target" ? targetLocaleLabel() : cell.title}
       </Text>
     </View>
   );
@@ -377,59 +413,57 @@ export function TranslationEditorPage() {
   };
 
   return (
-    <Pane scrollable testID="translation-editor-page" contentClass="max-w-6xl w-full self-center gap-5">
-      <SectionHeader
-        testID="translation-editor-header"
-        icon="edit"
-        title={t("settings.translationAndData.translation.editor.title")}
-        description={t("settings.translationAndData.translation.editor.description")}
-        badge={
+    <Pane
+      scrollable
+      fullWidth
+      testID="translation-editor-page"
+      title={t("settings.translationAndData.translation.editor.title")}
+      headerEnd={
+        <View class="flex-row flex-wrap items-center gap-2">
           <Badge
             testID="editor-progress-badge"
             label={`${translatedCount()} / ${totalEnglishKeys} (${progressPercent()}%)`}
             tone={progressPercent() === 100 ? "success" : "primary"}
             icon="globe"
           />
-        }
-        actions={
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Button
-              testID="editor-export-btn"
-              variant="primary"
-              size="sm"
-              icon="download"
-              label={t("shared.modals.save")}
-              onPress={handleOpenExport}
-            />
-            <Button
-              testID="editor-open-loader-btn"
-              variant="secondary"
-              size="sm"
-              icon="upload"
-              label={t("settings.translationAndData.translation.loadFile.title")}
-              onPress={() => navigateTo("translationLoader")}
-            />
-            <Button
-              testID="editor-back-btn"
-              variant="outline"
-              size="sm"
-              icon="arrow-left"
-              label={t("shared.modals.back")}
-              onPress={() => navigateTo("overview")}
-            />
-          </View>
-        }
-      />
-
+          <Button
+            testID="editor-export-btn"
+            variant="primary"
+            size="sm"
+            icon="download"
+            label={t("shared.modals.save")}
+            onPress={handleOpenExport}
+          />
+          <Button
+            testID="editor-open-loader-btn"
+            variant="secondary"
+            size="sm"
+            icon="upload"
+            label={t("settings.translationAndData.translation.loadFile.title")}
+            onPress={() => guardUnsavedAction(() => navigateTo("translationLoader"))}
+          />
+          <Button
+            testID="editor-back-btn"
+            variant="outline"
+            size="sm"
+            icon="arrow-left"
+            label={t("shared.modals.back")}
+            onPress={() => guardUnsavedAction(() => navigateTo("overview"))}
+          />
+        </View>
+      }
+      contentClass="max-w-6xl w-full self-center gap-5"
+    >
       <Card testID="editor-filter-card" padding="sm">
         <CardContent>
           <View class="flex-row flex-wrap items-end gap-3">
-            <Field label={t("settings.general.language.title")} class="w-72">
+            <Field label={t("settings.general.language.title")} class="w-64">
               <Select
                 testID="editor-locale-select"
                 accessibilityLabel={t("settings.general.language.title")}
                 items={LOCALE_SELECT_ITEMS}
-                value={targetLocale()}
+                value={isSupportedLocale(targetLocale()) ? targetLocale() : null}
+                placeholder={targetLocaleLabel()}
                 onChange={(event) => {
                   if (event.value && isSupportedLocale(event.value)) {
                     targetLocale.set(event.value);
@@ -438,12 +472,36 @@ export function TranslationEditorPage() {
               />
             </Field>
 
-            <Field label={t("settings.translationAndData.translation.title")} class="min-w-56 flex-1">
+            <Field label="New ISO 639-1" class="w-36">
+              <View class="flex-row items-center gap-1.5">
+                <Input
+                  testID="editor-custom-locale-input"
+                  accessibilityLabel="New 2-letter ISO 639-1 language code"
+                  maxLength={2}
+                  placeholder="pl"
+                  value={customLocaleInput()}
+                  onChange={(event) => customLocaleInput.set(event.value)}
+                  onSubmit={handleStartCustomLocale}
+                  class="flex-1 font-mono"
+                />
+                <Button
+                  testID="editor-custom-locale-btn"
+                  variant="outline"
+                  size="sm"
+                  icon="add"
+                  disabled={!/^[a-zA-Z]{2}$/.test(customLocaleInput().trim())}
+                  accessibilityLabel="Add language code"
+                  onPress={handleStartCustomLocale}
+                />
+              </View>
+            </Field>
+
+            <Field label={t("settings.translationAndData.translation.title")} class="min-w-48 flex-1">
               <Input
                 testID="editor-search-input"
-                accessibilityLabel={t("settings.translationAndData.translation.title")}
+                accessibilityLabel="Search translation keys or text"
                 leadingIcon="search"
-                placeholder={t("settings.translationAndData.translation.editor.title")}
+                placeholder="Search keys or text..."
                 value={searchQuery()}
                 onChange={(event) => searchQuery.set(event.value)}
               />
@@ -452,7 +510,7 @@ export function TranslationEditorPage() {
             <View class="pb-1">
               <Checkbox
                 testID="editor-missing-only-checkbox"
-                label={t("shared.common.none")}
+                label="Untranslated only"
                 checked={missingOnly()}
                 onChange={(event) => missingOnly.set(event.checked)}
               />
@@ -480,7 +538,7 @@ export function TranslationEditorPage() {
                 variant="ghost"
                 size="sm"
                 icon="rotate-ccw"
-                label={t("comp.event-log.clearLog")}
+                label="Clear Preview"
                 onPress={handleClearLivePreview}
               />
               <Button
@@ -488,7 +546,7 @@ export function TranslationEditorPage() {
                 variant="secondary"
                 size="sm"
                 icon="sparkles"
-                label={t("comp.osc-script-code-editor.test")}
+                label="Apply Preview"
                 onPress={handleApplyLivePreview}
               />
             </View>
@@ -582,7 +640,7 @@ export function TranslationEditorPage() {
             </View>
 
             <Field
-              label={`${LOCALE_METADATA[targetLocale()].nativeName} (${targetLocale()}) Translation`}
+              label={`${targetLocaleLabel()} Translation`}
               error={activeIcuError() ?? undefined}
               description="Supports ICU placeholders, plural rules, and select expressions."
             >
@@ -658,8 +716,8 @@ export function TranslationEditorPage() {
         size="xl"
         showCloseButton
         closeLabel={t("shared.modals.close")}
-        title={`Export ${LOCALE_METADATA[targetLocale()].code}.json`}
-        description={`Formatted nested JSON with ${translatedCount()} translated entries for ${LOCALE_METADATA[targetLocale()].englishName}.`}
+        title={`Export ${targetLocale()}.json`}
+        description={`Formatted nested JSON with ${translatedCount()} translated entries for ${targetLocaleEnglishName()}.`}
         onOpenChange={(event) => exportDialogOpen.set(event.open)}
         footer={
           <>
@@ -695,6 +753,20 @@ export function TranslationEditorPage() {
           class="h-72 max-h-80 font-mono text-(length:--type-xs)"
         />
       </Dialog>
+      <AlertDialog
+        open={pendingNavigation() !== null}
+        title="Unsaved translation edits"
+        description="You have unsaved edits in this locale. Leave without exporting?"
+        cancelLabel={t("shared.modals.cancel")}
+        confirmLabel={t("shared.modals.confirm")}
+        destructive
+        onCancel={() => pendingNavigation.set(null)}
+        onConfirm={() => {
+          const action = pendingNavigation();
+          pendingNavigation.set(null);
+          action?.();
+        }}
+      />
     </Pane>
   );
 }

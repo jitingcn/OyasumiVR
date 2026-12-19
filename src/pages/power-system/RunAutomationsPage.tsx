@@ -1,5 +1,6 @@
-import { computed, signal, View } from "nsh";
+import { cleanup, computed, linkedSignal, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
+import { AUTOMATION_CONFIGS_DEFAULT } from "../../models";
 import {
   automationConfigs,
   testRunAutomationCommands,
@@ -9,76 +10,146 @@ import {
 } from "../../services";
 import {
   Button,
-  Card,
-  CardContent,
-  CardFooter,
-  Field,
+  Divider,
+  IconButton,
   Pane,
-  SectionHeader,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Switch,
   Textarea,
-  type IconName,
 } from "../../ui";
 
-interface RunSlotCardProps {
+interface RunSlotRowProps {
   slot: RunAutomationSlot;
   titleKey: string;
   descriptionKey: string;
-  icon: IconName;
   enabled: boolean;
+  defaultEnabled: boolean;
   commands: string;
   running: boolean;
   testIdPrefix: string;
   onToggle: (enabled: boolean) => void;
-  onChangeCommands: (commands: string) => void;
-  onTestRun: () => void;
+  onCommitCommands: (commands: string) => void;
+  onTestRun: (commands: string) => void;
 }
 
-function RunSlotCard(props: RunSlotCardProps) {
+function RunSlotRow(props: RunSlotRowProps) {
+  const expanded = signal<boolean>(props.enabled);
+  const draft = linkedSignal<string>(() => props.commands);
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingDraft: string | null = null;
+
+  const flushPending = () => {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (pendingDraft !== null) {
+      const value = pendingDraft;
+      pendingDraft = null;
+      props.onCommitCommands(value);
+    }
+  };
+
+  cleanup(() => {
+    flushPending();
+  });
+
+  const handleDraftChange = (next: string) => {
+    draft.set(next);
+    pendingDraft = next;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (pendingDraft !== null) {
+        const value = pendingDraft;
+        pendingDraft = null;
+        props.onCommitCommands(value);
+      }
+    }, 600);
+  };
+
+  const handleToggle = (nextEnabled: boolean) => {
+    if (nextEnabled) {
+      expanded.set(true);
+    } else {
+      expanded.set(false);
+    }
+    props.onToggle(nextEnabled);
+  };
+
+  const handleReset = () => {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    pendingDraft = null;
+    expanded.set(props.defaultEnabled);
+    props.onToggle(props.defaultEnabled);
+  };
+
   return (
-    <Card testID={`${props.testIdPrefix}-card`}>
-      <CardContent>
-        <SettingRow
-          compact
-          icon={props.icon}
-          title={t(props.titleKey)}
-          description={t(props.descriptionKey)}
-        >
-          <Switch
-            testID={`${props.testIdPrefix}-switch`}
-            accessibilityLabel={t(props.titleKey)}
-            checked={props.enabled}
-            onChange={(e) => props.onToggle(e.checked)}
-          />
-        </SettingRow>
-
-        <Field label={t("runAutomations.commandsToRun")}>
-          <Textarea
-            testID={`${props.testIdPrefix}-commands`}
-            accessibilityLabel={`${t(props.titleKey)} ${t("runAutomations.commandsToRun")}`}
-            rows={3}
-            class="font-mono"
-            placeholder="echo Sleeping..."
-            value={props.commands}
-            onChange={(e) => props.onChangeCommands(e.value)}
-          />
-        </Field>
-      </CardContent>
-
-      <CardFooter>
-        <Button
-          testID={`${props.testIdPrefix}-test-btn`}
-          variant="secondary"
+    <View testID={`${props.testIdPrefix}-card`}>
+      <SettingRow
+        title={t(props.titleKey)}
+        description={t(props.descriptionKey)}
+        onResetDefault={props.enabled !== props.defaultEnabled ? handleReset : undefined}
+      >
+        <IconButton
+          testID={`${props.testIdPrefix}-expand-btn`}
+          icon={expanded() ? "chevron-up" : "chevron-down"}
           size="sm"
-          icon="play"
-          loading={props.running}
-          disabled={!props.commands.trim() || props.running}
-          label={t("runAutomations.testCommands")}
-          onPress={props.onTestRun}
+          variant="ghost"
+          accessibilityLabel={t(props.titleKey)}
+          onPress={() => expanded.update((v) => !v)}
         />
-      </CardFooter>
-    </Card>
+        <Switch
+          testID={`${props.testIdPrefix}-switch`}
+          accessibilityLabel={t(props.titleKey)}
+          checked={props.enabled}
+          onChange={(e) => handleToggle(e.checked)}
+        />
+      </SettingRow>
+
+      <If when={expanded()}>
+        <SettingRowGroup>
+          <View class="gap-3 p-4">
+            <Text class="text-(length:--type-sm) font-medium text-foreground">
+              {t("runAutomations.commandsToRun")}
+            </Text>
+            <Textarea
+              testID={`${props.testIdPrefix}-commands`}
+              accessibilityLabel={`${t(props.titleKey)} ${t("runAutomations.commandsToRun")}`}
+              rows={3}
+              class="font-mono"
+              value={draft()}
+              onChange={(e) => handleDraftChange(e.value)}
+              onBlur={flushPending}
+            />
+            <View class="flex-row items-center justify-end">
+              <Button
+                testID={`${props.testIdPrefix}-test-btn`}
+                variant="secondary"
+                size="sm"
+                icon="play"
+                loading={props.running}
+                disabled={!draft().trim() || props.running}
+                label={t("runAutomations.testCommands")}
+                onPress={() => {
+                  flushPending();
+                  props.onTestRun(draft());
+                }}
+              />
+            </View>
+          </View>
+        </SettingRowGroup>
+      </If>
+    </View>
   );
 }
 
@@ -86,6 +157,7 @@ function RunSlotCard(props: RunSlotCardProps) {
 export function RunAutomationsPage() {
   const runningSlot = signal<RunAutomationSlot | null>(null);
   const config = computed(() => automationConfigs().RUN_AUTOMATIONS);
+  const defaults = AUTOMATION_CONFIGS_DEFAULT.RUN_AUTOMATIONS;
 
   const handleTest = async (slot: RunAutomationSlot, commands: string) => {
     if (!commands.trim()) return;
@@ -100,74 +172,77 @@ export function RunAutomationsPage() {
   };
 
   return (
-    <Pane scrollable testID="run-automations-page">
-      <SectionHeader
-        icon="terminal"
-        title={t("runAutomations.title")}
-        description={t("runAutomations.description")}
-      />
+    <Pane scrollable testID="run-automations-page" title={t("runAutomations.title")}>
+      <SettingCategory description={t("runAutomations.description")}>
+        <SettingList>
+          <RunSlotRow
+            slot="onSleepModeEnable"
+            titleKey="runAutomations.onSleepEnable.title"
+            descriptionKey="runAutomations.onSleepEnable.description"
+            testIdPrefix="run-enable"
+            enabled={config().onSleepModeEnable}
+            defaultEnabled={defaults.onSleepModeEnable}
+            commands={config().onSleepModeEnableCommands}
+            running={runningSlot() === "onSleepModeEnable"}
+            onToggle={(enabled) =>
+              updateAutomationConfig("RUN_AUTOMATIONS", {
+                enabled: true,
+                onSleepModeEnable: enabled,
+              })
+            }
+            onCommitCommands={(commands) =>
+              updateRunAutomationCommands("onSleepModeEnable", commands)
+            }
+            onTestRun={(commands) => void handleTest("onSleepModeEnable", commands)}
+          />
 
-      <View class="gap-4">
-        <RunSlotCard
-          slot="onSleepModeEnable"
-          titleKey="runAutomations.onSleepEnable.title"
-          descriptionKey="runAutomations.onSleepEnable.description"
-          icon="moon"
-          testIdPrefix="run-enable"
-          enabled={config().onSleepModeEnable}
-          commands={config().onSleepModeEnableCommands}
-          running={runningSlot() === "onSleepModeEnable"}
-          onToggle={(enabled) =>
-            updateAutomationConfig("RUN_AUTOMATIONS", { onSleepModeEnable: enabled })
-          }
-          onChangeCommands={(commands) =>
-            updateRunAutomationCommands("onSleepModeEnable", commands)
-          }
-          onTestRun={() =>
-            void handleTest("onSleepModeEnable", config().onSleepModeEnableCommands)
-          }
-        />
+          <Divider />
 
-        <RunSlotCard
-          slot="onSleepModeDisable"
-          titleKey="runAutomations.onSleepDisable.title"
-          descriptionKey="runAutomations.onSleepDisable.description"
-          icon="sun"
-          testIdPrefix="run-disable"
-          enabled={config().onSleepModeDisable}
-          commands={config().onSleepModeDisableCommands}
-          running={runningSlot() === "onSleepModeDisable"}
-          onToggle={(enabled) =>
-            updateAutomationConfig("RUN_AUTOMATIONS", { onSleepModeDisable: enabled })
-          }
-          onChangeCommands={(commands) =>
-            updateRunAutomationCommands("onSleepModeDisable", commands)
-          }
-          onTestRun={() =>
-            void handleTest("onSleepModeDisable", config().onSleepModeDisableCommands)
-          }
-        />
+          <RunSlotRow
+            slot="onSleepModeDisable"
+            titleKey="runAutomations.onSleepDisable.title"
+            descriptionKey="runAutomations.onSleepDisable.description"
+            testIdPrefix="run-disable"
+            enabled={config().onSleepModeDisable}
+            defaultEnabled={defaults.onSleepModeDisable}
+            commands={config().onSleepModeDisableCommands}
+            running={runningSlot() === "onSleepModeDisable"}
+            onToggle={(enabled) =>
+              updateAutomationConfig("RUN_AUTOMATIONS", {
+                enabled: true,
+                onSleepModeDisable: enabled,
+              })
+            }
+            onCommitCommands={(commands) =>
+              updateRunAutomationCommands("onSleepModeDisable", commands)
+            }
+            onTestRun={(commands) => void handleTest("onSleepModeDisable", commands)}
+          />
 
-        <RunSlotCard
-          slot="onSleepPreparation"
-          titleKey="runAutomations.onSleepPreparation.title"
-          descriptionKey="runAutomations.onSleepPreparation.description"
-          icon="sunset"
-          testIdPrefix="run-prep"
-          enabled={config().onSleepPreparation}
-          commands={config().onSleepPreparationCommands}
-          running={runningSlot() === "onSleepPreparation"}
-          onToggle={(enabled) =>
-            updateAutomationConfig("RUN_AUTOMATIONS", { onSleepPreparation: enabled })
-          }
-          onChangeCommands={(commands) =>
-            updateRunAutomationCommands("onSleepPreparation", commands)
-          }
-          onTestRun={() =>
-            void handleTest("onSleepPreparation", config().onSleepPreparationCommands)
-          }
-        />
-      </View>
+          <Divider />
+
+          <RunSlotRow
+            slot="onSleepPreparation"
+            titleKey="runAutomations.onSleepPreparation.title"
+            descriptionKey="runAutomations.onSleepPreparation.description"
+            testIdPrefix="run-prep"
+            enabled={config().onSleepPreparation}
+            defaultEnabled={defaults.onSleepPreparation}
+            commands={config().onSleepPreparationCommands}
+            running={runningSlot() === "onSleepPreparation"}
+            onToggle={(enabled) =>
+              updateAutomationConfig("RUN_AUTOMATIONS", {
+                enabled: true,
+                onSleepPreparation: enabled,
+              })
+            }
+            onCommitCommands={(commands) =>
+              updateRunAutomationCommands("onSleepPreparation", commands)
+            }
+            onTestRun={(commands) => void handleTest("onSleepPreparation", commands)}
+          />
+        </SettingList>
+      </SettingCategory>
     </Pane>
   );
 }

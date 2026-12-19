@@ -1,6 +1,8 @@
-import { computed, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
+  APP_SETTINGS_DEFAULT,
+  getBuiltInNotificationSound,
   NotificationTypes,
   type NotificationProvider,
   type NotificationType,
@@ -8,24 +10,21 @@ import {
 import {
   appSettings,
   isNotificationTypeEnabled,
-  sendNotification,
+  playSound,
   setNotificationProvider,
   updateAppSettings,
 } from "../../services";
 import {
-  Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Checkbox,
   Divider,
+  Icon,
   Pane,
-  SectionHeader,
   Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Slider,
   type SelectItem,
 } from "../../ui";
@@ -34,24 +33,34 @@ import type { SettingsPageProps } from "./shared";
 function isNotificationProvider(value: string): value is NotificationProvider {
   return (
     value === "OYASUMIVR" ||
-    value === "DESKTOP" ||
     value === "XSOVERLAY" ||
-    value === "OVRTOOLKIT"
+    value === "OVRTOOLKIT" ||
+    value === "DESKTOP"
   );
 }
 
 export function SettingsNotificationsPage(_props: SettingsPageProps) {
-  const sendingTest = signal(false);
-  const lastTestSentCount = signal(0);
+  const defaults = APP_SETTINGS_DEFAULT;
+  const playingTestSound = signal(false);
+  let playingTestTimer: ReturnType<typeof setTimeout> | null = null;
+
+  effect(() => {
+    cleanup(() => {
+      if (playingTestTimer !== null) {
+        clearTimeout(playingTestTimer);
+        playingTestTimer = null;
+      }
+    });
+  });
 
   const providerItems = computed<SelectItem[]>(() => [
     { value: "OYASUMIVR", title: "OyasumiVR" },
-    { value: "DESKTOP", title: t("comp.controller-binding.dropdown.desktop") },
     { value: "XSOVERLAY", title: "XSOverlay" },
-    { value: "OVRTOOLKIT", title: "OVR Toolkit" },
+    { value: "OVRTOOLKIT", title: "OVRToolkit" },
+    { value: "DESKTOP", title: platform.os === "windows" ? "Windows" : "Desktop" },
   ]);
 
-  const toggleNotificationType = (type: NotificationType, enabled: boolean) => {
+  const setNotificationType = (type: NotificationType, enabled: boolean) => {
     const current = appSettings().notificationsEnabled.types;
     const next = enabled
       ? Array.from(new Set([...current, type]))
@@ -59,62 +68,31 @@ export function SettingsNotificationsPage(_props: SettingsPageProps) {
     updateAppSettings({ notificationsEnabled: { types: next } });
   };
 
-  const handleTestNotification = async () => {
-    if (sendingTest()) return;
-    sendingTest.set(true);
-    try {
-      await sendNotification(
-        "OyasumiVR",
-        `${t("settings.notifications.title")} (${appSettings().notificationProvider})`,
-        { sound: true, tone: "info" }
-      );
-      lastTestSentCount.update((count) => count + 1);
-    } finally {
-      sendingTest.set(false);
+  const handleTestSound = async () => {
+    const sound = getBuiltInNotificationSound("pebbles");
+    playingTestSound.set(true);
+    if (playingTestTimer !== null) {
+      clearTimeout(playingTestTimer);
     }
+    playingTestTimer = setTimeout(() => {
+      playingTestSound.set(false);
+      playingTestTimer = null;
+    }, sound.duration);
+    await playSound(sound);
   };
 
   return (
-    <Pane scrollable testID="settings-notifications-page">
-      <SectionHeader
-        title={t("settings.notifications.title")}
-        description={t("settings.notifications.provider.description")}
-        icon="bell"
-        actions={
-          <Button
-            testID="notif-test-btn"
-            variant="primary"
-            size="sm"
-            icon="bell-ring"
-            loading={sendingTest()}
-            label={t("settings.notifications.volume.test")}
-            onPress={() => {
-              void handleTestNotification();
-            }}
-          />
-        }
-      />
-
-      <Card testID="notifications-delivery-card">
-        <CardHeader>
-          <View class="flex-row items-center justify-between gap-2">
-            <CardTitle>{t("settings.notifications.provider.title")}</CardTitle>
-            <If when={lastTestSentCount() > 0}>
-              <Badge
-                testID="notif-test-sent-badge"
-                label={`${t("settings.notifications.volume.test")} #${lastTestSentCount()}`}
-                tone="success"
-                icon="check"
-              />
-            </If>
-          </View>
-          <CardDescription>{t("settings.notifications.provider.description")}</CardDescription>
-        </CardHeader>
-        <CardContent>
+    <Pane title={t("settings.notifications.title")} scrollable testID="settings-notifications-page">
+      <SettingCategory testID="notifications-delivery-card">
+        <SettingList>
           <SettingRow
             title={t("settings.notifications.provider.title")}
             description={t("settings.notifications.provider.description")}
-            icon="bell"
+            onResetDefault={
+              appSettings().notificationProvider !== defaults.notificationProvider
+                ? () => setNotificationProvider(defaults.notificationProvider)
+                : undefined
+            }
           >
             <Select
               testID="notif-provider-select"
@@ -132,69 +110,107 @@ export function SettingsNotificationsPage(_props: SettingsPageProps) {
 
           <Divider />
 
-          <View class="gap-2 py-2">
-            <SettingRow
-              compact
-              title={t("settings.notifications.volume.title")}
-              description={t("settings.notifications.volume.description")}
-              icon="volume-2"
-            >
+          <SettingRow
+            title={t("settings.notifications.volume.title")}
+            description={t("settings.notifications.volume.description")}
+            onResetDefault={
+              appSettings().generalNotificationVolume !== defaults.generalNotificationVolume
+                ? () =>
+                    updateAppSettings({
+                      generalNotificationVolume: defaults.generalNotificationVolume,
+                    })
+                : undefined
+            }
+          >
+            <View class="flex-row items-center gap-3">
+              <Button
+                testID="notif-test-btn"
+                variant="secondary"
+                size="sm"
+                accessibilityLabel={t("settings.notifications.volume.test")}
+                class="min-w-[68px]"
+                onPress={() => {
+                  void handleTestSound();
+                }}
+              >
+                <If
+                  when={playingTestSound()}
+                  else={
+                    <Text class="text-(length:--type-sm) font-medium text-secondary-foreground">
+                      {t("settings.notifications.volume.test")}
+                    </Text>
+                  }
+                >
+                  <Icon name="volume" size={15} mono tone="secondary-foreground" />
+                </If>
+              </Button>
+              <Slider
+                testID="notif-volume-slider"
+                accessibilityLabel={t("settings.notifications.volume.title")}
+                class="w-44"
+                value={appSettings().generalNotificationVolume}
+                min={0}
+                max={200}
+                step={5}
+                onChange={(event) => {
+                  const next = Array.isArray(event.value) ? event.value[0] : event.value;
+                  updateAppSettings({ generalNotificationVolume: Math.round(next) });
+                }}
+              />
               <Text
                 testID="notif-volume-value"
-                class="w-12 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
+                class="w-11 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
               >
                 {`${Math.round(appSettings().generalNotificationVolume)}%`}
               </Text>
-            </SettingRow>
-            <Slider
-              testID="notif-volume-slider"
-              accessibilityLabel={t("settings.notifications.volume.title")}
-              value={appSettings().generalNotificationVolume}
-              min={0}
-              max={200}
-              step={5}
-              onChange={(event) => {
-                const next = Array.isArray(event.value) ? event.value[0] : event.value;
-                updateAppSettings({ generalNotificationVolume: Math.round(next) });
-              }}
-            />
-          </View>
-        </CardContent>
-      </Card>
+            </View>
+          </SettingRow>
 
-      <Card testID="notifications-types-card">
-        <CardHeader>
-          <CardTitle>{t("settings.notifications.notifications.title")}</CardTitle>
-          <CardDescription>{t("settings.notifications.notifications.description")}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Each of={NotificationTypes} key={(type) => type}>
-            {(type, index) => (
-              <View>
-                <If when={index() > 0}>
-                  <Divider />
-                </If>
-                <SettingRow
-                  compact
-                  title={t(`settings.notifications.notifications.category.${type()}.title`)}
-                  description={t(
-                    `settings.notifications.notifications.category.${type()}.description`
-                  )}
-                >
-                  <Checkbox
-                    testID={`notif-type-${type()}`}
-                    accessibilityLabel={t(
-                      `settings.notifications.notifications.category.${type()}.title`
-                    )}
-                    checked={isNotificationTypeEnabled(type())}
-                    onChange={(event) => toggleNotificationType(type(), event.checked)}
-                  />
-                </SettingRow>
-              </View>
-            )}
-          </Each>
-        </CardContent>
-      </Card>
+          <Divider />
+
+          <SettingRow
+            title={t("settings.notifications.notifications.title")}
+            description={t("settings.notifications.notifications.description")}
+          />
+
+          <SettingRowGroup testID="notifications-types-card" class="mb-2">
+            <Each of={NotificationTypes} key={(type) => type}>
+              {(type, index) => {
+                const defaultEnabled = () =>
+                  defaults.notificationsEnabled.types.includes(type());
+                return (
+                  <View>
+                    <If when={index() > 0}>
+                      <Divider />
+                    </If>
+                    <SettingRow
+                      compact
+                      title={t(`settings.notifications.notifications.category.${type()}.title`)}
+                      description={t(
+                        `settings.notifications.notifications.category.${type()}.description`
+                      )}
+                      onResetDefault={
+                        isNotificationTypeEnabled(type()) !== defaultEnabled()
+                          ? () => setNotificationType(type(), defaultEnabled())
+                          : undefined
+                      }
+                    >
+                      <Checkbox
+                        testID={`notif-type-${type()}`}
+                        accessibilityLabel={t(
+                          `settings.notifications.notifications.category.${type()}.title`
+                        )}
+                        checked={isNotificationTypeEnabled(type())}
+                        onChange={(event) => setNotificationType(type(), event.checked)}
+                      />
+                    </SettingRow>
+                  </View>
+                );
+              }}
+            </Each>
+          </SettingRowGroup>
+        </SettingList>
+      </SettingCategory>
     </Pane>
   );
 }

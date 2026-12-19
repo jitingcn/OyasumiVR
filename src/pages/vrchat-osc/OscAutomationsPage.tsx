@@ -1,4 +1,4 @@
-import { computed, View } from "nsh";
+import { computed, Text } from "nsh";
 import { t } from "../../i18n";
 import type { OscScript } from "../../models";
 import {
@@ -9,14 +9,11 @@ import {
 } from "../../services";
 import {
   Badge,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Divider,
   Pane,
-  SectionHeader,
-  Switch,
+  SettingCategory,
+  SettingList,
+  SettingRow,
 } from "../../ui";
 import { OscScriptEditor } from "./OscScriptEditor";
 
@@ -54,6 +51,7 @@ const OSC_GENERAL_EVENTS: readonly OscEventSpec[] = [
   },
 ];
 
+/** General OSC Automations view for configuring OSC scripts executed on sleep lifecycle events. */
 export function OscAutomationsPage() {
   const config = computed(() => automationConfigs().OSC_GENERAL);
   const targetCount = computed(() => {
@@ -62,67 +60,73 @@ export function OscAutomationsPage() {
   });
 
   const setScript = (key: OscGeneralEventKey, script: OscScript | undefined) => {
-    updateAutomationConfig("OSC_GENERAL", { [key]: script });
+    updateAutomationConfig("OSC_GENERAL", {
+      enabled: true,
+      [key]: script,
+    });
   };
 
   return (
-    <Pane scrollable testID="osc-automations-page">
-      <SectionHeader
-        title={t("oscAutomations.title")}
-        description={t("oscAutomations.general.description")}
-        icon="terminal"
-        badge={
-          <Badge
-            testID="osc-target-badge"
-            tone={targetCount() > 0 ? "success" : "default"}
-            icon="radio"
-            label={
-              oscVrchatAddress() ??
-              (targetCount() > 0 ? `${targetCount()} OSC` : t("shared.common.none"))
-            }
-          />
-        }
-        actions={
-          <Switch
-            testID="osc-general-enabled-switch"
-            accessibilityLabel={t("oscAutomations.title")}
-            checked={config().enabled}
-            onChange={(e) => updateAutomationConfig("OSC_GENERAL", { enabled: e.checked })}
-          />
-        }
-      />
+    <Pane
+      scrollable
+      testID="osc-automations-page"
+      title={t("oscAutomations.title")}
+      headerEnd={
+        <Badge
+          testID="osc-target-badge"
+          tone={targetCount() > 0 ? "success" : "default"}
+          icon="radio"
+          label={
+            oscVrchatAddress() ??
+            (targetCount() > 0 ? `${targetCount()} OSC` : t("shared.common.none"))
+          }
+        />
+      }
+    >
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("oscAutomations.general.description")}
+      </Text>
 
-      <View class={`gap-4 ${config().enabled ? "" : "opacity-60"}`}>
-        <Each of={OSC_GENERAL_EVENTS} key={(spec) => spec.key}>
-          {(spec) => {
-            const currentScript = () => config()[spec().key];
-            return (
-              <Card testID={`${spec().testIDPrefix}-card`}>
-                <CardHeader>
-                  <View class="flex-row items-center justify-between gap-3">
-                    <View class="min-w-0 flex-1 gap-0.5">
-                      <CardTitle>{t(spec().titleKey)}</CardTitle>
-                      <CardDescription>{t(spec().descriptionKey)}</CardDescription>
-                    </View>
+      <SettingCategory testID="osc-general-events-section">
+        <SettingList>
+          <Each of={OSC_GENERAL_EVENTS} key={(spec) => spec.key}>
+            {(spec) => {
+              const currentScript = () => config()[spec().key];
+              const isFirst = () => spec().key === OSC_GENERAL_EVENTS[0].key;
+              return (
+                <>
+                  <If when={!isFirst()}>
+                    <Divider />
+                  </If>
+                  <SettingRow
+                    testID={`${spec().testIDPrefix}-card`}
+                    title={t(spec().titleKey)}
+                    description={t(spec().descriptionKey)}
+                    onResetDefault={
+                      currentScript() !== undefined
+                        ? () => setScript(spec().key, undefined)
+                        : undefined
+                    }
+                    bottom={
+                      <OscScriptEditor
+                        testIDPrefix={spec().testIDPrefix}
+                        script={currentScript()}
+                        onChange={(next) => setScript(spec().key, next)}
+                      />
+                    }
+                  >
                     <Badge
                       tone="secondary"
                       size="sm"
                       label={t(spec().scriptLabelKey)}
                     />
-                  </View>
-                </CardHeader>
-                <CardContent>
-                  <OscScriptEditor
-                    testIDPrefix={spec().testIDPrefix}
-                    script={currentScript()}
-                    onChange={(next) => setScript(spec().key, next)}
-                  />
-                </CardContent>
-              </Card>
-            );
-          }}
-        </Each>
-      </View>
+                  </SettingRow>
+                </>
+              );
+            }}
+          </Each>
+        </SettingList>
+      </SettingCategory>
     </Pane>
   );
 }

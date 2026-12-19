@@ -2,14 +2,23 @@ import type {
   DMDeviceType,
   DMKnownDevice,
   LighthouseDevice,
+  LighthouseDevicePowerState,
   OVRDevice,
+  SteamFrameConnectionState,
+  SteamFrameConnectionStatus,
+  SteamFramePairing,
 } from "../../models";
+import { hasTranslation, t } from "../../i18n";
 import {
   getLighthouseIdForKnownDevice,
   getOpenVRIdForKnownDevice,
+  getSteamFramePairingForDevice,
+  isDeviceObserved,
   lighthouseDevices,
   openvrDevices,
+  steamFrameConnectionStates,
   steamFrameIdentityOf,
+  steamFrameReinstalls,
 } from "../../services";
 import type { BadgeTone, IconName } from "../../ui";
 
@@ -20,24 +29,104 @@ export type HmdDisplayModel =
   | "PSVR2"
   | "OTHER_HMD";
 
-export interface BsbRgbPreset {
-  id: string;
-  label: string;
-  rgb: readonly [number, number, number];
+export interface SteamFramePill {
+  key: string;
+  icon: IconName;
+  tone: "neutral" | "warn" | "bad";
+  params?: Record<string, string>;
+  /** Key under `steamFrame.statusDetail` whose title and body explain the pill when clicked. */
+  detail?: "notRecognized" | "helperMissing" | "needsAppUpdate" | "updateFailed";
+  /** Clicking the pill starts a helper update instead of opening an explanation dialog. */
+  startsUpdate?: boolean;
 }
 
-export const BSB_RGB_PRESETS: readonly BsbRgbPreset[] = [
-  { id: "off", label: "Off", rgb: [0, 0, 0] },
-  { id: "sleep-red", label: "Sleep Red", rgb: [128, 0, 0] },
-  { id: "warm-amber", label: "Warm Amber", rgb: [255, 140, 24] },
-  { id: "emerald", label: "Emerald", rgb: [0, 255, 0] },
-  { id: "cyan", label: "Cyan", rgb: [0, 200, 255] },
-  { id: "rose", label: "Rose", rgb: [255, 83, 112] },
-  { id: "soft-white", label: "Soft White", rgb: [240, 240, 255] },
-] as const;
+export type SteamFrameRowAction = "pair" | "pairAgain" | "retryUpdate" | "reinstall";
+
+export interface SteamFrameRowState {
+  badge?: "connected" | "connecting";
+  pill?: SteamFramePill;
+  action?: SteamFrameRowAction;
+}
+
+export type SteamFrameDetailState =
+  | {
+      paired: false;
+      canPair: boolean;
+    }
+  | {
+      paired: true;
+      pairing: SteamFramePairing;
+      state: SteamFrameConnectionState | undefined;
+      version: string | undefined;
+      updating: boolean;
+      canUpdate: boolean;
+      upToDate: boolean;
+      repairing: boolean;
+      canRepair: boolean;
+      pairAgain: boolean;
+      removedOnHeadset: boolean;
+    };
+
+const FRAME_STATUS_ROWS: Partial<Record<SteamFrameConnectionStatus, SteamFrameRowState>> = {
+  hostKeyChanged: {
+    pill: {
+      key: "notRecognized",
+      icon: "exclamation-circle",
+      tone: "bad",
+      detail: "notRecognized",
+    },
+    action: "pairAgain",
+  },
+  helperMissing: {
+    pill: {
+      key: "helperMissing",
+      icon: "exclamation-circle",
+      tone: "bad",
+      detail: "helperMissing",
+    },
+    action: "reinstall",
+  },
+  needsAppUpdate: {
+    pill: {
+      key: "updateApp",
+      icon: "update",
+      tone: "warn",
+      detail: "needsAppUpdate",
+    },
+  },
+};
+
+const UPDATABLE_STATUSES: readonly SteamFrameConnectionStatus[] = [
+  "connecting",
+  "connected",
+  "offline",
+  "helperOutdated",
+];
+
+const UNREPAIRABLE_STATUSES: ReadonlyArray<SteamFrameConnectionStatus | undefined> = [
+  "hostKeyChanged",
+  "pairingRemoved",
+  "needsAppUpdate",
+];
+
+let pendingDeviceManagerTab: "devices" | "tags" | null = null;
+
+export function setNextDeviceManagerTab(tab: "devices" | "tags"): void {
+  pendingDeviceManagerTab = tab;
+}
+
+export function consumeNextDeviceManagerTab(): "devices" | "tags" | null {
+  const next = pendingDeviceManagerTab;
+  pendingDeviceManagerTab = null;
+  return next;
+}
 
 export function sliderNumber(value: number | [number, number]): number {
   return Array.isArray(value) ? value[0] : value;
+}
+
+export function stripHtmlTags(text: string): string {
+  return text.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "");
 }
 
 export function formatBatteryPercent(battery: number | undefined): number {
@@ -61,13 +150,13 @@ export function deviceDisplayName(device: DMKnownDevice): string {
 export function deviceTypeIcon(type: DMDeviceType): IconName {
   switch (type) {
     case "HMD":
-      return "glasses";
+      return "headset";
     case "CONTROLLER":
-      return "gamepad";
+      return "controller";
     case "TRACKER":
-      return "radio";
+      return "tracker";
     case "LIGHTHOUSE":
-      return "compass";
+      return "base-station";
   }
 }
 
@@ -87,6 +176,31 @@ export function findLiveLighthouseForKnown(
   const lhId = getLighthouseIdForKnownDevice(device);
   if (!lhId) return undefined;
   return liveLighthouses.find((d) => d.id === lhId);
+}
+
+export function deviceRoleLabel(
+  device: DMKnownDevice,
+  liveOvr: OVRDevice | undefined = findLiveOvrForKnown(device)
+): string | null {
+  const handleType = liveOvr?.handleType;
+  if (!handleType) return null;
+  const key = `comp.device-list.deviceRole.${handleType}`;
+  return hasTranslation(key) ? t(key) : null;
+}
+
+export function deviceSerialOf(
+  device: DMKnownDevice,
+  liveOvr: OVRDevice | undefined = findLiveOvrForKnown(device),
+  liveLighthouse: LighthouseDevice | undefined = findLiveLighthouseForKnown(device)
+): string | null {
+  return liveOvr?.serialNumber || liveLighthouse?.deviceName || null;
+}
+
+export function settledLighthouseStateOf(
+  liveLighthouse: LighthouseDevice | undefined
+): LighthouseDevicePowerState | null {
+  if (!liveLighthouse || liveLighthouse.transitioningToPowerState) return null;
+  return liveLighthouse.powerState;
 }
 
 export function detectHmdModel(device: DMKnownDevice): HmdDisplayModel {
@@ -112,17 +226,132 @@ export function detectHmdModel(device: DMKnownDevice): HmdDisplayModel {
   return "OTHER_HMD";
 }
 
-/** Converts an RGB 0..255 LED hardware data tuple into a display preview color string. */
-export function rgbTupleToDataColor(rgb: readonly [number, number, number]): string {
-  const ch = (v: number) =>
-    Math.max(0, Math.min(255, Math.round(v)))
-      .toString(16)
-      .padStart(2, "0");
-  return `${String.fromCharCode(35)}${ch(rgb[0])}${ch(rgb[1])}${ch(rgb[2])}`;
+export function isSteamFrameSupportedDevice(device: DMKnownDevice): boolean {
+  return steamFrameIdentityOf(device) !== null;
 }
 
-export function formatRgbLabel(rgb: readonly [number, number, number]): string {
-  return `R ${Math.round(rgb[0])}  G ${Math.round(rgb[1])}  B ${Math.round(rgb[2])}`;
+function steamFrameMaintenanceRow(
+  state?: SteamFrameConnectionState
+): SteamFrameRowState | null {
+  const maintenance = state?.maintenance;
+  switch (maintenance?.kind) {
+    case "updating":
+      return { pill: { key: "updatingHelper", icon: "refresh", tone: "neutral" } };
+    case "updated":
+      return {
+        pill: {
+          key: "helperUpdated",
+          icon: "check-circle",
+          tone: "neutral",
+          params: { version: maintenance.version },
+        },
+      };
+    case "failed":
+      return {
+        pill: {
+          key: "updateFailed",
+          icon: "exclamation-circle",
+          tone: "bad",
+          detail: "updateFailed",
+        },
+        action: "retryUpdate",
+      };
+    default:
+      return null;
+  }
+}
+
+export function getSteamFrameRow(
+  device: DMKnownDevice,
+  observed = isDeviceObserved(device.id)
+): SteamFrameRowState | null {
+  if (!isSteamFrameSupportedDevice(device)) return null;
+  const pairing = getSteamFramePairingForDevice(device.id);
+  const state = pairing?.complete ? steamFrameConnectionStates()[pairing.id] : undefined;
+  const status: SteamFrameConnectionStatus = state?.status ?? "connecting";
+
+  if (!pairing?.complete || status === "pairingRemoved") {
+    return observed ? { action: "pair" } : null;
+  }
+
+  if (steamFrameReinstalls()[pairing.id]) {
+    return { pill: { key: "reinstalling", icon: "refresh", tone: "neutral" } };
+  }
+
+  const statusRow = FRAME_STATUS_ROWS[status];
+  if (statusRow) {
+    return statusRow.action === "pairAgain" && !observed
+      ? { pill: statusRow.pill }
+      : statusRow;
+  }
+
+  const maintenanceRow = steamFrameMaintenanceRow(state);
+  if (maintenanceRow) return maintenanceRow;
+
+  if (status === "connected" || status === "connecting") {
+    return { badge: status };
+  }
+
+  if (status === "offline") {
+    return { pill: { key: "offline", icon: "plug", tone: "neutral" } };
+  }
+
+  return { pill: { key: "updateHelper", icon: "update", tone: "warn", startsUpdate: true } };
+}
+
+export function getSteamFrameDetails(
+  device: DMKnownDevice,
+  observed = isDeviceObserved(device.id)
+): SteamFrameDetailState | null {
+  if (!isSteamFrameSupportedDevice(device)) return null;
+  const pairing = getSteamFramePairingForDevice(device.id);
+  const state = pairing?.complete ? steamFrameConnectionStates()[pairing.id] : undefined;
+  const action = getSteamFrameRow(device, observed)?.action;
+
+  if (!pairing?.complete) {
+    return { paired: false, canPair: action === "pair" };
+  }
+
+  const removedOnHeadset = state?.status === "pairingRemoved";
+  const maintenance = state?.maintenance?.kind;
+
+  return {
+    paired: true,
+    pairing,
+    state,
+    version: state?.helperVersion ?? pairing.helperVersion,
+    updating: maintenance === "updating",
+    canUpdate:
+      Boolean(state) &&
+      UPDATABLE_STATUSES.includes(state!.status) &&
+      Boolean(state!.updateAvailable || maintenance === "failed"),
+    upToDate: state?.status === "connected" && !state.updateAvailable,
+    repairing: Boolean(steamFrameReinstalls()[pairing.id]),
+    canRepair: !UNREPAIRABLE_STATUSES.includes(state?.status),
+    pairAgain: action === "pairAgain" || (removedOnHeadset && action === "pair"),
+    removedOnHeadset,
+  };
+}
+
+export function steamFramePillBadgeTone(tone: SteamFramePill["tone"]): BadgeTone {
+  switch (tone) {
+    case "warn":
+      return "warning";
+    case "bad":
+      return "destructive";
+    case "neutral":
+    default:
+      return "secondary";
+  }
+}
+
+export function formatLastSeenDate(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+  try {
+    return new Date(timestamp).toLocaleString();
+  } catch {
+    return new Date(timestamp).toISOString();
+  }
 }
 
 export function sanitizeTagIdForTest(id: string): string {

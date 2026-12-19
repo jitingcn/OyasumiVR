@@ -10,6 +10,7 @@ import {
   lighthouseDevices,
   lighthouseStatus,
   navigateTo,
+  observedDeviceIds,
   resetAllServicesForTest,
   setTestCommandHandler,
   steamFrameSupportedModels,
@@ -72,14 +73,26 @@ function seedFixtureState(): void {
           port: 51789,
           helperVersion: "1.2.0",
         };
+      case "steam_frame_count_other_pcs":
+        return { status: "ok", count: 0 };
       case "steam_frame_remove_access":
         return { status: "done" };
+      case "lighthouse_set_device_power_state": {
+        const deviceId = typeof args?.deviceId === "string" ? args.deviceId : null;
+        const v1Timeout =
+          typeof args?.v1Timeout === "number" ? args.v1Timeout : undefined;
+        if (deviceId && v1Timeout !== undefined) {
+          lighthouseDevices.update((list) =>
+            list.map((d) => (d.id === deviceId ? { ...d, v1Timeout } : d))
+          );
+        }
+        return null;
+      }
       case "steam_frame_sync_connections":
       case "steam_frame_fade":
       case "steam_frame_cancel_fade":
       case "steam_frame_update_helper":
       case "lighthouse_start_scan":
-      case "lighthouse_set_device_power_state":
       case "lighthouse_set_disabled_devices":
       case "bigscreen_beyond_set_fan_speed":
       case "bigscreen_beyond_set_led_color":
@@ -121,12 +134,13 @@ function seedFixtureState(): void {
   applyOpenvrDeviceUpdate({
     index: 1,
     class: "Controller",
-    role: "LeftHand",
+    role: "RightHand",
+    handleType: "HandPrimary",
     isConnected: true,
     powerMethod: "Lighthouse",
     manufacturerName: "Valve",
-    modelNumber: "Index Controller Left",
-    serialNumber: "LHR-CTRL-L",
+    modelNumber: "Index Controller Right",
+    serialNumber: "LHR-CTRL-R",
     providesBatteryStatus: true,
     battery: 0.84,
     isCharging: true,
@@ -138,6 +152,7 @@ function seedFixtureState(): void {
     index: 2,
     class: "GenericTracker",
     role: "Invalid",
+    handleType: "Waist",
     isConnected: true,
     powerMethod: "Lighthouse",
     manufacturerName: "HTC",
@@ -152,7 +167,7 @@ function seedFixtureState(): void {
 
   syncDevicesFromOpenVR();
 
-  // Add a known Steam Frame HMD so both BSB and Steam Frame Device Detail panels can be opened.
+  // Add a known observed Steam Frame HMD and an unlisted OTHER_HMD so all detail views can be tested.
   deviceManagerData.update((prev) => ({
     ...prev,
     knownDevices: [
@@ -167,8 +182,19 @@ function seedFixtureState(): void {
         tagIds: [],
         disabled: false,
       },
+      {
+        id: "OVR_HMD_OTHER-001",
+        typeName: "Quest Link",
+        manufacturer: "Meta",
+        defaultName: "OTHER-001",
+        deviceType: "HMD",
+        lastSeen: Date.now() - 60_000,
+        tagIds: [],
+        disabled: false,
+      },
     ],
   }));
+  observedDeviceIds.update((ids) => [...ids, "OVR_HMD_SF-001"]);
 
   lighthouseStatus.set("ready");
   lighthouseDevices.set([
@@ -177,6 +203,13 @@ function seedFixtureState(): void {
       deviceName: "LHB-AABBCCDD",
       powerState: "on",
       deviceType: "lighthouseV2",
+      v1Timeout: null,
+    },
+    {
+      id: "LHB-V1",
+      deviceName: "HTC BS 123456",
+      powerState: "sleep",
+      deviceType: "lighthouseV1",
       v1Timeout: null,
     },
   ]);
@@ -229,6 +262,28 @@ function DevicesDisplayFixture() {
           onPress={() => openDevice("OVR_HMD_SF-001")}
         />
         <Button
+          testID="nav-detail-other"
+          size="sm"
+          variant={
+            screen() === "deviceDetail" && selectedDeviceId() === "OVR_HMD_OTHER-001"
+              ? "primary"
+              : "ghost"
+          }
+          label="Detail Other HMD"
+          onPress={() => openDevice("OVR_HMD_OTHER-001")}
+        />
+        <Button
+          testID="nav-detail-lhv1"
+          size="sm"
+          variant={
+            screen() === "deviceDetail" && selectedDeviceId() === "LH_lighthouseV1_LHB-V1"
+              ? "primary"
+              : "ghost"
+          }
+          label="Detail LH V1"
+          onPress={() => openDevice("LH_lighthouseV1_LHB-V1")}
+        />
+        <Button
           testID="nav-brightness"
           size="sm"
           variant={screen() === "brightness" ? "primary" : "ghost"}
@@ -271,6 +326,12 @@ function DevicesDisplayFixture() {
         </Text>
         <Text testID="fixture-res-chap-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`Res:${String(automationConfigs().RENDER_RESOLUTION_ON_SLEEP_MODE_ENABLE.resolution)} Chap:${automationConfigs().CHAPERONE_FADE_DISTANCE_ON_SLEEP_MODE_ENABLE.fadeDistance.toFixed(2)}`}
+        </Text>
+        <Text testID="fixture-bsb-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`FanOn:${automationConfigs().BIGSCREEN_BEYOND_FAN_CONTROL.onSleepEnable ? "1" : "0"} Rgb:${automationConfigs().BIGSCREEN_BEYOND_RGB_CONTROL.onSleepEnableRgb.join(",")}`}
+        </Text>
+        <Text testID="fixture-fl-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`FL:${automationConfigs().FRAME_LIMIT_AUTOMATIONS.configs.map((c) => `${c.appId}=${String(c.onSleepEnable)}`).join(",")}`}
         </Text>
         <Text testID="fixture-route-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`Route:${activeRoute().id}:${activeRoute().deviceId ?? ""}`}

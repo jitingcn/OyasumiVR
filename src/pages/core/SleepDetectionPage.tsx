@@ -51,6 +51,7 @@ import {
   Pane,
   Select,
   SettingRow,
+  SettingRowGroup,
   Slider,
   Spinner,
   StatusDot,
@@ -197,6 +198,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
   const friendPickerOpen = signal(false);
   const friendSearchQuery = signal("");
   const friendLoadError = signal<string | null>(null);
+  const showHrHistory = signal(false);
 
   const navigate = (id: RouteId, deviceId?: string) => {
     if (props.onNavigate) {
@@ -569,15 +571,24 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 <Card padding="none">
                   <SettingRow
                     title={t("sleep-detection.modals.enableForSleepDetector.calibration.title")}
-                    description={`${t("sleep-detection.modals.sleepDetectorCalibration.currentCalibration")} ${detector().calibrationValue.toFixed(4)}`}
+                    description={t(
+                      "sleep-detection.modals.enableForSleepDetector.calibration.description"
+                    )}
                   >
-                    <Button
-                      testID="open-calibration-modal-btn"
-                      variant="primary"
-                      size="sm"
-                      label={t("sleep-detection.modals.enableForSleepDetector.calibration.action")}
-                      onPress={openCalibrationModal}
-                    />
+                    <View class="flex-row items-center gap-2">
+                      <Badge
+                        size="sm"
+                        tone="default"
+                        label={`${t("sleep-detection.modals.sleepDetectorCalibration.currentCalibration")} ${detector().calibrationValue.toFixed(4)}`}
+                      />
+                      <Button
+                        testID="open-calibration-modal-btn"
+                        variant="primary"
+                        size="sm"
+                        label={t("sleep-detection.modals.enableForSleepDetector.calibration.action")}
+                        onPress={openCalibrationModal}
+                      />
+                    </View>
                   </SettingRow>
 
                   <Divider />
@@ -652,6 +663,20 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     description={t(
                       "sleep-detection.modals.enableForSleepDetector.timeWindow.description"
                     )}
+                    onResetDefault={
+                      detector().activationWindow !== defaultDetector.activationWindow ||
+                      detector().activationWindowStart[0] !== defaultDetector.activationWindowStart[0] ||
+                      detector().activationWindowStart[1] !== defaultDetector.activationWindowStart[1] ||
+                      detector().activationWindowEnd[0] !== defaultDetector.activationWindowEnd[0] ||
+                      detector().activationWindowEnd[1] !== defaultDetector.activationWindowEnd[1]
+                        ? () =>
+                            updateAutomationConfig("SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR", {
+                              activationWindow: defaultDetector.activationWindow,
+                              activationWindowStart: [...defaultDetector.activationWindowStart],
+                              activationWindowEnd: [...defaultDetector.activationWindowEnd],
+                            })
+                        : undefined
+                    }
                     bottom={
                       <If when={detector().activationWindow}>
                         <View class="flex-row flex-wrap items-center gap-3 pt-1">
@@ -705,6 +730,12 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       onChange={(event) =>
                         updateAutomationConfig("SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR", {
                           activationWindow: event.checked,
+                          ...(event.checked
+                            ? {}
+                            : {
+                                activationWindowStart: [...defaultDetector.activationWindowStart],
+                                activationWindowEnd: [...defaultDetector.activationWindowEnd],
+                              }),
                         })
                       }
                     />
@@ -946,70 +977,6 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                   </SettingRow>
                 </Card>
               </View>
-
-              {/* Heart-Rate History Telemetry Card */}
-              <Card testID="sleep-detection-telemetry-card">
-                <CardHeader>
-                  <View class="flex-row flex-wrap items-center justify-between gap-2">
-                    <View class="min-w-0 flex-1 gap-0.5">
-                      <CardTitle>
-                        {t("sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title")}
-                      </CardTitle>
-                      <CardDescription>
-                        {t(
-                          "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.description"
-                        )}
-                      </CardDescription>
-                    </View>
-                    <Badge
-                      testID="sleep-detection-bpm-badge"
-                      icon="heart-pulse"
-                      tone={pulsoidHeartRate() !== null ? "primary" : "secondary"}
-                      label={
-                        pulsoidHeartRate() !== null
-                          ? `${pulsoidHeartRate()} ${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.unit")}`
-                          : t("comp.main-status-bar.inactive")
-                      }
-                    />
-                  </View>
-                </CardHeader>
-
-                <CardContent>
-                  <If
-                    when={hrChartData().length >= 2}
-                    else={
-                      <EmptyState
-                        testID="sleep-detection-hr-empty"
-                        icon="heart-pulse"
-                        title={t(
-                          "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title"
-                        )}
-                        description={t(
-                          "sleep-detection.modals.enableOnHeartRateCalmPeriod.notEnoughData"
-                        )}
-                      />
-                    }
-                  >
-                    <LineChart<HeartRateChartPoint>
-                      testID="sleep-detection-hr-chart"
-                      data={hrChartData()}
-                      x="t"
-                      y="bpm"
-                      area
-                      tone="primary"
-                      xFormat={(value) => {
-                        const idx = Math.round(value);
-                        const point = hrChartData()[idx];
-                        return point ? formatChartTime(point.timestamp) : "";
-                      }}
-                      yFormat={(value) => `${Math.round(value)}`}
-                      accessibilityLabel={t(
-                        "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title"
-                      )}
-                    />
-                  </If>
-                </CardContent>
-              </Card>
             </View>
           </If>
 
@@ -1025,23 +992,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 <SettingRow
                   testID="enable-row-at-time"
                   title={t("sleep-detection.enableAutomations.atTime")}
-                  description={t("sleep-detection.modals.enableAtTime.description")}
-                  bottom={
-                    <View class="flex-row items-center gap-3 rounded-(--radius) bg-surface-0 px-3 py-2">
-                      <Text class="text-(length:--type-xs) text-text-3">
-                        {t("sleep-detection.modals.enableAtTime.time")}
-                      </Text>
-                      <TimeInput
-                        testID="enable-at-time-input"
-                        accessibilityLabel={t("sleep-detection.enableAutomations.atTime")}
-                        value={enableAtTime().time ?? "23:00"}
-                        onChange={(event) =>
+                  description={
+                    enableAtTime().enabled && enableAtTime().time
+                      ? `${t("sleep-detection.modals.enableAtTime.time")}: ${enableAtTime().time}`
+                      : t("sleep-detection.modals.enableAtTime.description")
+                  }
+                  onResetDefault={
+                    enableAtTime().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_TIME.enabled ||
+                    enableAtTime().time !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_TIME.time
+                      ? () =>
                           updateAutomationConfig("SLEEP_MODE_ENABLE_AT_TIME", {
-                            time: event.value,
+                            enabled: AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_TIME.enabled,
+                            time: AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_TIME.time,
                           })
-                        }
-                      />
-                    </View>
+                      : undefined
                   }
                 >
                   <Switch
@@ -1056,6 +1022,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={enableAtTime().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <SettingRow compact title={t("sleep-detection.modals.enableAtTime.time")}>
+                      <TimeInput
+                        testID="enable-at-time-input"
+                        accessibilityLabel={t("sleep-detection.enableAutomations.atTime")}
+                        value={enableAtTime().time ?? "23:00"}
+                        onChange={(event) =>
+                          updateAutomationConfig("SLEEP_MODE_ENABLE_AT_TIME", {
+                            time: event.value,
+                          })
+                        }
+                      />
+                    </SettingRow>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1068,60 +1050,25 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     })
                   )}
                   description={t("sleep-detection.modals.enableAtBatteryPercentage.whenA")}
-                  bottom={
-                    <View class="flex-row flex-wrap items-center gap-4 rounded-(--radius) bg-surface-0 px-3 py-2">
-                      <Checkbox
-                        testID="enable-battery-controller-cb"
-                        label={t("sleep-detection.modals.enableAtBatteryPercentage.Controller")}
-                        checked={enableAtBattery().triggerClasses.includes("Controller")}
-                        onChange={(event) =>
+                  onResetDefault={
+                    enableAtBattery().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE.enabled ||
+                    enableAtBattery().threshold !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE.threshold
+                      ? () =>
                           updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
-                            triggerClasses: toggleDeviceClass(
-                              enableAtBattery().triggerClasses,
-                              "Controller",
-                              event.checked
-                            ),
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE
+                                .enabled,
+                            threshold:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE
+                                .threshold,
+                            triggerClasses: [
+                              ...AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE
+                                .triggerClasses,
+                            ],
                           })
-                        }
-                      />
-                      <Checkbox
-                        testID="enable-battery-tracker-cb"
-                        label={t("sleep-detection.modals.enableAtBatteryPercentage.GenericTracker")}
-                        checked={enableAtBattery().triggerClasses.includes("GenericTracker")}
-                        onChange={(event) =>
-                          updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
-                            triggerClasses: toggleDeviceClass(
-                              enableAtBattery().triggerClasses,
-                              "GenericTracker",
-                              event.checked
-                            ),
-                          })
-                        }
-                      />
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-(length:--type-xs) text-text-3">
-                          {t("sleep-detection.modals.enableAtBatteryPercentage.fallsBelow")}
-                        </Text>
-                        <NumberInput
-                          testID="enable-battery-threshold-input"
-                          accessibilityLabel={t(
-                            "sleep-detection.modals.enableAtBatteryPercentage.fallsBelow"
-                          )}
-                          class="w-28"
-                          min={5}
-                          max={95}
-                          step={5}
-                          value={enableAtBattery().threshold}
-                          onChange={(event) => {
-                            if (event.value !== null && Number.isFinite(event.value)) {
-                              updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
-                                threshold: Math.max(5, Math.min(95, Math.round(event.value))),
-                              });
-                            }
-                          }}
-                        />
-                      </View>
-                    </View>
+                      : undefined
                   }
                 >
                   <Switch
@@ -1139,6 +1086,70 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={enableAtBattery().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <View class="px-4 py-2.5 gap-3">
+                      <View class="flex-row flex-wrap items-center gap-4">
+                        <Checkbox
+                          testID="enable-battery-controller-cb"
+                          label={t("sleep-detection.modals.enableAtBatteryPercentage.Controller")}
+                          checked={enableAtBattery().triggerClasses.includes("Controller")}
+                          onChange={(event) =>
+                            updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
+                              triggerClasses: toggleDeviceClass(
+                                enableAtBattery().triggerClasses,
+                                "Controller",
+                                event.checked
+                              ),
+                            })
+                          }
+                        />
+                        <Checkbox
+                          testID="enable-battery-tracker-cb"
+                          label={t("sleep-detection.modals.enableAtBatteryPercentage.GenericTracker")}
+                          checked={enableAtBattery().triggerClasses.includes("GenericTracker")}
+                          onChange={(event) =>
+                            updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
+                              triggerClasses: toggleDeviceClass(
+                                enableAtBattery().triggerClasses,
+                                "GenericTracker",
+                                event.checked
+                              ),
+                            })
+                          }
+                        />
+                      </View>
+                      <View class="flex-row items-center gap-3">
+                        <Text class="text-(length:--type-xs) text-text-3">
+                          {t("sleep-detection.modals.enableAtBatteryPercentage.fallsBelow")}
+                        </Text>
+                        <View class="flex-1 max-w-64">
+                          <Slider
+                            testID="enable-battery-threshold-input"
+                            accessibilityLabel={t(
+                              "sleep-detection.modals.enableAtBatteryPercentage.fallsBelow"
+                            )}
+                            min={5}
+                            max={95}
+                            step={1}
+                            value={enableAtBattery().threshold}
+                            onChange={(event) => {
+                              const raw = Array.isArray(event.value) ? event.value[0] : event.value;
+                              if (Number.isFinite(raw)) {
+                                updateAutomationConfig("SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE", {
+                                  threshold: Math.max(5, Math.min(95, Math.round(raw))),
+                                });
+                              }
+                            }}
+                          />
+                        </View>
+                        <Text class="w-11 text-right font-mono text-(length:--type-xs) tabular-nums text-foreground">
+                          {`${enableAtBattery().threshold}%`}
+                        </Text>
+                      </View>
+                    </View>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1146,6 +1157,17 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 <SettingRow
                   testID="enable-row-controllers-off"
                   title={t("sleep-detection.enableAutomations.onControllersPoweredOff.title")}
+                  onResetDefault={
+                    enableControllersOff().enabled !==
+                    AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_CONTROLLERS_POWERED_OFF.enabled
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_ENABLE_ON_CONTROLLERS_POWERED_OFF", {
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT
+                                .SLEEP_MODE_ENABLE_ON_CONTROLLERS_POWERED_OFF.enabled,
+                          })
+                      : undefined
+                  }
                 >
                   <Switch
                     testID="enable-controllers-off-switch"
@@ -1162,7 +1184,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 </SettingRow>
 
                 <If when={controllerBatteryConflict()}>
-                  <View class="px-3 pb-3">
+                  <View class="px-4 pb-3">
                     <Alert
                       tone="warning"
                       title={t(
@@ -1175,7 +1197,9 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          label={t("comp.dashboard-navbar.powerAutomations")}
+                          label={t(
+                            "sleep-detection.enableAutomations.onControllersPoweredOff.batteryLevelAutomationConflict.action"
+                          )}
                           onPress={() => navigate("powerAutomations")}
                         />
                       }
@@ -1192,73 +1216,29 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                   description={stripMarkup(
                     t("sleep-detection.enableAutomations.onHeartRateCalmPeriod.description")
                   )}
-                  bottom={
-                    <View class="flex-row flex-wrap items-center gap-4 rounded-(--radius) bg-surface-0 px-3 py-2.5">
-                      <Field label={t("sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.title")}>
-                        <NumberInput
-                          testID="enable-hr-bpm-input"
-                          accessibilityLabel={t(
-                            "sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.title"
-                          )}
-                          class="w-32"
-                          min={30}
-                          max={160}
-                          step={1}
-                          value={enableHrCalm().heartRateThreshold}
-                          onChange={(event) => {
-                            if (event.value !== null && Number.isFinite(event.value)) {
-                              updateAutomationConfig("SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD", {
-                                heartRateThreshold: Math.max(
-                                  30,
-                                  Math.min(160, Math.round(event.value))
-                                ),
-                              });
-                            }
-                          }}
-                        />
-                      </Field>
-
-                      <Field
-                        label={`${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.title")} (${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.unit")})`}
-                      >
-                        <NumberInput
-                          testID="enable-hr-duration-input"
-                          accessibilityLabel={t(
-                            "sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.title"
-                          )}
-                          class="w-32"
-                          min={1}
-                          max={120}
-                          step={1}
-                          value={Math.max(1, Math.round(enableHrCalm().periodDuration / 60_000))}
-                          onChange={(event) => {
-                            if (event.value !== null && Number.isFinite(event.value)) {
-                              const mins = Math.max(1, Math.min(120, Math.round(event.value)));
-                              updateAutomationConfig("SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD", {
-                                periodDuration: mins * 60_000,
-                              });
-                            }
-                          }}
-                        />
-                      </Field>
-
-                      <View class="flex-row items-center gap-2 self-end pb-1">
-                        <Badge
-                          tone={pulsoidConnected() ? "success" : "secondary"}
-                          label={
-                            pulsoidConnected()
-                              ? t("comp.main-status-bar.active")
-                              : t("comp.main-status-bar.inactive")
-                          }
-                        />
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          label={t("comp.dashboard-navbar.settings.integrations")}
-                          onPress={() => navigate("settingsIntegrations")}
-                        />
-                      </View>
-                    </View>
+                  onResetDefault={
+                    enableHrCalm().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                        .enabled ||
+                    enableHrCalm().heartRateThreshold !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                        .heartRateThreshold ||
+                    enableHrCalm().periodDuration !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                        .periodDuration
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD", {
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                                .enabled,
+                            heartRateThreshold:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                                .heartRateThreshold,
+                            periodDuration:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD
+                                .periodDuration,
+                          })
+                      : undefined
                   }
                 >
                   <Switch
@@ -1274,6 +1254,177 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={enableHrCalm().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <View class="px-4 py-3 gap-3">
+                      <View class="flex-row items-center justify-between gap-3">
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class="text-(length:--type-sm) text-foreground">
+                            {t("sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.title")}
+                          </Text>
+                          <Text class="text-(length:--type-xs) text-muted-foreground">
+                            {t(
+                              "sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.description"
+                            )}
+                          </Text>
+                        </View>
+                        <View class="flex-row items-center gap-2 w-56 shrink-0">
+                          <View class="flex-1 min-w-0">
+                            <Slider
+                              testID="enable-hr-bpm-input"
+                              accessibilityLabel={t(
+                                "sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.title"
+                              )}
+                              min={20}
+                              max={100}
+                              step={1}
+                              value={Math.max(20, Math.min(100, enableHrCalm().heartRateThreshold))}
+                              onChange={(event) => {
+                                const raw = Array.isArray(event.value) ? event.value[0] : event.value;
+                                if (Number.isFinite(raw)) {
+                                  updateAutomationConfig(
+                                    "SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD",
+                                    {
+                                      heartRateThreshold: Math.max(
+                                        20,
+                                        Math.min(100, Math.round(raw))
+                                      ),
+                                    }
+                                  );
+                                }
+                              }}
+                            />
+                          </View>
+                          <Text class="w-16 text-right font-mono text-(length:--type-xs) tabular-nums text-foreground">
+                            {`${enableHrCalm().heartRateThreshold} ${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.unit")}`}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View class="flex-row items-center justify-between gap-3">
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class="text-(length:--type-sm) text-foreground">
+                            {t("sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.title")}
+                          </Text>
+                          <Text class="text-(length:--type-xs) text-muted-foreground">
+                            {t(
+                              "sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.description"
+                            )}
+                          </Text>
+                        </View>
+                        <View class="flex-row items-center gap-2 w-56 shrink-0">
+                          <View class="flex-1 min-w-0">
+                            <Slider
+                              testID="enable-hr-duration-input"
+                              accessibilityLabel={t(
+                                "sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.title"
+                              )}
+                              min={1}
+                              max={60}
+                              step={1}
+                              value={Math.max(
+                                1,
+                                Math.min(60, Math.round(enableHrCalm().periodDuration / 60_000))
+                              )}
+                              onChange={(event) => {
+                                const raw = Array.isArray(event.value) ? event.value[0] : event.value;
+                                if (Number.isFinite(raw)) {
+                                  const mins = Math.max(1, Math.min(60, Math.round(raw)));
+                                  updateAutomationConfig(
+                                    "SLEEP_MODE_ENABLE_ON_HEART_RATE_CALM_PERIOD",
+                                    {
+                                      periodDuration: mins * 60_000,
+                                    }
+                                  );
+                                }
+                              }}
+                            />
+                          </View>
+                          <Text class="w-16 text-right font-mono text-(length:--type-xs) tabular-nums text-foreground">
+                            {`${Math.max(1, Math.round(enableHrCalm().periodDuration / 60_000))} ${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.duration.unit")}`}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View class="flex-row flex-wrap items-center justify-between gap-2 pt-1">
+                        <View class="flex-row items-center gap-2">
+                          <Badge
+                            testID="sleep-detection-bpm-badge"
+                            icon="heart-pulse"
+                            tone={pulsoidHeartRate() !== null ? "primary" : "secondary"}
+                            label={
+                              pulsoidHeartRate() !== null
+                                ? `${pulsoidHeartRate()} ${t("sleep-detection.modals.enableOnHeartRateCalmPeriod.bpm.unit")}`
+                                : pulsoidConnected()
+                                  ? t("comp.main-status-bar.active")
+                                  : t("comp.main-status-bar.inactive")
+                            }
+                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            label={t("comp.dashboard-navbar.settings.integrations")}
+                            onPress={() => navigate("settingsIntegrations")}
+                          />
+                        </View>
+                        <Button
+                          testID="sleep-detection-toggle-hr-history-btn"
+                          size="sm"
+                          variant="secondary"
+                          icon="activity"
+                          label={
+                            showHrHistory()
+                              ? t(
+                                  "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.actionHide"
+                                )
+                              : t(
+                                  "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.actionShow"
+                                )
+                          }
+                          onPress={() => showHrHistory.update((v) => !v)}
+                        />
+                      </View>
+
+                      <If when={showHrHistory()}>
+                        <View testID="sleep-detection-telemetry-card" class="pt-1">
+                          <If
+                            when={hrChartData().length >= 2}
+                            else={
+                              <EmptyState
+                                testID="sleep-detection-hr-empty"
+                                icon="heart-pulse"
+                                title={t(
+                                  "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title"
+                                )}
+                                description={t(
+                                  "sleep-detection.modals.enableOnHeartRateCalmPeriod.notEnoughData"
+                                )}
+                              />
+                            }
+                          >
+                            <LineChart<HeartRateChartPoint>
+                              testID="sleep-detection-hr-chart"
+                              data={hrChartData()}
+                              x="t"
+                              y="bpm"
+                              area
+                              tone="primary"
+                              xFormat={(value) => {
+                                const idx = Math.round(value);
+                                const point = hrChartData()[idx];
+                                return point ? formatChartTime(point.timestamp) : "";
+                              }}
+                              yFormat={(value) => `${Math.round(value)}`}
+                              accessibilityLabel={t(
+                                "sleep-detection.modals.enableOnHeartRateCalmPeriod.viewHistory.title"
+                              )}
+                            />
+                          </If>
+                        </View>
+                      </If>
+                    </View>
+                  </SettingRowGroup>
+                </If>
               </Card>
             </View>
           </If>
@@ -1290,23 +1441,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 <SettingRow
                   testID="disable-row-at-time"
                   title={t("sleep-detection.disableAutomations.atTime")}
-                  description={t("sleep-detection.modals.disableAtTime.description")}
-                  bottom={
-                    <View class="flex-row items-center gap-3 rounded-(--radius) bg-surface-0 px-3 py-2">
-                      <Text class="text-(length:--type-xs) text-text-3">
-                        {t("sleep-detection.modals.disableAtTime.time")}
-                      </Text>
-                      <TimeInput
-                        testID="disable-at-time-input"
-                        accessibilityLabel={t("sleep-detection.disableAutomations.atTime")}
-                        value={disableAtTime().time ?? "07:00"}
-                        onChange={(event) =>
+                  description={
+                    disableAtTime().enabled && disableAtTime().time
+                      ? `${t("sleep-detection.modals.disableAtTime.time")}: ${disableAtTime().time}`
+                      : t("sleep-detection.modals.disableAtTime.description")
+                  }
+                  onResetDefault={
+                    disableAtTime().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AT_TIME.enabled ||
+                    disableAtTime().time !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AT_TIME.time
+                      ? () =>
                           updateAutomationConfig("SLEEP_MODE_DISABLE_AT_TIME", {
-                            time: event.value,
+                            enabled: AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AT_TIME.enabled,
+                            time: AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AT_TIME.time,
                           })
-                        }
-                      />
-                    </View>
+                      : undefined
                   }
                 >
                   <Switch
@@ -1321,6 +1471,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={disableAtTime().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <SettingRow compact title={t("sleep-detection.modals.disableAtTime.time")}>
+                      <TimeInput
+                        testID="disable-at-time-input"
+                        accessibilityLabel={t("sleep-detection.disableAutomations.atTime")}
+                        value={disableAtTime().time ?? "07:00"}
+                        onChange={(event) =>
+                          updateAutomationConfig("SLEEP_MODE_DISABLE_AT_TIME", {
+                            time: event.value,
+                          })
+                        }
+                      />
+                    </SettingRow>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1333,22 +1499,19 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                       ? formatDurationSummary(disableAfterTime().duration)
                       : t("sleep-detection.modals.disableAfterTime.description")
                   }
-                  bottom={
-                    <View class="flex-row flex-wrap items-center gap-3 rounded-(--radius) bg-surface-0 px-3 py-2">
-                      <Text class="text-(length:--type-xs) text-text-3">
-                        {t("sleep-detection.modals.disableAfterTime.time")}
-                      </Text>
-                      <TimeInput
-                        testID="disable-after-time-input"
-                        accessibilityLabel={t("sleep-detection.modals.disableAfterTime.time")}
-                        value={disableAfterTime().duration ?? "08:00"}
-                        onChange={(event) =>
+                  onResetDefault={
+                    disableAfterTime().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AFTER_TIME.enabled ||
+                    disableAfterTime().duration !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AFTER_TIME.duration
+                      ? () =>
                           updateAutomationConfig("SLEEP_MODE_DISABLE_AFTER_TIME", {
-                            duration: event.value,
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AFTER_TIME.enabled,
+                            duration:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_AFTER_TIME.duration,
                           })
-                        }
-                      />
-                    </View>
+                      : undefined
                   }
                 >
                   <Switch
@@ -1363,6 +1526,22 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={disableAfterTime().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <SettingRow compact title={t("sleep-detection.modals.disableAfterTime.time")}>
+                      <TimeInput
+                        testID="disable-after-time-input"
+                        accessibilityLabel={t("sleep-detection.modals.disableAfterTime.time")}
+                        value={disableAfterTime().duration ?? "08:00"}
+                        onChange={(event) =>
+                          updateAutomationConfig("SLEEP_MODE_DISABLE_AFTER_TIME", {
+                            duration: event.value,
+                          })
+                        }
+                      />
+                    </SettingRow>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1371,8 +1550,36 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                   testID="disable-row-device-poweron"
                   title={t("sleep-detection.disableAutomations.onDevicePowerOn")}
                   description={t("sleep-detection.modals.disableOnDevicePowerOn.whenTurningOn")}
-                  bottom={
-                    <View class="flex-row flex-wrap items-center gap-4 rounded-(--radius) bg-surface-0 px-3 py-2">
+                  onResetDefault={
+                    disableDevicePowerOn().enabled !==
+                    AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON.enabled
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON", {
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON
+                                .enabled,
+                            triggerClasses: [
+                              ...AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON
+                                .triggerClasses,
+                            ],
+                          })
+                      : undefined
+                  }
+                >
+                  <Switch
+                    testID="disable-device-poweron-switch"
+                    accessibilityLabel={t("sleep-detection.disableAutomations.onDevicePowerOn")}
+                    checked={disableDevicePowerOn().enabled}
+                    onChange={(event) =>
+                      updateAutomationConfig("SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON", {
+                        enabled: event.checked,
+                      })
+                    }
+                  />
+                </SettingRow>
+                <If when={disableDevicePowerOn().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <View class="flex-row flex-wrap items-center gap-4 px-4 py-2.5">
                       <Checkbox
                         testID="disable-poweron-controller-cb"
                         label={t("sleep-detection.modals.disableOnDevicePowerOn.Controller")}
@@ -1402,19 +1609,8 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                         }
                       />
                     </View>
-                  }
-                >
-                  <Switch
-                    testID="disable-device-poweron-switch"
-                    accessibilityLabel={t("sleep-detection.disableAutomations.onDevicePowerOn")}
-                    checked={disableDevicePowerOn().enabled}
-                    onChange={(event) =>
-                      updateAutomationConfig("SLEEP_MODE_DISABLE_ON_DEVICE_POWER_ON", {
-                        enabled: event.checked,
-                      })
-                    }
-                  />
-                </SettingRow>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1422,14 +1618,25 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                 <SettingRow
                   testID="disable-row-steamvr-stop"
                   title={t("sleep-detection.disableAutomations.onSteamVRStop")}
+                  onResetDefault={
+                    steamvrStatusConfig().disableOnSteamVRStop !==
+                    AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS
+                      .disableOnSteamVRStop
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS", {
+                            disableOnSteamVRStop:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS
+                                .disableOnSteamVRStop,
+                          })
+                      : undefined
+                  }
                 >
                   <Switch
                     testID="disable-steamvr-stop-switch"
                     accessibilityLabel={t("sleep-detection.disableAutomations.onSteamVRStop")}
-                    checked={steamvrStatusConfig().enabled && steamvrStatusConfig().disableOnSteamVRStop}
+                    checked={steamvrStatusConfig().disableOnSteamVRStop}
                     onChange={(event) =>
                       updateAutomationConfig("SLEEP_MODE_CHANGE_ON_STEAMVR_STATUS", {
-                        enabled: event.checked,
                         disableOnSteamVRStop: event.checked,
                       })
                     }
@@ -1443,31 +1650,21 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                   testID="disable-row-upright-pose"
                   title={t("sleep-detection.disableAutomations.onUprightPose")}
                   description={t("sleep-detection.modals.disableForUprightPose.description")}
-                  bottom={
-                    <View class="flex-row items-center gap-3 rounded-(--radius) bg-surface-0 px-3 py-2">
-                      <Text class="text-(length:--type-xs) text-text-3">
-                        {`${t("sleep-detection.modals.disableForUprightPose.duration.title")} (${t("shared.time.seconds")})`}
-                      </Text>
-                      <NumberInput
-                        testID="disable-upright-duration-input"
-                        accessibilityLabel={t(
-                          "sleep-detection.modals.disableForUprightPose.duration.title"
-                        )}
-                        class="w-32"
-                        min={1}
-                        max={60}
-                        step={1}
-                        value={Math.max(1, Math.round(disableUprightPose().duration / 1000))}
-                        onChange={(event) => {
-                          if (event.value !== null && Number.isFinite(event.value)) {
-                            const sec = Math.max(1, Math.min(60, Math.round(event.value)));
-                            updateAutomationConfig("SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE", {
-                              duration: sec * 1000,
-                            });
-                          }
-                        }}
-                      />
-                    </View>
+                  onResetDefault={
+                    disableUprightPose().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE.enabled ||
+                    disableUprightPose().duration !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE.duration
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE", {
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE
+                                .enabled,
+                            duration:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE
+                                .duration,
+                          })
+                      : undefined
                   }
                 >
                   <Switch
@@ -1481,6 +1678,47 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                     }
                   />
                 </SettingRow>
+                <If when={disableUprightPose().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <SettingRow
+                      compact
+                      title={t("sleep-detection.modals.disableForUprightPose.duration.title")}
+                      description={t(
+                        "sleep-detection.modals.disableForUprightPose.duration.description"
+                      )}
+                    >
+                      <View class="flex-row items-center gap-2 w-52">
+                        <View class="flex-1 min-w-0">
+                          <Slider
+                            testID="disable-upright-duration-input"
+                            accessibilityLabel={t(
+                              "sleep-detection.modals.disableForUprightPose.duration.title"
+                            )}
+                            min={1}
+                            max={59}
+                            step={1}
+                            value={Math.max(
+                              1,
+                              Math.min(59, Math.round(disableUprightPose().duration / 1000))
+                            )}
+                            onChange={(event) => {
+                              const raw = Array.isArray(event.value) ? event.value[0] : event.value;
+                              if (Number.isFinite(raw)) {
+                                const sec = Math.max(1, Math.min(59, Math.round(raw)));
+                                updateAutomationConfig("SLEEP_MODE_DISABLE_ON_SIDE_FRONT_POSE", {
+                                  duration: sec * 1000,
+                                });
+                              }
+                            }}
+                          />
+                        </View>
+                        <Text class="w-16 text-right font-mono text-(length:--type-xs) tabular-nums text-foreground">
+                          {`${Math.max(1, Math.round(disableUprightPose().duration / 1000))} ${t("shared.time.seconds")}`}
+                        </Text>
+                      </View>
+                    </SettingRow>
+                  </SettingRowGroup>
+                </If>
 
                 <Divider />
 
@@ -1489,15 +1727,58 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                   testID="disable-row-player-joinleave"
                   title={t("sleep-detection.disableAutomations.onPlayerJoinOrLeave")}
                   description={t("sleep-detection.modals.disableForPlayerJoinLeave.description")}
-                  bottom={
-                    <View class="gap-3 rounded-(--radius) bg-surface-0 p-3">
-                      <View class="flex-row flex-wrap items-center gap-4">
-                        <Field
-                          class="min-w-44 flex-1"
-                          label={t("sleep-detection.modals.disableForPlayerJoinLeave.onJoin.title")}
+                  onResetDefault={
+                    disablePlayerJoinLeave().enabled !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                        .enabled ||
+                    disablePlayerJoinLeave().joinMode !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                        .joinMode ||
+                    disablePlayerJoinLeave().leaveMode !==
+                      AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE.leaveMode
+                      ? () =>
+                          updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
+                            enabled:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                                .enabled,
+                            joinMode:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                                .joinMode,
+                            leaveMode:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                                .leaveMode,
+                            onlyWhenPreviouslyAlone:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                                .onlyWhenPreviouslyAlone,
+                            onlyWhenLeftAlone:
+                              AUTOMATION_CONFIGS_DEFAULT.SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE
+                                .onlyWhenLeftAlone,
+                          })
+                      : undefined
+                  }
+                >
+                  <Switch
+                    testID="disable-player-joinleave-switch"
+                    accessibilityLabel={t("sleep-detection.disableAutomations.onPlayerJoinOrLeave")}
+                    checked={disablePlayerJoinLeave().enabled}
+                    onChange={(event) =>
+                      updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
+                        enabled: event.checked,
+                      })
+                    }
+                  />
+                </SettingRow>
+                <If when={disablePlayerJoinLeave().enabled}>
+                  <SettingRowGroup class="mb-2">
+                    <View class="gap-3 p-3">
+                      <View class="rounded-(--radius) bg-surface-1 overflow-hidden">
+                        <SettingRow
+                          compact
+                          title={t("sleep-detection.modals.disableForPlayerJoinLeave.onJoin.title")}
                         >
                           <Select
                             testID="disable-player-join-mode"
+                            class="w-48"
                             accessibilityLabel={t(
                               "sleep-detection.modals.disableForPlayerJoinLeave.onJoin.title"
                             )}
@@ -1515,14 +1796,40 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                               }
                             }}
                           />
-                        </Field>
+                        </SettingRow>
+                        <Divider />
+                        <SettingRow
+                          compact
+                          title={t(
+                            "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.title"
+                          )}
+                          description={t(
+                            "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.description"
+                          )}
+                        >
+                          <Switch
+                            testID="disable-player-previously-alone-switch"
+                            accessibilityLabel={t(
+                              "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.title"
+                            )}
+                            checked={disablePlayerJoinLeave().onlyWhenPreviouslyAlone}
+                            onChange={(event) =>
+                              updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
+                                onlyWhenPreviouslyAlone: event.checked,
+                              })
+                            }
+                          />
+                        </SettingRow>
+                      </View>
 
-                        <Field
-                          class="min-w-44 flex-1"
-                          label={t("sleep-detection.modals.disableForPlayerJoinLeave.onLeave.title")}
+                      <View class="rounded-(--radius) bg-surface-1 overflow-hidden">
+                        <SettingRow
+                          compact
+                          title={t("sleep-detection.modals.disableForPlayerJoinLeave.onLeave.title")}
                         >
                           <Select
                             testID="disable-player-leave-mode"
+                            class="w-48"
                             accessibilityLabel={t(
                               "sleep-detection.modals.disableForPlayerJoinLeave.onLeave.title"
                             )}
@@ -1540,58 +1847,34 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                               }
                             }}
                           />
-                        </Field>
-                      </View>
-
-                      <SettingRow
-                        compact
-                        title={t(
-                          "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.title"
-                        )}
-                        description={t(
-                          "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.description"
-                        )}
-                      >
-                        <Switch
-                          testID="disable-player-previously-alone-switch"
-                          accessibilityLabel={t(
-                            "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenPreviouslyAlone.title"
-                          )}
-                          checked={disablePlayerJoinLeave().onlyWhenPreviouslyAlone}
-                          onChange={(event) =>
-                            updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
-                              onlyWhenPreviouslyAlone: event.checked,
-                            })
-                          }
-                        />
-                      </SettingRow>
-
-                      <SettingRow
-                        compact
-                        title={t(
-                          "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenLeftAlone.title"
-                        )}
-                        description={t(
-                          "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenLeftAlone.description"
-                        )}
-                      >
-                        <Switch
-                          testID="disable-player-left-alone-switch"
-                          accessibilityLabel={t(
+                        </SettingRow>
+                        <Divider />
+                        <SettingRow
+                          compact
+                          title={t(
                             "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenLeftAlone.title"
                           )}
-                          checked={disablePlayerJoinLeave().onlyWhenLeftAlone}
-                          onChange={(event) =>
-                            updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
-                              onlyWhenLeftAlone: event.checked,
-                            })
-                          }
-                        />
-                      </SettingRow>
+                          description={t(
+                            "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenLeftAlone.description"
+                          )}
+                        >
+                          <Switch
+                            testID="disable-player-left-alone-switch"
+                            accessibilityLabel={t(
+                              "sleep-detection.modals.disableForPlayerJoinLeave.onlyWhenLeftAlone.title"
+                            )}
+                            checked={disablePlayerJoinLeave().onlyWhenLeftAlone}
+                            onChange={(event) =>
+                              updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
+                                onlyWhenLeftAlone: event.checked,
+                              })
+                            }
+                          />
+                        </SettingRow>
+                      </View>
 
                       {/* VRChat Friend Whitelist / Blacklist Picker */}
                       <If when={usesPlayerList()}>
-                        <Divider />
                         <View testID="disable-player-list-section" class="gap-2.5 pt-1">
                           <View class="flex-row flex-wrap items-center justify-between gap-2">
                             <View class="flex-row items-center gap-2">
@@ -1696,19 +1979,8 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
                         </View>
                       </If>
                     </View>
-                  }
-                >
-                  <Switch
-                    testID="disable-player-joinleave-switch"
-                    accessibilityLabel={t("sleep-detection.disableAutomations.onPlayerJoinOrLeave")}
-                    checked={disablePlayerJoinLeave().enabled}
-                    onChange={(event) =>
-                      updateAutomationConfig("SLEEP_MODE_DISABLE_ON_PLAYER_JOIN_OR_LEAVE", {
-                        enabled: event.checked,
-                      })
-                    }
-                  />
-                </SettingRow>
+                  </SettingRowGroup>
+                </If>
               </Card>
             </View>
           </If>

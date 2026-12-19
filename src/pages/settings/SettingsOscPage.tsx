@@ -1,44 +1,75 @@
-import { computed, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
-import type { OSCTarget } from "../../models";
+import { APP_SETTINGS_DEFAULT, type OSCTarget } from "../../models";
 import {
   appSettings,
   invokeCore,
-  oscQueryServerAddress,
-  oscServerAddress,
-  oscServerRunning,
   oscVrchatAddress,
   updateAppSettings,
 } from "../../services";
 import {
   Alert,
-  Badge,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Checkbox,
   Divider,
-  Field,
+  Icon,
   Input,
   NumberInput,
   Pane,
-  SectionHeader,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Spinner,
   Switch,
+  Tooltip,
 } from "../../ui";
 import type { SettingsPageProps } from "./shared";
 
-type ValidationState = "valid" | "invalid" | "validating";
+type FieldValidationState = "valid" | "invalid" | "validating";
+
+function parsePortFromAddress(address: string | null | undefined): number | null {
+  if (!address) return null;
+  const trimmed = address.trim();
+  const colonIdx = trimmed.lastIndexOf(":");
+  if (colonIdx === -1) return null;
+  const parsed = Number.parseInt(trimmed.slice(colonIdx + 1), 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
+}
+
+function isValidPort(port: number | null): port is number {
+  return port !== null && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
 
 export function SettingsOscPage(_props: SettingsPageProps) {
-  const hostDraft = signal(appSettings().oscCustomTargetHost);
-  const portDraft = signal<number | null>(appSettings().oscCustomTargetPort);
-  const validationState = signal<ValidationState>("valid");
-  const validationError = signal<string | null>(null);
-  let validationSeq = 0;
+  const defaults = APP_SETTINGS_DEFAULT;
+
+  const hostDraft = signal<string | null>(null);
+  const portDraft = signal<number | null | undefined>(undefined);
+  const hostValidation = signal<FieldValidationState>("valid");
+  const portValidation = signal<FieldValidationState>("valid");
+
+  let disposed = false;
+  let hostValidationGen = 0;
+  let hostDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let portDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const hostValue = computed(() => hostDraft() ?? appSettings().oscCustomTargetHost);
+  const portValue = computed<number | null>(() =>
+    portDraft() !== undefined ? portDraft()! : appSettings().oscCustomTargetPort
+  );
+
+  effect(() => {
+    cleanup(() => {
+      disposed = true;
+      if (hostDebounceTimer !== null) {
+        clearTimeout(hostDebounceTimer);
+        hostDebounceTimer = null;
+      }
+      if (portDebounceTimer !== null) {
+        clearTimeout(portDebounceTimer);
+        portDebounceTimer = null;
+      }
+    });
+  });
 
   const isTargetEnabled = (target: OSCTarget): boolean =>
     appSettings().oscTargets.includes(target);
@@ -53,81 +84,294 @@ export function SettingsOscPage(_props: SettingsPageProps) {
 
   const showVrcDuplicateWarning = computed(() => {
     const settings = appSettings();
-    if (!settings.oscTargets.includes("VRCHAT_OSCQUERY") || !settings.oscTargets.includes("CUSTOM")) {
+    if (
+      !settings.oscTargets.includes("VRCHAT_OSCQUERY") ||
+      !settings.oscTargets.includes("CUSTOM")
+    ) {
       return false;
     }
     const host = settings.oscCustomTargetHost.trim().toLowerCase();
-    return (host === "127.0.0.1" || host === "localhost") && settings.oscCustomTargetPort === 9000;
+    if (host !== "127.0.0.1" && host !== "localhost") {
+      return false;
+    }
+    const vrcPort = parsePortFromAddress(oscVrchatAddress());
+    if (vrcPort === null) return false;
+    return vrcPort === settings.oscCustomTargetPort;
   });
 
-  const validateAndPersistCustomTarget = async (host: string, port: number | null) => {
-    const seq = ++validationSeq;
-    const trimmedHost = host.trim();
-    if (!trimmedHost) {
-      validationState.set("invalid");
-      validationError.set(t("settings.osc.targets.custom.host.validation.invalid"));
-      return;
-    }
-    if (port === null || !Number.isInteger(port) || port < 1 || port > 65535) {
-      validationState.set("invalid");
-      validationError.set(t("settings.osc.targets.custom.port.validation.invalid"));
-      return;
-    }
+  const validateHost = async (rawHost: string) => {
+    const gen = ++hostValidationGen;
+    const trimmed = rawHost.trim();
+    const valid =
+      trimmed.length > 0 &&
+      (await invokeCore<boolean>("osc_valid_addr", { addr: `${trimmed}:1` }).catch(() => false));
+    if (disposed || gen !== hostValidationGen) return;
 
-    validationState.set("validating");
-    validationError.set(null);
-    const addr = `${trimmedHost}:${port}`;
-    try {
-      const ok = Boolean(await invokeCore<boolean>("osc_valid_addr", { addr }));
-      if (seq !== validationSeq) return;
-      if (ok) {
-        validationState.set("valid");
-        validationError.set(null);
-        updateAppSettings({
-          oscCustomTargetHost: trimmedHost,
-          oscCustomTargetPort: port,
-        });
-      } else {
-        validationState.set("invalid");
-        validationError.set(t("settings.osc.targets.custom.host.validation.invalid"));
+    if (valid) {
+      hostValidation.set("valid");
+      updateAppSettings({ oscCustomTargetHost: trimmed });
+      if (hostDraft() === rawHost) {
+        hostDraft.set(null);
       }
-    } catch {
-      if (seq !== validationSeq) return;
-      validationState.set("invalid");
-      validationError.set(t("settings.osc.targets.custom.host.validation.invalid"));
+    } else {
+      setTargetEnabled("CUSTOM", false);
+      hostValidation.set("invalid");
     }
   };
 
-  return (
-    <Pane scrollable testID="settings-osc-page">
-      <SectionHeader
-        title={t("settings.osc.title")}
-        description={t("settings.osc.description")}
-        icon="radio"
-        badge={
-          <Badge
-            testID="osc-server-status-badge"
-            label={
-              oscServerRunning()
-                ? t("settings.troubleshooting.status.steamvr.INITIALIZED")
-                : t("settings.troubleshooting.status.osc.off")
-            }
-            tone={oscServerRunning() ? "success" : "secondary"}
-            icon={oscServerRunning() ? "wifi" : "wifi-off"}
-          />
-        }
-      />
+  const handleHostChange = (value: string) => {
+    hostDraft.set(value);
+    hostValidationGen += 1;
+    hostValidation.set("validating");
+    if (hostDebounceTimer !== null) clearTimeout(hostDebounceTimer);
+    hostDebounceTimer = setTimeout(() => {
+      hostDebounceTimer = null;
+      void validateHost(value);
+    }, 500);
+  };
 
-      <Card testID="osc-server-card">
-        <CardHeader>
-          <CardTitle>{t("settings.osc.advanced.title")}</CardTitle>
-          <CardDescription>{t("settings.osc.advanced.oscServerEnabled.description")}</CardDescription>
-        </CardHeader>
-        <CardContent>
+  const handleHostReset = () => {
+    if (hostDebounceTimer !== null) {
+      clearTimeout(hostDebounceTimer);
+      hostDebounceTimer = null;
+    }
+    hostValidationGen += 1;
+    hostDraft.set(null);
+    hostValidation.set("valid");
+    updateAppSettings({ oscCustomTargetHost: defaults.oscCustomTargetHost });
+  };
+
+  const validatePort = (port: number | null) => {
+    if (disposed) return;
+    if (isValidPort(port)) {
+      portValidation.set("valid");
+      updateAppSettings({ oscCustomTargetPort: port });
+      if (portDraft() === port) {
+        portDraft.set(undefined);
+      }
+    } else {
+      setTargetEnabled("CUSTOM", false);
+      portValidation.set("invalid");
+    }
+  };
+
+  const handlePortChange = (port: number | null) => {
+    portDraft.set(port);
+    portValidation.set("validating");
+    if (portDebounceTimer !== null) clearTimeout(portDebounceTimer);
+    portDebounceTimer = setTimeout(() => {
+      portDebounceTimer = null;
+      validatePort(port);
+    }, 500);
+  };
+
+  const handlePortReset = () => {
+    if (portDebounceTimer !== null) {
+      clearTimeout(portDebounceTimer);
+      portDebounceTimer = null;
+    }
+    portDraft.set(undefined);
+    portValidation.set("valid");
+    updateAppSettings({ oscCustomTargetPort: defaults.oscCustomTargetPort });
+  };
+
+  return (
+    <Pane title={t("settings.osc.title")} scrollable testID="settings-osc-page">
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("settings.osc.description")}
+      </Text>
+
+      {/* 1. OSC Targets */}
+      <SettingCategory
+        title={t("settings.osc.targets.title")}
+        description={t("settings.osc.targets.description")}
+        testID="osc-targets-card"
+      >
+        <If when={showVrcDuplicateWarning()}>
+          <Alert
+            testID="osc-duplicate-warning"
+            tone="warning"
+            description={t("settings.osc.targets.vrchatTargetWarning")}
+          />
+        </If>
+
+        <SettingList>
+          <SettingRow
+            title={t("settings.osc.targets.vrchat.title")}
+            description={t("settings.osc.targets.vrchat.description")}
+            onResetDefault={
+              isTargetEnabled("VRCHAT_OSCQUERY") !==
+              defaults.oscTargets.includes("VRCHAT_OSCQUERY")
+                ? () =>
+                    setTargetEnabled(
+                      "VRCHAT_OSCQUERY",
+                      defaults.oscTargets.includes("VRCHAT_OSCQUERY")
+                    )
+                : undefined
+            }
+          >
+            <Switch
+              testID="osc-target-vrchat-switch"
+              accessibilityLabel={t("settings.osc.targets.vrchat.title")}
+              checked={isTargetEnabled("VRCHAT_OSCQUERY")}
+              onChange={(event) => setTargetEnabled("VRCHAT_OSCQUERY", event.checked)}
+            />
+          </SettingRow>
+        </SettingList>
+
+        <SettingList>
+          <SettingRow
+            title={t("settings.osc.targets.custom.title")}
+            description={t("settings.osc.targets.custom.description")}
+            onResetDefault={
+              isTargetEnabled("CUSTOM") !== defaults.oscTargets.includes("CUSTOM")
+                ? () => setTargetEnabled("CUSTOM", defaults.oscTargets.includes("CUSTOM"))
+                : undefined
+            }
+          >
+            <Switch
+              testID="osc-target-custom-switch"
+              accessibilityLabel={t("settings.osc.targets.custom.title")}
+              checked={isTargetEnabled("CUSTOM")}
+              onChange={(event) => setTargetEnabled("CUSTOM", event.checked)}
+            />
+          </SettingRow>
+
+          <SettingRowGroup class="mb-2">
+            <SettingRow
+              title={t("settings.osc.targets.custom.host.title")}
+              description={t("settings.osc.targets.custom.host.description")}
+              stackedAction
+              onResetDefault={
+                hostValue() !== defaults.oscCustomTargetHost ? handleHostReset : undefined
+              }
+            >
+              <View class="flex-row items-center gap-2">
+                <If when={hostValidation() === "validating"}>
+                  <View
+                    tooltip={
+                      <Tooltip
+                        placement="left"
+                        label={t("settings.osc.targets.custom.host.validation.validating")}
+                      />
+                    }
+                  >
+                    <Spinner testID="osc-host-validating-spinner" size="sm" />
+                  </View>
+                </If>
+                <If when={hostValidation() === "invalid"}>
+                  <View
+                    tooltip={
+                      <Tooltip
+                        placement="left"
+                        label={t("settings.osc.targets.custom.host.validation.invalid")}
+                      />
+                    }
+                  >
+                    <Icon name="exclamation-circle" size={16} tone="destructive" />
+                  </View>
+                </If>
+                <Input
+                  testID="osc-custom-host-input"
+                  accessibilityLabel={t("settings.osc.targets.custom.host.title")}
+                  placeholder="127.0.0.1"
+                  class="w-48"
+                  value={hostValue()}
+                  invalid={hostValidation() === "invalid"}
+                  onChange={(event) => handleHostChange(event.value)}
+                  onSubmit={() => {
+                    if (hostDebounceTimer !== null) {
+                      clearTimeout(hostDebounceTimer);
+                      hostDebounceTimer = null;
+                    }
+                    void validateHost(hostValue());
+                  }}
+                />
+              </View>
+              <If when={hostValidation() === "invalid"}>
+                <Text
+                  testID="osc-host-validation-error"
+                  role="alert"
+                  class="text-(length:--type-xs) text-destructive"
+                >
+                  {t("settings.osc.targets.custom.host.validation.invalid")}
+                </Text>
+              </If>
+            </SettingRow>
+
+            <Divider />
+
+            <SettingRow
+              title={t("settings.osc.targets.custom.port.title")}
+              description={t("settings.osc.targets.custom.port.description")}
+              stackedAction
+              onResetDefault={
+                portValue() !== defaults.oscCustomTargetPort ? handlePortReset : undefined
+              }
+            >
+              <View class="flex-row items-center gap-2">
+                <If when={portValidation() === "validating"}>
+                  <View
+                    tooltip={
+                      <Tooltip
+                        placement="left"
+                        label={t("settings.osc.targets.custom.port.validation.validating")}
+                      />
+                    }
+                  >
+                    <Spinner testID="osc-port-validating-spinner" size="sm" />
+                  </View>
+                </If>
+                <If when={portValidation() === "invalid"}>
+                  <View
+                    tooltip={
+                      <Tooltip
+                        placement="left"
+                        label={t("settings.osc.targets.custom.port.validation.invalid")}
+                      />
+                    }
+                  >
+                    <Icon name="exclamation-circle" size={16} tone="destructive" />
+                  </View>
+                </If>
+                <NumberInput
+                  testID="osc-custom-port-input"
+                  accessibilityLabel={t("settings.osc.targets.custom.port.title")}
+                  placeholder="9000"
+                  class="w-36"
+                  min={1}
+                  max={65535}
+                  step={1}
+                  value={portValue()}
+                  invalid={portValidation() === "invalid"}
+                  onChange={(event) => handlePortChange(event.value)}
+                />
+              </View>
+              <If when={portValidation() === "invalid"}>
+                <Text
+                  testID="osc-port-validation-error"
+                  role="alert"
+                  class="text-(length:--type-xs) text-destructive"
+                >
+                  {t("settings.osc.targets.custom.port.validation.invalid")}
+                </Text>
+              </If>
+            </SettingRow>
+          </SettingRowGroup>
+        </SettingList>
+      </SettingCategory>
+
+      {/* 2. Advanced Options */}
+      <SettingCategory title={t("settings.osc.advanced.title")} testID="osc-server-card">
+        <SettingList>
           <SettingRow
             title={t("settings.osc.advanced.oscServerEnabled.title")}
             description={t("settings.osc.advanced.oscServerEnabled.description")}
-            icon="radio"
+            onResetDefault={
+              appSettings().oscServerEnabled !== defaults.oscServerEnabled
+                ? () => updateAppSettings({ oscServerEnabled: defaults.oscServerEnabled })
+                : undefined
+            }
           >
             <Switch
               testID="osc-server-enabled-switch"
@@ -136,151 +380,8 @@ export function SettingsOscPage(_props: SettingsPageProps) {
               onChange={(event) => updateAppSettings({ oscServerEnabled: event.checked })}
             />
           </SettingRow>
-
-          <Divider />
-
-          <View class="flex-row flex-wrap items-center gap-3">
-            <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">
-                {t("settings.troubleshooting.status.osc.label")}
-              </Text>
-              <Badge
-                testID="osc-server-address-badge"
-                label={oscServerAddress() ?? t("shared.common.none")}
-                tone={oscServerAddress() ? "info" : "secondary"}
-              />
-            </View>
-            <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">OSCQuery</Text>
-              <Badge
-                testID="osc-oscquery-address-badge"
-                label={oscQueryServerAddress() ?? t("shared.common.none")}
-                tone={oscQueryServerAddress() ? "info" : "secondary"}
-              />
-            </View>
-            <View class="gap-1">
-              <Text class="text-(length:--type-xs) text-muted-foreground">
-                {t("settings.osc.targets.vrchat.title")}
-              </Text>
-              <Badge
-                testID="osc-vrchat-address-badge"
-                label={oscVrchatAddress() ?? t("shared.common.none")}
-                tone={oscVrchatAddress() ? "success" : "secondary"}
-              />
-            </View>
-          </View>
-        </CardContent>
-      </Card>
-
-      <Card testID="osc-targets-card">
-        <CardHeader>
-          <CardTitle>{t("settings.osc.targets.title")}</CardTitle>
-          <CardDescription>{t("settings.osc.targets.description")}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <If when={showVrcDuplicateWarning()}>
-            <Alert
-              testID="osc-duplicate-warning"
-              tone="warning"
-              description={t("settings.osc.targets.vrchatTargetWarning")}
-            />
-          </If>
-
-          <SettingRow
-            title={t("settings.osc.targets.vrchat.title")}
-            description={t("settings.osc.targets.vrchat.description")}
-            icon="link"
-          >
-            <Checkbox
-              testID="osc-target-vrchat-checkbox"
-              accessibilityLabel={t("settings.osc.targets.vrchat.title")}
-              checked={isTargetEnabled("VRCHAT_OSCQUERY")}
-              onChange={(event) => setTargetEnabled("VRCHAT_OSCQUERY", event.checked)}
-            />
-          </SettingRow>
-
-          <Divider />
-
-          <SettingRow
-            title={t("settings.osc.targets.custom.title")}
-            description={t("settings.osc.targets.custom.description")}
-            icon="sliders"
-          >
-            <Checkbox
-              testID="osc-target-custom-checkbox"
-              accessibilityLabel={t("settings.osc.targets.custom.title")}
-              checked={isTargetEnabled("CUSTOM")}
-              onChange={(event) => setTargetEnabled("CUSTOM", event.checked)}
-            />
-          </SettingRow>
-
-          <View class="gap-3 rounded-(--radius) border border-border bg-surface-1 p-3">
-            <View class="flex-row flex-wrap items-start gap-3">
-              <Field
-                label={t("settings.osc.targets.custom.host.title")}
-                description={t("settings.osc.targets.custom.host.description")}
-                error={validationState() === "invalid" ? (validationError() ?? undefined) : undefined}
-                class="min-w-48 flex-1"
-              >
-                <Input
-                  testID="osc-custom-host-input"
-                  accessibilityLabel={t("settings.osc.targets.custom.host.title")}
-                  placeholder="127.0.0.1"
-                  value={hostDraft()}
-                  invalid={validationState() === "invalid"}
-                  onChange={(event) => {
-                    hostDraft.set(event.value);
-                    void validateAndPersistCustomTarget(event.value, portDraft());
-                  }}
-                />
-              </Field>
-
-              <Field
-                label={t("settings.osc.targets.custom.port.title")}
-                description={t("settings.osc.targets.custom.port.description")}
-                class="w-40"
-              >
-                <NumberInput
-                  testID="osc-custom-port-input"
-                  accessibilityLabel={t("settings.osc.targets.custom.port.title")}
-                  min={1}
-                  max={65535}
-                  step={1}
-                  value={portDraft()}
-                  invalid={validationState() === "invalid"}
-                  onChange={(event) => {
-                    portDraft.set(event.value);
-                    void validateAndPersistCustomTarget(hostDraft(), event.value);
-                  }}
-                />
-              </Field>
-            </View>
-
-            <View class="flex-row items-center gap-2">
-              <If
-                when={validationState() === "validating"}
-                else={
-                  <Badge
-                    testID="osc-addr-validation-badge"
-                    label={
-                      validationState() === "valid"
-                        ? `${hostDraft().trim()}:${portDraft() ?? ""}`
-                        : t("settings.osc.targets.custom.host.validation.invalid")
-                    }
-                    tone={validationState() === "valid" ? "success" : "destructive"}
-                    icon={validationState() === "valid" ? "check-circle" : "alert-circle"}
-                  />
-                }
-              >
-                <Spinner
-                  size="sm"
-                  label={t("settings.osc.targets.custom.host.validation.validating")}
-                />
-              </If>
-            </View>
-          </View>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
     </Pane>
   );
 }

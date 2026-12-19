@@ -127,6 +127,7 @@ export interface SoundConfigControlProps {
   config: SoundEffectConfig;
   toggleable?: boolean;
   disabled?: boolean;
+  onResetDefault?: () => void;
   testIDPrefix: string;
   onChange: (next: SoundEffectConfig) => void;
 }
@@ -154,76 +155,76 @@ export function SoundConfigControl(props: SoundConfigControlProps) {
   };
 
   return (
-    <View class="gap-2.5">
-      <SettingRow
-        title={props.title}
-        description={props.description}
-        icon="volume-2"
-        disabled={props.disabled}
-      >
-        <If when={props.toggleable}>
-          <Switch
-            testID={`${props.testIDPrefix}-enabled-switch`}
-            accessibilityLabel={props.title}
-            checked={props.config.enabled}
-            disabled={props.disabled}
-            onChange={(e) => handleToggle(e.checked)}
-          />
-        </If>
-      </SettingRow>
-
-      <View class={`gap-3 pl-7 ${isDisabled() ? "opacity-50" : ""}`}>
-        <View class="flex-row flex-wrap items-center gap-2">
-          <View class="min-w-48 flex-1">
-            <Select
-              testID={`${props.testIDPrefix}-sound-select`}
-              accessibilityLabel={`${props.title} sound`}
-              items={SOUND_SELECT_ITEMS}
-              value={props.config.sound.id}
+    <SettingRow
+      title={props.title}
+      description={props.description}
+      disabled={props.disabled}
+      onResetDefault={props.onResetDefault}
+      bottom={
+        <View class={`gap-3 pt-1 ${isDisabled() ? "opacity-50" : ""}`}>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <View class="min-w-48 flex-1">
+              <Select
+                testID={`${props.testIDPrefix}-sound-select`}
+                accessibilityLabel={`${props.title} sound`}
+                size="sm"
+                items={SOUND_SELECT_ITEMS}
+                value={props.config.sound.id}
+                disabled={isDisabled()}
+                placeholder={t("notification-sound.title")}
+                onChange={(e) => handleSoundChange(e.value)}
+              />
+            </View>
+            <IconButton
+              testID={`${props.testIDPrefix}-preview-btn`}
+              variant="outline"
+              size="sm"
+              icon="play"
+              accessibilityLabel={props.title}
               disabled={isDisabled()}
-              placeholder={t("notification-sound.title")}
-              onChange={(e) => handleSoundChange(e.value)}
+              onPress={handlePreview}
             />
           </View>
-          <Button
-            testID={`${props.testIDPrefix}-preview-btn`}
-            variant="outline"
-            size="sm"
-            icon="play"
-            label={t("comp.osc-script-code-editor.test")}
-            disabled={isDisabled()}
-            onPress={handlePreview}
-          />
-        </View>
 
-        <View class="gap-1">
-          <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-3">
             <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
               {t("notification-sound.volume")}
             </Text>
+            <View class="min-w-0 flex-1">
+              <Slider
+                testID={`${props.testIDPrefix}-volume-slider`}
+                accessibilityLabel={`${props.title} ${t("notification-sound.volume")}`}
+                min={0}
+                max={100}
+                step={1}
+                value={props.config.volume}
+                disabled={isDisabled()}
+                onChange={(e) => {
+                  const raw = Array.isArray(e.value) ? e.value[0] : e.value;
+                  handleVolumeChange(raw);
+                }}
+              />
+            </View>
             <Text
               testID={`${props.testIDPrefix}-volume-label`}
-              class="font-mono text-(length:--type-xs) tabular-nums text-foreground"
+              class="w-12 text-right font-mono text-(length:--type-xs) tabular-nums text-foreground"
             >
               {`${Math.round(props.config.volume)}%`}
             </Text>
           </View>
-          <Slider
-            testID={`${props.testIDPrefix}-volume-slider`}
-            accessibilityLabel={`${props.title} ${t("notification-sound.volume")}`}
-            min={0}
-            max={100}
-            step={1}
-            value={props.config.volume}
-            disabled={isDisabled()}
-            onChange={(e) => {
-              const raw = Array.isArray(e.value) ? e.value[0] : e.value;
-              handleVolumeChange(raw);
-            }}
-          />
         </View>
-      </View>
-    </View>
+      }
+    >
+      <If when={props.toggleable}>
+        <Switch
+          testID={`${props.testIDPrefix}-enabled-switch`}
+          accessibilityLabel={props.title}
+          checked={props.config.enabled}
+          disabled={props.disabled}
+          onChange={(e) => handleToggle(e.checked)}
+        />
+      </If>
+    </SettingRow>
   );
 }
 

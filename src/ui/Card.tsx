@@ -2,6 +2,7 @@ import { Scroll, split, Text, View, type JSX, type TextProps, type ViewProps } f
 import { t } from "../i18n";
 import { IconButton } from "./Button";
 import { Icon, type IconName, type IconTone } from "./Icon";
+import { Tooltip } from "./Overlays";
 
 export type CardVariant = "default" | "elevated" | "muted" | "inset" | "interactive" | "overlay";
 export type CardPadding = "none" | "sm" | "md" | "lg";
@@ -100,20 +101,24 @@ export type PaneProps = ViewProps & {
   padded?: boolean;
   surface?: PaneSurface;
   title?: string;
+  titleNode?: JSX.Element;
   headerEnd?: JSX.Element;
+  tabs?: JSX.Element;
   fullWidth?: boolean;
   bleed?: boolean;
   contentClass?: string;
 };
 
-/** Floating OyasumiVR `.pane` container (`surface-2`) with optional header and scrolling. */
+/** Floating OyasumiVR `.pane` container (`surface-2`) with fixed header, optional full-bleed tabs, and scrolling. */
 export function Pane(props: PaneProps) {
   const [own, rest] = split(props, [
     "scrollable",
     "padded",
     "surface",
     "title",
+    "titleNode",
     "headerEnd",
+    "tabs",
     "fullWidth",
     "bleed",
     "class",
@@ -123,23 +128,38 @@ export function Pane(props: PaneProps) {
   const surfaceClass = () => paneSurfaces[own.surface ?? "surface-2"];
   const radiusClass = () => (own.bleed ? "" : "rounded-(--radius)");
   const padClass = () => (own.padded === false || own.bleed ? "" : "p-6 gap-5");
+  const hasHeader = () =>
+    own.title !== undefined || own.titleNode !== undefined || own.headerEnd !== undefined;
 
   return (
     <View
       {...rest}
-      class={`flex-1 ${surfaceClass()} ${radiusClass()} overflow-hidden ${own.class ?? ""}`}
+      class={`flex-1 min-h-0 ${surfaceClass()} ${radiusClass()} overflow-hidden ${own.class ?? ""}`}
     >
-      <If when={own.title !== undefined || own.headerEnd !== undefined}>
-        <View class="min-h-10 shrink-0 flex-row items-center justify-between gap-3 border-b border-surface-3 px-4 py-2.5">
-          <If when={own.title !== undefined}>
-            <Text role="header" class="min-w-0 flex-1 truncate text-(length:--type-xl) font-medium text-foreground">
-              {own.title}
-            </Text>
+      <If when={hasHeader()}>
+        <View class="min-h-[52px] shrink-0 flex-row items-center justify-between gap-3 border-b border-surface-3 px-5 py-3">
+          <If
+            when={own.titleNode !== undefined}
+            else={
+              <If when={own.title !== undefined}>
+                <Text
+                  role="header"
+                  class="min-w-0 flex-1 truncate text-(length:--type-xl) font-medium text-foreground"
+                >
+                  {own.title}
+                </Text>
+              </If>
+            }
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">{own.titleNode}</View>
           </If>
           <If when={own.headerEnd !== undefined}>
             <View class="shrink-0 flex-row items-center gap-2">{own.headerEnd}</View>
           </If>
         </View>
+      </If>
+      <If when={own.tabs !== undefined}>
+        <View class="shrink-0">{own.tabs}</View>
       </If>
       <If
         when={own.scrollable}
@@ -149,7 +169,7 @@ export function Pane(props: PaneProps) {
           </View>
         }
       >
-        <Scroll class="flex-1" contentClass="w-full items-center">
+        <Scroll class="flex-1 min-h-0" contentClass="w-full items-center">
           <View
             class={`w-full ${own.fullWidth ? "" : "max-w-[960px] mx-auto"} ${padClass()} ${own.contentClass ?? ""}`}
           >
@@ -157,6 +177,80 @@ export function Pane(props: PaneProps) {
           </View>
         </Scroll>
       </If>
+    </View>
+  );
+}
+
+export interface SettingCategoryProps {
+  title?: string;
+  description?: string;
+  headerEnd?: JSX.Element;
+  disabled?: boolean;
+  children?: JSX.Element;
+  testID?: string;
+  class?: string;
+}
+
+/** Upstream OyasumiVR `.setting-category` pairing an outer heading/description with recessed settings rows. */
+export function SettingCategory(props: SettingCategoryProps) {
+  return (
+    <View
+      testID={props.testID}
+      class={`gap-2.5 ${props.disabled ? "opacity-50" : ""} ${props.class ?? ""}`}
+    >
+      <If when={props.title !== undefined || props.headerEnd !== undefined}>
+        <View class="flex-row items-center justify-between gap-3">
+          <If when={props.title !== undefined}>
+            <Text role="header" class="text-(length:--type-lg) font-normal text-foreground">
+              {props.title}
+            </Text>
+          </If>
+          <If when={props.headerEnd !== undefined}>
+            <View class="shrink-0 flex-row items-center gap-2">{props.headerEnd}</View>
+          </If>
+        </View>
+      </If>
+      <If when={props.description !== undefined}>
+        <Text class="text-(length:--type-sm) text-muted-foreground">{props.description}</Text>
+      </If>
+      {props.children}
+    </View>
+  );
+}
+
+export interface SettingListProps {
+  disabled?: boolean;
+  children?: JSX.Element;
+  testID?: string;
+  class?: string;
+}
+
+/** Upstream OyasumiVR `.settings` recessed container (`surface-1`) holding `SettingRow` and `SettingRowGroup` items. */
+export function SettingList(props: SettingListProps) {
+  return (
+    <View
+      testID={props.testID}
+      class={`rounded-(--radius) bg-surface-1 overflow-hidden ${props.disabled ? "opacity-50" : ""} ${props.class ?? ""}`}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+export interface SettingRowGroupProps {
+  children?: JSX.Element;
+  testID?: string;
+  class?: string;
+}
+
+/** Upstream OyasumiVR `.setting-row-group` indented recessed sub-settings surface (`surface-0`). */
+export function SettingRowGroup(props: SettingRowGroupProps) {
+  return (
+    <View
+      testID={props.testID}
+      class={`ml-6 rounded-l-(--radius) bg-surface-0 overflow-hidden ${props.class ?? ""}`}
+    >
+      {props.children}
     </View>
   );
 }
@@ -207,6 +301,10 @@ export interface SettingRowProps {
   icon?: IconName;
   iconTone?: IconTone;
   showIcon?: boolean;
+  leading?: JSX.Element;
+  experimental?: boolean;
+  globalSetting?: boolean;
+  stackedAction?: boolean;
   onResetDefault?: () => void;
   resetDefaultLabel?: string;
   disabled?: boolean;
@@ -222,18 +320,31 @@ export function SettingRow(props: SettingRowProps) {
   return (
     <View
       testID={props.testID}
-      class={`gap-2 ${props.compact ? "py-1.5 px-3" : "py-2.5 px-3"} ${props.disabled ? "opacity-50" : ""} ${props.class ?? ""}`}
+      class={`gap-2 ${props.compact ? "py-2 px-4" : "py-3 px-4"} ${props.disabled ? "opacity-50" : ""} ${props.class ?? ""}`}
     >
-      <View class="flex-row items-center justify-between gap-3">
-        <View class="min-w-0 flex-1 flex-row items-start gap-3">
-          <If when={props.showIcon === true && props.icon !== undefined}>
-            <View class="mt-0.5 shrink-0">
-              <Icon name={props.icon!} size={16} tone={props.iconTone ?? "muted-foreground"} />
+      <View class="flex-row items-center justify-between gap-4">
+        <View class="min-w-0 flex-1 flex-row items-center gap-3">
+          <If when={props.leading !== undefined}>
+            <View class="shrink-0">{props.leading}</View>
+          </If>
+          <If when={props.leading === undefined && props.showIcon === true && props.icon !== undefined}>
+            <View class="shrink-0">
+              <Icon name={props.icon!} size={18} tone={props.iconTone ?? "muted-foreground"} />
             </View>
           </If>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="flex-row items-center gap-1.5">
               <Text class="text-(length:--type-sm) font-normal text-foreground">{props.title}</Text>
+              <If when={props.experimental === true}>
+                <View tooltip={<Tooltip placement="top" label="Experimental" />}>
+                  <Icon name="warning" size={13} mono tone="warning" />
+                </View>
+              </If>
+              <If when={props.globalSetting === true}>
+                <View tooltip={<Tooltip placement="top" label={t("shared.common.globalSetting")} />}>
+                  <Icon name="globe" size={13} mono tone="muted-foreground" />
+                </View>
+              </If>
               <If when={props.onResetDefault !== undefined}>
                 <IconButton
                   icon="undo"
@@ -250,7 +361,13 @@ export function SettingRow(props: SettingRowProps) {
           </View>
         </View>
         <If when={props.children !== undefined}>
-          <View class="shrink-0 flex-row items-center gap-2">{props.children}</View>
+          <View
+            class={`shrink-0 ${
+              props.stackedAction ? "flex-col items-end gap-1" : "flex-row items-center gap-2"
+            }`}
+          >
+            {props.children}
+          </View>
         </If>
       </View>
       <If when={props.bottom !== undefined}>

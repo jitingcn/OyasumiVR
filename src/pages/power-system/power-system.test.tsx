@@ -8,10 +8,16 @@ const openFixture = () =>
     reducedMotion: true,
   });
 
-test("PowerAutomationsPage switches tabs, toggles battery-only-asleep switch, and selects power policy", async () => {
+test("PowerAutomationsPage switches tabs, selects devices, toggles battery-only-asleep switch, and selects power policy", async () => {
   const app = await openFixture();
   await app.waitFor("id:power-automations-page");
   await app.waitFor("text:onlyWhileAsleep:false");
+
+  // Select a device for the battery-level trigger so the nested "Only while sleep mode is enabled" switch activates.
+  await app.press("id:power-turnoff-battery");
+  await app.waitFor("text:All Controllers");
+  await app.press("id:power-turnoff-battery-type-CONTROLLER");
+  await app.press("text:Close");
 
   await app.press("id:power-battery-only-asleep-switch");
   await app.waitFor("text:onlyWhileAsleep:true");
@@ -22,7 +28,7 @@ test("PowerAutomationsPage switches tabs, toggles battery-only-asleep switch, an
   await app.press("text:Close");
   await app.waitFor("text:1 Device");
 
-  await app.press("text:Power Policy");
+  await app.press("id:power-automations-tabs >> text:Power Policy");
   await app.waitFor("id:windows-power-policy-card");
   await app.waitFor("text:Balanced");
 
@@ -32,22 +38,29 @@ test("PowerAutomationsPage switches tabs, toggles battery-only-asleep switch, an
   await app.waitFor("text:policyEnable:SAVER-GUID");
 });
 
-test("GpuAutomationsPage enables elevated sidecar, toggles NVML power limits, and selects Afterburner profile", async () => {
+test("GpuAutomationsPage completes opt-in and sidecar gates, toggles NVML power limits, and configures Afterburner tab", async () => {
   const app = await openFixture();
   await app.press("id:nav-gpu");
   await app.waitFor("id:gpu-automations-page");
+  await app.waitFor("id:gpu-gate-disabled");
+
+  await app.press("id:gpu-enable-btn");
   await app.waitFor("id:gpu-elevated-sidecar-banner");
   await app.waitFor("text:elevated:inactive");
 
   await app.press("id:gpu-enable-elevated-btn");
   await app.waitFor("text:elevated:active");
+  await app.waitFor("id:gpu-power-limits-tab");
   await app.waitFor("text:NVIDIA GeForce RTX 4090");
 
   await app.press("id:gpu-sleep-enable-switch");
   await app.waitFor("id:gpu-sleep-enable-slider");
   await app.press("id:gpu-sleep-enable-default-switch");
 
-  await app.press("label:When sleep mode is enabled");
+  await app.press("id:gpu-automations-tabs >> text:MSI Afterburner");
+  await app.waitFor("id:gpu-afterburner-tab");
+
+  await app.press("id:gpu-afterburner-enable-select");
   await app.waitFor("text:Profile 2");
   await app.press("text:Profile 2");
   await app.waitFor("text:afterburnerEnable:2");
@@ -57,24 +70,16 @@ test("GpuAutomationsPage enables elevated sidecar, toggles NVML power limits, an
   expect(app.value("id:gpu-afterburner-path-input")).toBe("D:\\Tools\\MSIAfterburner.exe");
 });
 
-test("ShutdownAutomationsPage switches Triggers/Sequence tabs, edits triggers, and opens confirmation dialog", async () => {
+test("ShutdownAutomationsPage configures sequence actions, opens confirmation dialog, and edits triggers tab", async () => {
   const app = await openFixture();
   await app.press("id:nav-shutdown");
   await app.waitFor("id:shutdown-automations-page");
-
-  await app.press("id:shutdown-trigger-sleep-switch");
-  await app.waitFor("id:shutdown-sleep-duration-input");
-  await app.press("id:shutdown-sleep-window-switch");
-  await app.waitFor("id:shutdown-sleep-window-start");
-  await app.waitFor("id:shutdown-sleep-window-end");
-
-  await app.press("id:shutdown-trigger-alone-switch");
-  await app.waitFor("id:shutdown-alone-only-asleep-switch");
-  await app.press("id:shutdown-alone-only-asleep-switch");
-
-  await app.press("text:Settings");
   await app.waitFor("id:shutdown-sequence-card");
-  await app.press("id:shutdown-turnoff-CONTROLLER");
+
+  await app.press("id:shutdown-turnoff-devices-btn");
+  await app.waitFor("text:All Controllers");
+  await app.press("id:shutdown-turnoff-devices-btn-type-CONTROLLER");
+  await app.press("text:Close");
 
   await app.press("id:shutdown-power-down-mode-select");
   await app.waitFor("text:Hibernate");
@@ -85,6 +90,19 @@ test("ShutdownAutomationsPage switches Triggers/Sequence tabs, edits triggers, a
   await app.waitFor("text:Are you sure?");
   await app.press("text:Cancel");
   await app.waitFor("text:Are you sure?", { state: "gone" });
+
+  await app.press("id:shutdown-automations-tabs >> text:Triggers");
+  await app.waitFor("id:shutdown-triggers-tab");
+
+  await app.press("id:shutdown-trigger-sleep-switch");
+  await app.waitFor("id:shutdown-sleep-duration-input");
+  await app.press("id:shutdown-sleep-window-switch");
+  await app.waitFor("id:shutdown-sleep-window-start");
+  await app.waitFor("id:shutdown-sleep-window-end");
+
+  await app.press("id:shutdown-trigger-alone-switch");
+  await app.waitFor("id:shutdown-alone-only-asleep-switch");
+  await app.press("id:shutdown-alone-only-asleep-switch");
 });
 
 test("SystemMicMuteAutomationsPage selects capture device, toggles mute, overlay indicator, and controller binding", async () => {
@@ -151,7 +169,6 @@ test("NightmareDetectionPage links to integrations, updates BPM threshold, and t
   await app.press("id:nightmare-integrations-link");
   await app.waitFor("text:navigated:settingsIntegrations");
 
-  await app.press("id:nightmare-enabled-switch");
   await app.press("id:nightmare-disable-sleep-switch");
 
   await app.clear("id:nightmare-bpm-input");

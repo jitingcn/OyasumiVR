@@ -52,9 +52,12 @@ import {
   visibleEventLogEntries,
 } from "../../services";
 import {
+  AlertDialog,
   animateLayoutChange,
   Icon,
   IconButton,
+  Menu,
+  MenuItem,
   Popover,
   Spinner,
   StatusDot,
@@ -923,8 +926,10 @@ export function OverviewPage(props: OverviewPageProps) {
     visibleEventLogEntries().slice(0, visibleLogCount())
   );
 
-  const handleTurnOffAllOvrDevices = async () => {
-    const targets = powerableOvrDevices().filter((device) => !device.isTurningOff);
+  const clearLogConfirmOpen = signal(false);
+
+  const handleTurnOffOvrDevices = async (devices: readonly OVRDevice[]) => {
+    const targets = devices.filter((device) => device.canPowerOff && !device.isTurningOff);
     if (targets.length === 0 || bulkPoweringOff()) return;
     bulkPoweringOff.set(true);
     try {
@@ -944,6 +949,8 @@ export function OverviewPage(props: OverviewPageProps) {
       bulkPoweringOff.set(false);
     }
   };
+
+  const handleTurnOffAllOvrDevices = () => handleTurnOffOvrDevices(powerableOvrDevices());
 
   return (
     <View testID="overview-page" class="flex-1 min-h-0 flex-row gap-3 bg-surface-0">
@@ -1225,7 +1232,7 @@ export function OverviewPage(props: OverviewPageProps) {
                 accessibilityLabel={t("comp.event-log.clearLog")}
                 onMouseEnter={() => setButtonHover(clearHover, true)}
                 onMouseLeave={() => setButtonHover(clearHover, false)}
-                onPress={() => clearEventLog()}
+                onPress={() => clearLogConfirmOpen.set(true)}
               >
                 <Icon name="close" size={12} />
                 <If when={clearHover()}>
@@ -1399,13 +1406,26 @@ export function OverviewPage(props: OverviewPageProps) {
             }
           >
             <Each of={ovrCategories()} key={(group) => group.deviceClass}>
-              {(group) => (
-                <View class="flex-col">
-                  <View class="min-h-[34px] px-4 py-1.5 flex-row items-center">
-                    <Text class="text-(length:--type-sm) font-normal text-text-2">
-                      {ovrDeviceCategoryLabel(group().deviceClass)}
-                    </Text>
-                  </View>
+              {(group) => {
+                const powerableInGroup = () => group().devices.filter((d) => d.canPowerOff);
+                return (
+                  <View class="flex-col">
+                    <View class="min-h-[34px] px-4 py-1.5 flex-row items-center justify-between gap-2">
+                      <Text class="text-(length:--type-sm) font-normal text-text-2">
+                        {ovrDeviceCategoryLabel(group().deviceClass)}
+                      </Text>
+                      <If when={powerableInGroup().length > 1}>
+                        <IconButton
+                          testID={`overview-category-poweroff-${group().deviceClass}`}
+                          icon="power"
+                          size="sm"
+                          variant="ghost"
+                          disabled={bulkPoweringOff() || powerableInGroup().every((d) => d.isTurningOff)}
+                          accessibilityLabel={`${t("device-manager.actions.powerOff")} ${ovrDeviceCategoryLabel(group().deviceClass)}`}
+                          onPress={() => void handleTurnOffOvrDevices(powerableInGroup())}
+                        />
+                      </If>
+                    </View>
                   <Each
                     of={group().devices}
                     key={(device) => `ovr-${device.index}-${device.serialNumber ?? ""}`}
@@ -1500,8 +1520,9 @@ export function OverviewPage(props: OverviewPageProps) {
                       );
                     }}
                   </Each>
-                </View>
-              )}
+                  </View>
+                );
+              }}
             </Each>
 
             <If when={activeLighthouses().length > 0}>
@@ -1548,28 +1569,79 @@ export function OverviewPage(props: OverviewPageProps) {
                           </View>
 
                           <If when={canControl()}>
-                            <IconButton
-                              testID={`overview-lh-power-${device().id}`}
-                              icon="power"
-                              size="sm"
-                              variant={isOn() ? "ghost" : "secondary"}
-                              loading={device().transitioningToPowerState !== undefined}
-                              accessibilityLabel={
-                                isOn()
-                                  ? `${t("device-manager.actions.powerOff")} ${displayName()}`
-                                  : `${t("device-manager.actions.powerOn")} ${displayName()}`
-                              }
-                              onPress={() => {
-                                const nextState = isOn()
-                                  ? appSettings().lighthousePowerOffState
-                                  : "on";
-                                void setLighthousePowerStateForUser(
-                                  device(),
-                                  nextState,
-                                  displayName()
-                                );
-                              }}
-                            />
+                            <View class="flex-row items-center gap-0.5">
+                              <IconButton
+                                testID={`overview-lh-power-${device().id}`}
+                                icon="power"
+                                size="sm"
+                                variant={isOn() ? "ghost" : "secondary"}
+                                loading={device().transitioningToPowerState !== undefined}
+                                accessibilityLabel={
+                                  isOn()
+                                    ? `${t("device-manager.actions.powerOff")} ${displayName()}`
+                                    : `${t("device-manager.actions.powerOn")} ${displayName()}`
+                                }
+                                onPress={() => {
+                                  const nextState = isOn()
+                                    ? appSettings().lighthousePowerOffState
+                                    : "on";
+                                  void setLighthousePowerStateForUser(
+                                    device(),
+                                    nextState,
+                                    displayName()
+                                  );
+                                }}
+                              />
+                              <Menu
+                                placement="bottom"
+                                align="end"
+                                trigger={
+                                  <IconButton
+                                    testID={`overview-lh-force-menu-${device().id}`}
+                                    icon="more-vertical"
+                                    size="sm"
+                                    variant="ghost"
+                                    accessibilityLabel={`Force state ${displayName()}`}
+                                  />
+                                }
+                              >
+                                <MenuItem
+                                  icon="power"
+                                  label={t("comp.device-list.lighthouseStatus.on")}
+                                  onSelect={() => {
+                                    void setLighthousePowerStateForUser(
+                                      device(),
+                                      "on",
+                                      displayName()
+                                    );
+                                  }}
+                                />
+                                <If when={device().deviceType === "lighthouseV2"}>
+                                  <MenuItem
+                                    icon="hourglass"
+                                    label={t("comp.device-list.lighthouseStatus.standby")}
+                                    onSelect={() => {
+                                      void setLighthousePowerStateForUser(
+                                        device(),
+                                        "standby",
+                                        displayName()
+                                      );
+                                    }}
+                                  />
+                                </If>
+                                <MenuItem
+                                  icon="sleep"
+                                  label={t("comp.device-list.lighthouseStatus.sleep")}
+                                  onSelect={() => {
+                                    void setLighthousePowerStateForUser(
+                                      device(),
+                                      "sleep",
+                                      displayName()
+                                    );
+                                  }}
+                                />
+                              </Menu>
+                            </View>
                           </If>
                         </View>
 
@@ -1610,6 +1682,20 @@ export function OverviewPage(props: OverviewPageProps) {
           </BaseButton>
         </View>
       </View>
+
+      <AlertDialog
+        open={clearLogConfirmOpen()}
+        title={t("comp.event-log.clearLogModal.title")}
+        description={t("comp.event-log.clearLogModal.message")}
+        cancelLabel={t("shared.modals.cancel")}
+        confirmLabel={t("comp.event-log.clearLog")}
+        destructive
+        onCancel={() => clearLogConfirmOpen.set(false)}
+        onConfirm={() => {
+          clearLogConfirmOpen.set(false);
+          clearEventLog();
+        }}
+      />
     </View>
   );
 }

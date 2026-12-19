@@ -1,6 +1,8 @@
-import { mount, signal, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { UserStatus } from "../../models";
 import {
+  automationConfigs,
+  currentSleepingPose,
   initAppSettings,
   initAutomationConfigs,
   initEventLog,
@@ -86,8 +88,9 @@ function seedVrchatOscHarness(): void {
   ]);
 }
 
+seedVrchatOscHarness();
+
 function VrchatOscHarness() {
-  seedVrchatOscHarness();
   const page = signal<TabKey>("osc");
 
   return (
@@ -101,6 +104,33 @@ function VrchatOscHarness() {
         <Button testID="nav-mic" size="sm" variant="ghost" label="Mic" onPress={() => page.set("micMute")} />
         <Button testID="nav-avatar" size="sm" variant="ghost" label="Avatar" onPress={() => page.set("avatar")} />
         <Button testID="nav-group" size="sm" variant="ghost" label="Group" onPress={() => page.set("group")} />
+      </View>
+
+      <View class="flex-row flex-wrap items-center gap-3 border-b border-border bg-surface-0 px-3 py-1">
+        <Text testID="diag-osc-enable-count" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`oscEnableCount:${automationConfigs().OSC_GENERAL.onSleepModeEnable?.commands.length ?? 0}`}
+        </Text>
+        <Text testID="diag-osc-enabled" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`oscGeneralEnabled:${automationConfigs().OSC_GENERAL.enabled}`}
+        </Text>
+        <Text testID="diag-sleep-preset" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`sleepPreset:${automationConfigs().SLEEPING_ANIMATIONS.preset ?? "null"}`}
+        </Text>
+        <Text testID="diag-sleep-pose" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`sleepPose:${currentSleepingPose()}`}
+        </Text>
+        <Text testID="diag-status-limit-enabled" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`statusLimitEnabled:${automationConfigs().CHANGE_STATUS_BASED_ON_PLAYER_COUNT.enabled}`}
+        </Text>
+        <Text testID="diag-invite-mode" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`inviteMode:${automationConfigs().AUTO_ACCEPT_INVITE_REQUESTS.listMode}`}
+        </Text>
+        <Text testID="diag-mic-enable" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`micMuteEnable:${automationConfigs().VRCHAT_MIC_MUTE_AUTOMATIONS.onSleepModeEnable}`}
+        </Text>
+        <Text testID="diag-group-enable" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`groupEnable:${automationConfigs().VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepModeEnable}`}
+        </Text>
       </View>
 
       <View class="min-h-0 flex-1">

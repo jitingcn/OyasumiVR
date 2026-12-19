@@ -9,23 +9,19 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Divider,
   Field,
   Icon,
   Pane,
-  SectionHeader,
+  SettingCategory,
+  SettingList,
   Textarea,
 } from "../../ui";
 import { validateTranslationCatalog } from "./translation-helpers";
 
 const SAMPLE_PLACEHOLDER = '{\n  "about": {\n    "author": { "role": "Lead Developer" }\n  },\n  "shared.logo.tagline": "VR Sleeping Utilities"\n}';
 const DEFAULT_PREVIEW_KEYS: readonly string[] = [
-  "dashboard-navbar.overview",
+  "comp.dashboard-navbar.overview",
   "shared.logo.tagline",
   "about.author.role",
   "about.contributions",
@@ -93,7 +89,7 @@ export function TranslationLoaderPage() {
     const keys = Object.keys(result.entries);
     addDebugTranslations(result.entries);
     appliedKeys.set(keys);
-    showToast(t("comp.osc-script-code-editor.test"), {
+    showToast("Live preview applied", {
       description: `${keys.length}`,
       tone: "success",
     });
@@ -102,7 +98,7 @@ export function TranslationLoaderPage() {
   const handleClearOverrides = () => {
     clearDebugTranslations();
     appliedKeys.set([]);
-    showToast(t("comp.event-log.clearLog"), {
+    showToast("Debug overrides cleared", {
       tone: "info",
     });
   };
@@ -116,13 +112,12 @@ export function TranslationLoaderPage() {
   };
 
   return (
-    <Pane scrollable testID="translation-loader-page" contentClass="max-w-5xl w-full self-center gap-6">
-      <SectionHeader
-        testID="translation-loader-header"
-        icon="upload"
-        title={t("settings.translationAndData.translation.loadFile.title")}
-        description={t("settings.translationAndData.translation.loadFile.description")}
-        badge={
+    <Pane
+      scrollable
+      testID="translation-loader-page"
+      title={t("settings.translationAndData.translation.loadFile.title")}
+      headerEnd={
+        <View class="flex-row flex-wrap items-center gap-2">
           <Badge
             testID="translation-loader-active-badge"
             label={
@@ -133,63 +128,58 @@ export function TranslationLoaderPage() {
             tone={appliedKeys().length > 0 ? "success" : "secondary"}
             icon={appliedKeys().length > 0 ? "check-circle" : "eye"}
           />
-        }
-        actions={
+          <Button
+            testID="loader-open-editor-btn"
+            variant="secondary"
+            size="sm"
+            icon="edit"
+            label={t("settings.translationAndData.translation.editor.title")}
+            onPress={() => navigateTo("translationEditor")}
+          />
+          <Button
+            testID="loader-back-btn"
+            variant="outline"
+            size="sm"
+            icon="arrow-left"
+            label={t("shared.modals.back")}
+            onPress={() => navigateTo("overview")}
+          />
+        </View>
+      }
+      contentClass="gap-6"
+    >
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("settings.translationAndData.translation.loadFile.description")}
+      </Text>
+
+      <SettingCategory
+        testID="translation-loader-card"
+        title="Translation JSON"
+        headerEnd={
           <View class="flex-row flex-wrap items-center gap-2">
-            <Button
-              testID="loader-open-editor-btn"
-              variant="secondary"
-              size="sm"
-              icon="edit"
-              label={t("settings.translationAndData.translation.editor.title")}
-              onPress={() => navigateTo("translationEditor")}
+            <Badge
+              testID="translation-loader-key-count"
+              label={`${validation().keyCount}`}
+              tone={
+                validation().status === "valid"
+                  ? "success"
+                  : validation().status === "invalid"
+                    ? "destructive"
+                    : "default"
+              }
             />
-            <Button
-              testID="loader-back-btn"
-              variant="outline"
-              size="sm"
-              icon="arrow-left"
-              label={t("shared.modals.back")}
-              onPress={() => navigateTo("overview")}
-            />
+            <If when={loadedFileName() !== null}>
+              <Badge
+                testID="translation-loader-filename"
+                label={loadedFileName()!}
+                tone="info"
+                icon="file-text"
+              />
+            </If>
           </View>
         }
-      />
-
-      <Card testID="translation-loader-card">
-        <CardHeader>
-          <View class="flex-row flex-wrap items-center justify-between gap-3">
-            <View class="min-w-0 flex-1 gap-1">
-              <CardTitle>{t("settings.translationAndData.translation.loadFile.title")}</CardTitle>
-              <CardDescription>
-                {t("settings.translationAndData.translation.loadFile.description")}
-              </CardDescription>
-            </View>
-            <View class="flex-row flex-wrap items-center gap-2">
-              <Badge
-                testID="translation-loader-key-count"
-                label={`${validation().keyCount}`}
-                tone={
-                  validation().status === "valid"
-                    ? "success"
-                    : validation().status === "invalid"
-                      ? "destructive"
-                      : "default"
-                }
-              />
-              <If when={loadedFileName() !== null}>
-                <Badge
-                  testID="translation-loader-filename"
-                  label={loadedFileName()!}
-                  tone="info"
-                  icon="file-text"
-                />
-              </If>
-            </View>
-          </View>
-        </CardHeader>
-
-        <CardContent>
+      >
+        <SettingList class="p-4 gap-3">
           <View class="flex-row flex-wrap items-center gap-2">
             <Button
               testID="loader-pick-file-btn"
@@ -204,7 +194,7 @@ export function TranslationLoaderPage() {
               variant="outline"
               size="sm"
               icon="code"
-              label={t("comp.osc-script-code-editor.format")}
+              label="Format JSON"
               disabled={validation().status !== "valid"}
               onPress={handleFormatJson}
             />
@@ -213,7 +203,7 @@ export function TranslationLoaderPage() {
               variant="ghost"
               size="sm"
               icon="trash"
-              label={t("comp.event-log.clearLog")}
+              label="Clear Input"
               disabled={rawJson().length === 0}
               onPress={handleClearInput}
             />
@@ -229,7 +219,6 @@ export function TranslationLoaderPage() {
           </If>
 
           <Field
-            label="Translation JSON"
             description="Supports nested objects and flat dot-notation keys; validates ICU MessageFormat syntax before applying."
           >
             <Textarea
@@ -264,7 +253,7 @@ export function TranslationLoaderPage() {
                   )}
                 </Each>
                 <If when={hiddenIssueCount() > 0}>
-                  <Text class="text-(length:--type-xs) text-muted-foreground">
+                  <Text class="text-(length:--type-xs) text-foreground/80">
                     {`+${hiddenIssueCount()} more validation issues`}
                   </Text>
                 </If>
@@ -293,7 +282,7 @@ export function TranslationLoaderPage() {
                 variant="outline"
                 size="sm"
                 icon="rotate-ccw"
-                label={t("comp.event-log.clearLog")}
+                label="Clear Overrides"
                 onPress={handleClearOverrides}
               />
               <Button
@@ -301,33 +290,31 @@ export function TranslationLoaderPage() {
                 variant="primary"
                 size="sm"
                 icon="sparkles"
-                label={t("comp.osc-script-code-editor.test")}
+                label="Apply Preview"
                 disabled={validation().status !== "valid"}
                 onPress={handleApplyLivePreview}
               />
             </View>
           </View>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
 
-      <Card testID="translation-loader-preview-card">
-        <CardHeader>
-          <View class="flex-row items-center gap-2">
-            <Icon name="eye" size={16} tone="primary" />
-            <CardTitle>Live Translation Output</CardTitle>
-          </View>
-          <CardDescription>
-            Resolved reactively through the active i18n dictionary.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+      <SettingCategory
+        testID="translation-loader-preview-card"
+        title="Live Translation Output"
+        description="Resolved reactively through the active i18n dictionary."
+      >
+        <SettingList class="p-4">
           <View testID="translation-loader-preview-list" class="gap-2">
             <Each of={previewKeys()} key={(key) => key}>
               {(key) => (
-                <View class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-border bg-surface-1 px-3 py-2">
-                  <Text class="font-mono text-(length:--type-xs) text-muted-foreground">
-                    {key()}
-                  </Text>
+                <View class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-border bg-surface-0 px-3 py-2">
+                  <View class="flex-row items-center gap-2">
+                    <Icon name="eye" size={14} mono tone="muted-foreground" />
+                    <Text class="font-mono text-(length:--type-xs) text-muted-foreground">
+                      {key()}
+                    </Text>
+                  </View>
                   <Text
                     testID={`loader-preview-value-${key()}`}
                     class="text-(length:--type-sm) font-medium text-foreground"
@@ -338,8 +325,8 @@ export function TranslationLoaderPage() {
               )}
             </Each>
           </View>
-        </CardContent>
-      </Card>
+        </SettingList>
+      </SettingCategory>
     </Pane>
   );
 }

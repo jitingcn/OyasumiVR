@@ -3,6 +3,9 @@ import type { RouteId } from "../../contracts/routes";
 import {
   activeRoute,
   appSettings,
+  applyOpenvrStatusUpdate,
+  elevatedSidecarActive,
+  elevatedSidecarFailure,
   initAppSettings,
   initAutomationConfigs,
   initEventLog,
@@ -11,6 +14,7 @@ import {
   initSleepModeState,
   modalStack,
   navigateTo,
+  oscLastMessageAt,
   resetAllServicesForTest,
   seedStoreForTest,
   setMqttTransportFactory,
@@ -47,13 +51,20 @@ interface StoredCheckpoint {
   contents: string;
 }
 
+const simulateTooLargeReport = signal(false);
+
 function setupHarnessBackend(commandLog: Signal<string[]>): void {
   resetAllServicesForTest();
 
   const checkpoints: StoredCheckpoint[] = [];
   let checkpointSeq = 0;
   const storeFiles = new Map<string, string>();
-  let pendingDebugReport: { sizeBytes: number; includeSteamvrLogs: boolean; includeVrchatLogs: boolean } | null = null;
+  let pendingDebugReport: {
+    sizeBytes: number;
+    includeSteamvrLogs: boolean;
+    includeVrchatLogs: boolean;
+  } | null = null;
+  let autoLaunchEnabled = false;
 
   const record = (cmd: string) => {
     queueMicrotask(() => {
@@ -103,8 +114,9 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
       }
       case "osc_valid_addr": {
         const addr = String(args?.addr ?? "");
-        const [host, portStr] = addr.split(":");
-        const port = Number.parseInt(portStr ?? "", 10);
+        const colonIdx = addr.lastIndexOf(":");
+        const host = colonIdx >= 0 ? addr.slice(0, colonIdx) : "";
+        const port = Number.parseInt(colonIdx >= 0 ? addr.slice(colonIdx + 1) : "", 10);
         if (!host || host.includes("invalid") || host.includes(" ")) return false;
         return Number.isInteger(port) && port >= 1 && port <= 65535;
       }
@@ -120,6 +132,43 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
       case "add_osc_method":
       case "set_osc_method_value":
         return null;
+      case "openvr_dashboard_render_mode":
+        return "hardware";
+      case "openvr_get_binding_origins":
+        return [
+          {
+            localizedControllerType: "Index Controller",
+            localizedHand: "Left",
+            localizedInputSource: "B Button",
+            slotName: "double",
+          },
+        ];
+      case "openvr_launch_binding_configuration":
+        return null;
+      case "openvr_get_application_auto_launch":
+        return autoLaunchEnabled;
+      case "openvr_set_application_auto_launch":
+        autoLaunchEnabled = Boolean(args?.enabled);
+        return null;
+      case "run_command": {
+        const cmd = String(args?.command ?? "");
+        if (cmd.includes("valid") && cmd.endsWith("lighthouse_console.exe")) {
+          return {
+            status: 0,
+            stdout: "Version:  lighthouse_console.exe (build 1)\n",
+            stderr: "",
+          };
+        }
+        throw new Error("NOT_FOUND");
+      }
+      case "elevated_sidecar_started":
+        return elevatedSidecarActive();
+      case "elevated_features_enable":
+        elevatedSidecarActive.set(true);
+        return { result: "ok" };
+      case "elevated_features_disable":
+        elevatedSidecarActive.set(false);
+        return { result: "ok" };
       case "overlay_add_notification":
         return { notificationId: "overlay-notif-1" };
       case "xsoverlay_send_message":
@@ -164,6 +213,9 @@ function setupHarnessBackend(commandLog: Signal<string[]>): void {
       case "debug_report_save":
         return null;
       case "debug_report_upload":
+        if (simulateTooLargeReport()) {
+          throw new Error("REPORT_TOO_LARGE");
+        }
         return "DBG-7742";
       case "debug_report_discard":
         pendingDebugReport = null;
@@ -258,6 +310,33 @@ function SettingsHarness() {
             />
           )}
         </Each>
+        <Button
+          testID="harness-init-openvr"
+          variant="outline"
+          size="sm"
+          label="InitOVR"
+          onPress={() => applyOpenvrStatusUpdate("INITIALIZED")}
+        />
+        <Button
+          testID="harness-seed-diag"
+          variant="outline"
+          size="sm"
+          label="SeedDiag"
+          onPress={() => {
+            oscLastMessageAt.set(Date.now() - 12_000);
+            elevatedSidecarFailure.set({
+              operation: "enable",
+              result: { result: "promptDeclined" },
+            });
+          }}
+        />
+        <Button
+          testID="harness-toggle-too-large"
+          variant="outline"
+          size="sm"
+          label="TooLarge"
+          onPress={() => simulateTooLargeReport.update((v) => !v)}
+        />
       </View>
 
       <View class="min-h-0 flex-1">
@@ -288,10 +367,16 @@ function SettingsHarness() {
       </View>
 
       <View class="gap-0.5 border-t border-border bg-surface-1 px-3 py-1.5">
-        <Text testID="harness-state-line" class="font-mono text-(length:--type-xs) text-muted-foreground">
-          {`Lang:${appSettings().userLanguage} Provider:${appSettings().notificationProvider} OscEnabled:${appSettings().oscServerEnabled} Mqtt:${appSettings().mqttEnabled}/${appSettings().mqttHost ?? ""} Discord:${appSettings().discordActivityMode} DelayFix:${appSettings().openVrInitDelayFix} Route:${lastNavRoute()} ActiveRoute:${activeRoute().id} Modal:${modalStack().map((m) => m.id).join(",") || "none"}`}
+        <Text
+          testID="harness-state-line"
+          class="font-mono text-(length:--type-xs) text-muted-foreground"
+        >
+          {`Lang:${appSettings().userLanguage} Provider:${appSettings().notificationProvider} OscEnabled:${appSettings().oscServerEnabled} OscTargets:${appSettings().oscTargets.join("+")} Mqtt:${appSettings().mqttEnabled}/${appSettings().mqttHost ?? ""}:${appSettings().mqttPort ?? ""} Discord:${appSettings().discordActivityMode} DelayFix:${appSettings().openVrInitDelayFix} Elevated:${appSettings().elevatedFeaturesEnabled} Route:${lastNavRoute()} ActiveRoute:${activeRoute().id} Modal:${modalStack().map((m) => m.id).join(",") || "none"}`}
         </Text>
-        <Text testID="harness-commands-line" class="font-mono text-(length:--type-xs) text-muted-foreground">
+        <Text
+          testID="harness-commands-line"
+          class="font-mono text-(length:--type-xs) text-muted-foreground"
+        >
           {`Cmds:${commandLog().join(",")}`}
         </Text>
       </View>

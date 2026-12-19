@@ -1,4 +1,5 @@
 import { computed, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import { t } from "../../i18n";
 import type {
   AudioDevice,
@@ -17,10 +18,6 @@ import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Dialog,
   Divider,
   EmptyState,
@@ -28,13 +25,16 @@ import {
   Icon,
   IconButton,
   Pane,
-  SectionHeader,
-  SegmentedControl,
   Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Slider,
   Switch,
   Tabs,
+  controlMotion,
+  focusRing,
   type SelectItem,
 } from "../../ui";
 import { sliderNumber } from "./shared";
@@ -105,15 +105,10 @@ export function AudioVolumeAutomationsPage() {
     return list;
   });
 
-  const commitSlotList = (nextList: AudioVolumeAutomation[], enableIfFirst = false) => {
-    const cfg = config();
-    const wasEmpty =
-      cfg.onSleepEnableAutomations.length === 0 &&
-      cfg.onSleepDisableAutomations.length === 0 &&
-      cfg.onSleepPreparationAutomations.length === 0;
+  const commitSlotList = (nextList: AudioVolumeAutomation[]) => {
     updateAutomationConfig("AUDIO_DEVICE_AUTOMATIONS", {
+      enabled: true,
       [slotField(activeSlot())]: nextList,
-      ...(enableIfFirst && wasEmpty && nextList.length > 0 ? { enabled: true } : {}),
     });
   };
 
@@ -139,7 +134,7 @@ export function AudioVolumeAutomationsPage() {
             applyOnStart: true,
             audioDeviceRef: ref,
           };
-    commitSlotList([...activeAutomations(), nextItem], true);
+    commitSlotList([...activeAutomations(), nextItem]);
     pickerOpen.set(false);
   };
 
@@ -156,7 +151,7 @@ export function AudioVolumeAutomationsPage() {
         if (nextType === "SET_VOLUME") {
           return {
             type: "SET_VOLUME",
-            volume: entry.type === "SET_VOLUME" ? entry.volume : 50,
+            volume: entry.type === "SET_VOLUME" ? entry.volume : 100,
             applyOnStart: entry.applyOnStart,
             audioDeviceRef: entry.audioDeviceRef,
           };
@@ -192,190 +187,186 @@ export function AudioVolumeAutomationsPage() {
   };
 
   return (
-    <Pane scrollable testID="audio-volume-automations-page">
-      <SectionHeader
-        icon="volume-2"
-        title={t("audio-volume-automations.title")}
-        description={t("audio-volume-automations.description")}
-        actions={
-          <Switch
-            testID="audio-automations-master-switch"
-            accessibilityLabel={t("audio-volume-automations.title")}
-            checked={config().enabled}
-            onChange={(e) =>
-              updateAutomationConfig("AUDIO_DEVICE_AUTOMATIONS", { enabled: e.checked })
-            }
+    <Pane
+      scrollable
+      testID="audio-volume-automations-page"
+      title={t("audio-volume-automations.title")}
+      tabs={
+        <Tabs
+          testID="audio-volume-tabs"
+          value={activeSlot()}
+          onChange={(e) => activeSlot.set(e.value)}
+          options={[
+            {
+              value: "onSleepEnable",
+              label: t("audio-volume-automations.onSleepEnable.title"),
+              badge: config().onSleepEnableAutomations.length,
+            },
+            {
+              value: "onSleepDisable",
+              label: t("audio-volume-automations.onSleepDisable.title"),
+              badge: config().onSleepDisableAutomations.length,
+            },
+            {
+              value: "onSleepPreparation",
+              label: t("audio-volume-automations.onSleepPreparation.title"),
+              badge: config().onSleepPreparationAutomations.length,
+            },
+          ]}
+        />
+      }
+    >
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("audio-volume-automations.description")}
+      </Text>
+
+      <SettingCategory
+        testID="audio-volume-slot-card"
+        title={t(`audio-volume-automations.${activeSlot()}.title`)}
+        description={t(`audio-volume-automations.${activeSlot()}.description`)}
+        headerEnd={
+          <Button
+            testID="audio-add-action-btn"
+            variant="primary"
+            size="sm"
+            icon="plus"
+            label={t("audio-volume-automations.selectDevice")}
+            onPress={() => pickerOpen.set(true)}
           />
         }
-      />
-
-      <Tabs
-        testID="audio-volume-tabs"
-        value={activeSlot()}
-        onChange={(e) => activeSlot.set(e.value)}
-        options={[
-          {
-            value: "onSleepEnable",
-            label: t("audio-volume-automations.onSleepEnable.title"),
-            icon: "moon",
-            badge: config().onSleepEnableAutomations.length,
-          },
-          {
-            value: "onSleepDisable",
-            label: t("audio-volume-automations.onSleepDisable.title"),
-            icon: "sun",
-            badge: config().onSleepDisableAutomations.length,
-          },
-          {
-            value: "onSleepPreparation",
-            label: t("audio-volume-automations.onSleepPreparation.title"),
-            icon: "sunset",
-            badge: config().onSleepPreparationAutomations.length,
-          },
-        ]}
-      />
-
-      <Card testID="audio-volume-slot-card">
-        <CardHeader>
-          <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <View class="min-w-0 flex-1 gap-1">
-              <CardTitle>{t(`audio-volume-automations.${activeSlot()}.title`)}</CardTitle>
-              <CardDescription>
-                {t(`audio-volume-automations.${activeSlot()}.description`)}
-              </CardDescription>
-            </View>
-            <Button
-              testID="audio-add-action-btn"
-              variant="primary"
-              size="sm"
-              icon="plus"
-              label={t("audio-volume-automations.selectDevice")}
-              onPress={() => pickerOpen.set(true)}
+      >
+        <If
+          when={activeAutomations().length > 0}
+          else={
+            <EmptyState
+              testID="audio-slot-empty"
+              icon="volume-x"
+              title={t("audio-volume-automations.devices.title.noDevices")}
+              description={t("audio-volume-automations.devices.description")}
+              action={
+                <Button
+                  testID="audio-empty-add-btn"
+                  variant="secondary"
+                  size="sm"
+                  icon="plus"
+                  label={t("audio-volume-automations.selectDevice")}
+                  onPress={() => pickerOpen.set(true)}
+                />
+              }
             />
-          </View>
-        </CardHeader>
+          }
+        >
+          <View class="gap-3">
+            <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
+              {t("audio-volume-automations.automations.label", {
+                count: activeAutomations().length,
+              })}
+            </Text>
 
-        <CardContent>
-          <If
-            when={activeAutomations().length > 0}
-            else={
-              <EmptyState
-                testID="audio-slot-empty"
-                icon="volume-x"
-                title={t("audio-volume-automations.devices.title.noDevices")}
-                description={t("audio-volume-automations.devices.description")}
-                action={
-                  <Button
-                    testID="audio-empty-add-btn"
-                    variant="secondary"
-                    size="sm"
-                    icon="plus"
-                    label={t("audio-volume-automations.selectDevice")}
-                    onPress={() => pickerOpen.set(true)}
-                  />
-                }
-              />
-            }
-          >
-            <View class="gap-3">
-              <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
-                {t("audio-volume-automations.automations.label", {
-                  count: activeAutomations().length,
-                })}
-              </Text>
-              <Each of={activeAutomations()} key={(entry) => entry.audioDeviceRef.persistentId}>
-                {(entry) => (
-                  <Card
-                    testID={`audio-action-card-${entry().audioDeviceRef.persistentId}`}
-                    variant="inset"
-                    padding="sm"
+            <Each of={activeAutomations()} key={(entry) => entry.audioDeviceRef.persistentId}>
+              {(entry) => (
+                <SettingList testID={`audio-action-card-${entry().audioDeviceRef.persistentId}`}>
+                  <SettingRow
+                    leading={
+                      <Icon
+                        name={entry().audioDeviceRef.type === "Render" ? "volume-2" : "mic"}
+                        size={18}
+                        tone="primary"
+                      />
+                    }
+                    title={
+                      entry().audioDeviceRef.persistentId.startsWith("DEFAULT_")
+                        ? `${t("audio-volume-automations.picker.defaultDevice")}: ${entry().audioDeviceRef.name.display}`
+                        : entry().audioDeviceRef.name.display
+                    }
+                    description={entry().audioDeviceRef.name.driver || undefined}
                   >
-                    <View class="gap-2">
-                      <View class="flex-row flex-wrap items-center justify-between gap-2">
-                        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-                          <Icon
-                            name={entry().audioDeviceRef.type === "Render" ? "volume-2" : "mic"}
-                            size={16}
-                            tone="primary"
-                          />
-                          <View class="min-w-0 flex-1 gap-0.5">
-                            <View class="flex-row flex-wrap items-center gap-1.5">
-                              <If when={entry().audioDeviceRef.persistentId.startsWith("DEFAULT_")}>
-                                <Badge
-                                  size="sm"
-                                  tone="primary"
-                                  label={t("audio-volume-automations.picker.defaultDevice")}
+                    <Select
+                      testID={`audio-action-type-${entry().audioDeviceRef.persistentId}`}
+                      accessibilityLabel={`${entry().audioDeviceRef.name.display} action`}
+                      size="sm"
+                      class="w-40"
+                      items={actionOptions()}
+                      value={entry().type}
+                      onChange={(e) => {
+                        if (
+                          e.value === "SET_VOLUME" ||
+                          e.value === "MUTE" ||
+                          e.value === "UNMUTE"
+                        ) {
+                          changeActionType(entry().audioDeviceRef.persistentId, e.value);
+                        }
+                      }}
+                    />
+                    <IconButton
+                      testID={`audio-remove-btn-${entry().audioDeviceRef.persistentId}`}
+                      icon="trash"
+                      size="sm"
+                      variant="ghost"
+                      accessibilityLabel={t("audio-volume-automations.removeDevice")}
+                      onPress={() => removeAction(entry().audioDeviceRef.persistentId)}
+                    />
+                  </SettingRow>
+
+                  <If
+                    when={
+                      entry().type === "SET_VOLUME" ||
+                      activeSlot() === "onSleepEnable" ||
+                      activeSlot() === "onSleepDisable"
+                    }
+                  >
+                    <SettingRowGroup>
+                      <If when={entry().type === "SET_VOLUME"}>
+                        <SettingRow
+                          compact
+                          title={t("audio-volume-automations.volume.title")}
+                          description={t("audio-volume-automations.volume.description")}
+                          onResetDefault={
+                            entry().type === "SET_VOLUME" &&
+                            (entry() as { volume: number }).volume !== 100
+                              ? () => changeVolume(entry().audioDeviceRef.persistentId, 100)
+                              : undefined
+                          }
+                          bottom={
+                            <View class="flex-row items-center gap-3">
+                              <View class="min-w-0 flex-1">
+                                <Slider
+                                  testID={`audio-volume-slider-${entry().audioDeviceRef.persistentId}`}
+                                  accessibilityLabel={`${entry().audioDeviceRef.name.display} ${t("audio-volume-automations.volume.title")}`}
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={
+                                    entry().type === "SET_VOLUME"
+                                      ? (entry() as { volume: number }).volume
+                                      : 100
+                                  }
+                                  onChange={(e) =>
+                                    changeVolume(
+                                      entry().audioDeviceRef.persistentId,
+                                      Math.round(sliderNumber(e.value))
+                                    )
+                                  }
                                 />
-                              </If>
-                              <Text class="truncate text-(length:--type-sm) font-semibold text-foreground">
-                                {entry().audioDeviceRef.name.display}
+                              </View>
+                              <Text
+                                testID={`audio-volume-value-${entry().audioDeviceRef.persistentId}`}
+                                class="w-12 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
+                              >
+                                {`${entry().type === "SET_VOLUME" ? (entry() as { volume: number }).volume : 100}%`}
                               </Text>
                             </View>
-                            <If when={Boolean(entry().audioDeviceRef.name.driver)}>
-                              <Text class="truncate text-(length:--type-xs) text-muted-foreground">
-                                {entry().audioDeviceRef.name.driver}
-                              </Text>
-                            </If>
-                          </View>
-                        </View>
+                          }
+                        />
+                      </If>
 
-                        <View class="flex-row items-center gap-2 shrink-0">
-                          <Select
-                            testID={`audio-action-type-${entry().audioDeviceRef.persistentId}`}
-                            accessibilityLabel={`${entry().audioDeviceRef.name.display} action`}
-                            size="sm"
-                            class="w-40"
-                            items={actionOptions()}
-                            value={entry().type}
-                            onChange={(e) => {
-                              if (
-                                e.value === "SET_VOLUME" ||
-                                e.value === "MUTE" ||
-                                e.value === "UNMUTE"
-                              ) {
-                                changeActionType(entry().audioDeviceRef.persistentId, e.value);
-                              }
-                            }}
-                          />
-                          <IconButton
-                            testID={`audio-remove-btn-${entry().audioDeviceRef.persistentId}`}
-                            icon="trash"
-                            size="sm"
-                            variant="ghost"
-                            accessibilityLabel={t("audio-volume-automations.removeDevice")}
-                            onPress={() => removeAction(entry().audioDeviceRef.persistentId)}
-                          />
-                        </View>
-                      </View>
-
-                      <If when={entry().type === "SET_VOLUME"}>
-                        <View class="flex-row items-center gap-3 pt-1">
-                          <Text class="text-(length:--type-xs) text-muted-foreground">
-                            {t("audio-volume-automations.volume.title")}
-                          </Text>
-                          <View class="min-w-0 flex-1">
-                            <Slider
-                              testID={`audio-volume-slider-${entry().audioDeviceRef.persistentId}`}
-                              accessibilityLabel={`${entry().audioDeviceRef.name.display} ${t("audio-volume-automations.volume.title")}`}
-                              min={0}
-                              max={100}
-                              step={1}
-                              value={entry().type === "SET_VOLUME" ? (entry() as { volume: number }).volume : 100}
-                              onChange={(e) =>
-                                changeVolume(
-                                  entry().audioDeviceRef.persistentId,
-                                  Math.round(sliderNumber(e.value))
-                                )
-                              }
-                            />
-                          </View>
-                          <Text
-                            testID={`audio-volume-value-${entry().audioDeviceRef.persistentId}`}
-                            class="w-12 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
-                          >
-                            {`${entry().type === "SET_VOLUME" ? (entry() as { volume: number }).volume : 100}%`}
-                          </Text>
-                        </View>
+                      <If
+                        when={
+                          entry().type === "SET_VOLUME" &&
+                          (activeSlot() === "onSleepEnable" || activeSlot() === "onSleepDisable")
+                        }
+                      >
+                        <Divider />
                       </If>
 
                       <If
@@ -383,13 +374,17 @@ export function AudioVolumeAutomationsPage() {
                           activeSlot() === "onSleepEnable" || activeSlot() === "onSleepDisable"
                         }
                       >
-                        <Divider />
                         <SettingRow
                           compact
                           title={t("audio-volume-automations.applyOnStart.title")}
                           description={t(
                             `audio-volume-automations.applyOnStart.description.${activeSlot()}`
                           )}
+                          onResetDefault={
+                            !entry().applyOnStart
+                              ? () => toggleApplyOnStart(entry().audioDeviceRef.persistentId, true)
+                              : undefined
+                          }
                         >
                           <Switch
                             testID={`audio-apply-start-${entry().audioDeviceRef.persistentId}`}
@@ -401,14 +396,14 @@ export function AudioVolumeAutomationsPage() {
                           />
                         </SettingRow>
                       </If>
-                    </View>
-                  </Card>
-                )}
-              </Each>
-            </View>
-          </If>
-        </CardContent>
-      </Card>
+                    </SettingRowGroup>
+                  </If>
+                </SettingList>
+              )}
+            </Each>
+          </View>
+        </If>
+      </SettingCategory>
 
       <Dialog
         testID="audio-picker-dialog"
@@ -428,27 +423,54 @@ export function AudioVolumeAutomationsPage() {
       >
         <View class="gap-3">
           <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <SegmentedControl
+            <View
               testID="audio-picker-type-segment"
-              value={pickerDeviceType()}
-              onChange={(e) => pickerDeviceType.set(e.value)}
-              options={[
-                {
-                  value: "Render",
-                  label: t("audio-volume-automations.volume.title"),
-                  icon: "volume-2",
-                },
-                {
-                  value: "Capture",
-                  label: t("comp.event-log.filters.categories.systemMic"),
-                  icon: "mic",
-                },
-              ]}
-            />
+              class="flex-row items-center gap-1 rounded-(--radius) bg-surface-0 p-1"
+            >
+              <BaseButton
+                testID="audio-picker-tab-render"
+                selected={pickerDeviceType() === "Render"}
+                accessibilityLabel={t("audio-volume-automations.devices.description")}
+                onPress={() => pickerDeviceType.set("Render")}
+                class={`h-8 w-14 items-center justify-center rounded-(--radius) ${
+                  pickerDeviceType() === "Render"
+                    ? "bg-primary"
+                    : "hover:bg-surface-2"
+                } active:opacity-80 ${focusRing} ${controlMotion}`}
+              >
+                <Icon
+                  name="volume"
+                  size={16}
+                  mono
+                  tone={pickerDeviceType() === "Render" ? "primary-foreground" : "muted-foreground"}
+                />
+              </BaseButton>
+              <BaseButton
+                testID="audio-picker-tab-capture"
+                selected={pickerDeviceType() === "Capture"}
+                accessibilityLabel={t("audio-volume-automations.selectDevice")}
+                onPress={() => pickerDeviceType.set("Capture")}
+                class={`h-8 w-14 items-center justify-center rounded-(--radius) ${
+                  pickerDeviceType() === "Capture"
+                    ? "bg-primary"
+                    : "hover:bg-surface-2"
+                } active:opacity-80 ${focusRing} ${controlMotion}`}
+              >
+                <Icon
+                  name="mic"
+                  size={16}
+                  mono
+                  tone={
+                    pickerDeviceType() === "Capture" ? "primary-foreground" : "muted-foreground"
+                  }
+                />
+              </BaseButton>
+            </View>
+
             <Field class="w-44">
               <Select
                 testID="audio-picker-action-select"
-                accessibilityLabel={t("audio-volume-automations.volume.title")}
+                accessibilityLabel={t("audio-volume-automations.picker.title")}
                 size="sm"
                 items={actionOptions()}
                 value={pickerActionType()}
@@ -516,13 +538,13 @@ export function AudioVolumeAutomationsPage() {
                             </If>
                           </View>
                         </View>
-                        <Button
+                        <IconButton
                           testID={`audio-pick-device-${device().persistentId ?? device().id}`}
                           size="sm"
                           variant={isAdded() ? "secondary" : "primary"}
-                          icon={isAdded() ? "check" : "plus"}
+                          icon={isAdded() ? "check" : "add"}
                           disabled={isAdded()}
-                          label={isAdded() ? t("shared.modals.ok") : t("frame-limiter.add-application-modal.add")}
+                          accessibilityLabel={t("audio-volume-automations.selectDevice")}
                           onPress={() => addDeviceAction(device())}
                         />
                       </View>

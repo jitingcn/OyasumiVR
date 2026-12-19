@@ -1,4 +1,4 @@
-import { split, Text, View } from "nsh";
+import { computed, signal, split, Text, View } from "nsh";
 import {
   Accordion as BaseAccordion,
   AccordionHeader as BaseAccordionHeader,
@@ -136,13 +136,28 @@ function TabsOnAxis<T extends string>(props: TabsProps<T> & { orientation: "hori
 
 const disclosureTrigger = `flex-row items-center justify-between gap-3 rounded-(--radius) font-medium text-foreground hover:bg-surface-2 active:opacity-80 disabled:opacity-50 ${controlSize.md} ${focusRing} ${controlMotion}`;
 
-export type AccordionProps = BaseAccordionProps;
+export type AccordionProps = BaseAccordionProps & {
+  defaultValue?: string[];
+};
 
-/** Disclosure stack wrapping `nsh/base` `Accordion`. */
+/** Disclosure stack wrapping `nsh/base` `Accordion` with optional uncontrolled state. */
 export function Accordion(props: AccordionProps) {
-  const [own, rest] = split(props, ["class", "children"]);
+  const [own, rest] = split(props, ["class", "children", "value", "defaultValue", "onChange"]);
+  const internalValue = signal<string[]>(own.defaultValue ?? []);
+  const currentValue = computed(() => (own.value !== undefined ? own.value : internalValue()));
+
   return (
-    <BaseAccordion {...rest} class={`gap-1 ${own.class ?? ""}`}>
+    <BaseAccordion
+      {...rest}
+      value={currentValue()}
+      onChange={(event) => {
+        if (own.value === undefined) {
+          internalValue.set(event.value);
+        }
+        own.onChange?.(event);
+      }}
+      class={`gap-1 ${own.class ?? ""}`}
+    >
       {own.children}
     </BaseAccordion>
   );

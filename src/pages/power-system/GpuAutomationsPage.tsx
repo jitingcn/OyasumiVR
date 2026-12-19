@@ -1,11 +1,14 @@
-import { computed, Text, View } from "nsh";
+import { cleanup, computed, Image, signal, Text, View } from "nsh";
+import afterburnerIcon from "../../../assets/images/afterburner_icon.png";
 import { t } from "../../i18n";
-import type { ExecutableReferenceStatus, NvmlStatus } from "../../models";
 import {
-  NVML_ERROR_STATUSES,
+  AUTOMATION_CONFIGS_DEFAULT,
+  type ExecutableReferenceStatus,
+  type NvmlStatus,
+} from "../../models";
+import {
   automationConfigs,
   disableGpuAutomations,
-  elevatedFeaturesEnabled,
   elevatedSidecarActive,
   elevatedSidecarOperation,
   enableElevatedFeatures,
@@ -13,7 +16,6 @@ import {
   gpuAutomationsEnabled,
   gpuDevices,
   msiAfterburnerStatus,
-  nvmlDevices,
   nvmlStatus,
   selectPowerLimitingDevice,
   setMsiAfterburnerPath,
@@ -23,67 +25,180 @@ import {
 } from "../../services";
 import {
   Alert,
-  Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Checkbox,
   Divider,
-  EmptyState,
-  Field,
   Icon,
   Input,
   Pane,
-  SectionHeader,
   Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
+  SettingRowGroup,
   Slider,
-  StatusDot,
+  Spinner,
   Switch,
+  Tabs,
   type AlertTone,
   type SelectItem,
 } from "../../ui";
 import { sliderNumber, stripHtml } from "./shared";
 
+type GpuAutomationsTab = "POWER_LIMITS" | "MSI_AFTERBURNER";
+type GpuGatePanel = "DISABLED" | "NO_SIDECAR" | "ENABLED";
+
+const ALL_NVML_ERROR_STATUSES: readonly NvmlStatus[] = [
+  "DriverNotLoaded",
+  "LibLoadingError",
+  "SidecarUnavailable",
+  "NoPermission",
+  "NvmlUnknownError",
+  "UnknownError",
+];
+
+const ALL_AFTERBURNER_ERROR_STATUSES: readonly ExecutableReferenceStatus[] = [
+  "NOT_FOUND",
+  "INVALID_EXECUTABLE",
+  "PERMISSION_DENIED",
+  "INVALID_FILENAME",
+  "INVALID_SIGNATURE",
+  "UNKNOWN_ERROR",
+];
+
 function nvmlErrorDescription(status: NvmlStatus): string {
   switch (status) {
     case "DriverNotLoaded":
+      return stripHtml(
+        t("gpu-automations.powerLimiting.disabled.noNvidia", { code: "DRIVER_NOT_LOADED" })
+      );
     case "LibLoadingError":
-      return t("gpu-automations.powerLimiting.disabled.noNvidia", { code: status });
+      return stripHtml(
+        t("gpu-automations.powerLimiting.disabled.noNvidia", { code: "LIB_LOADING_ERROR" })
+      );
     case "NoPermission":
-      return t("gpu-automations.powerLimiting.disabled.noPermission");
+      return stripHtml(t("gpu-automations.powerLimiting.disabled.noPermission"));
     case "SidecarUnavailable":
-      return t("gpu-automations.powerLimiting.disabled.noSidecar");
+      return stripHtml(t("gpu-automations.powerLimiting.disabled.noSidecar"));
     default:
-      return t("gpu-automations.powerLimiting.disabled.unknown");
+      return stripHtml(t("gpu-automations.powerLimiting.disabled.unknown"));
   }
 }
 
-function afterburnerStatusKey(status: ExecutableReferenceStatus): string {
+function afterburnerStatusText(status: ExecutableReferenceStatus): string {
   switch (status) {
     case "CHECKING":
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.CHECKING"));
     case "INVALID_EXECUTABLE":
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.INVALID_EXECUTABLE"));
     case "INVALID_SIGNATURE":
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.INVALID_SIGNATURE"));
     case "NOT_FOUND":
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.NOT_FOUND"));
     case "SUCCESS":
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.SUCCESS"));
+    case "PERMISSION_DENIED":
+      return stripHtml(t("gpu-automations.powerLimiting.disabled.noPermission"));
+    case "INVALID_FILENAME":
+      return stripHtml(t("settings.general.lighthouseConsole.status.INVALID_FILENAME"));
     case "UNKNOWN_ERROR":
-      return `gpu-automations.msiAfterburner.executable.status.${status}`;
     default:
-      return "gpu-automations.msiAfterburner.executable.status.UNKNOWN_ERROR";
+      return stripHtml(t("gpu-automations.msiAfterburner.executable.status.UNKNOWN_ERROR"));
   }
 }
 
-/** GPU Automations view for Elevated Sidecar control, NVML power limits, and MSI Afterburner profiles. */
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
+/** GPU Automations view with 3-state gate, NVML power limits tab, and MSI Afterburner tab. */
 export function GpuAutomationsPage() {
+  const activeTab = signal<GpuAutomationsTab>("POWER_LIMITS");
+  let pathDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (pathDebounceTimer !== null) {
+      clearTimeout(pathDebounceTimer);
+      pathDebounceTimer = null;
+    }
+  });
+
   const powerLimitsConfig = computed(() => automationConfigs().GPU_POWER_LIMITS);
   const afterburnerConfig = computed(() => automationConfigs().MSI_AFTERBURNER);
   const devices = computed(() => gpuDevices());
 
-  const selectedGpu = computed(() => {
-    const list = devices();
-    return list.find((d) => d.selected) ?? list.find((d) => d.supportsPowerLimiting) ?? list[0] ?? null;
+  const panel = computed<GpuGatePanel>(() => {
+    if (!gpuAutomationsEnabled()) return "DISABLED";
+    if (!elevatedSidecarActive()) return "NO_SIDECAR";
+    return "ENABLED";
+  });
+
+  const nvmlHasError = computed(() => {
+    if (!gpuAutomationsEnabled()) return false;
+    return ALL_NVML_ERROR_STATUSES.includes(nvmlStatus());
+  });
+
+  const afterburnerHasError = computed(() => {
+    if (!gpuAutomationsEnabled()) return false;
+    if (!elevatedSidecarActive()) return true;
+    const cfg = afterburnerConfig();
+    if (cfg.onSleepEnableProfile <= 0 && cfg.onSleepDisableProfile <= 0) return false;
+    return ALL_AFTERBURNER_ERROR_STATUSES.includes(msiAfterburnerStatus());
+  });
+
+  const selectedGpu = computed(() => devices().find((d) => d.selected) ?? null);
+  const gpuSupported = computed(() => Boolean(selectedGpu()?.supportsPowerLimiting));
+
+  const minPowerW = computed(() => Math.floor(selectedGpu()?.minPowerLimit ?? 50));
+  const maxPowerW = computed(() => Math.floor(selectedGpu()?.maxPowerLimit ?? 500));
+  const defaultPowerW = computed(() =>
+    Math.floor(selectedGpu()?.defaultPowerLimit ?? maxPowerW())
+  );
+
+  const currentPowerPct = computed(() => {
+    const gpu = selectedGpu();
+    if (!gpu || !gpu.supportsPowerLimiting || !gpu.maxPowerLimit) return 100;
+    return Math.floor(clampPercent(((gpu.powerLimit ?? 0) / gpu.maxPowerLimit) * 100));
+  });
+
+  const defaultMarkerPct = computed(() => {
+    const gpu = selectedGpu();
+    if (!gpu || !gpu.supportsPowerLimiting || !gpu.maxPowerLimit || !gpu.defaultPowerLimit) {
+      return null;
+    }
+    return clampPercent((gpu.defaultPowerLimit / gpu.maxPowerLimit) * 100);
+  });
+
+  const sleepEnableLimitW = computed(() => {
+    const gpu = selectedGpu();
+    const step = powerLimitsConfig().onSleepEnable;
+    return Math.floor(step.powerLimit ?? gpu?.defaultPowerLimit ?? gpu?.minPowerLimit ?? 150);
+  });
+
+  const sleepDisableLimitW = computed(() => {
+    const gpu = selectedGpu();
+    const step = powerLimitsConfig().onSleepDisable;
+    return Math.floor(step.powerLimit ?? gpu?.defaultPowerLimit ?? gpu?.maxPowerLimit ?? 250);
+  });
+
+  const sleepEnablePct = computed(() => {
+    const maxW = selectedGpu()?.maxPowerLimit;
+    if (!maxW) return 0;
+    return Math.floor(clampPercent((sleepEnableLimitW() / maxW) * 100));
+  });
+
+  const sleepDisablePct = computed(() => {
+    const maxW = selectedGpu()?.maxPowerLimit;
+    if (!maxW) return 0;
+    return Math.floor(clampPercent((sleepDisableLimitW() / maxW) * 100));
+  });
+
+  const defaultPowerPct = computed(() => {
+    const maxW = selectedGpu()?.maxPowerLimit;
+    if (!maxW) return 0;
+    return Math.floor(clampPercent((defaultPowerW() / maxW) * 100));
   });
 
   const profileOptions = computed<SelectItem[]>(() => [
@@ -102,464 +217,725 @@ export function GpuAutomationsPage() {
     return "destructive";
   });
 
-  const sleepEnableLimitW = computed(() => {
-    const gpu = selectedGpu();
+  const isSleepEnableModified = computed(() => {
     const step = powerLimitsConfig().onSleepEnable;
-    return Math.round(step.powerLimit ?? gpu?.defaultPowerLimit ?? gpu?.minPowerLimit ?? 150);
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_POWER_LIMITS.onSleepEnable;
+    const defLimit = selectedGpu()?.defaultPowerLimit;
+    return (
+      step.enabled !== def.enabled ||
+      step.resetToDefault !== def.resetToDefault ||
+      (defLimit !== undefined && step.powerLimit !== undefined && step.powerLimit !== defLimit)
+    );
   });
 
-  const sleepDisableLimitW = computed(() => {
-    const gpu = selectedGpu();
+  const isSleepDisableModified = computed(() => {
     const step = powerLimitsConfig().onSleepDisable;
-    return Math.round(step.powerLimit ?? gpu?.defaultPowerLimit ?? gpu?.maxPowerLimit ?? 250);
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_POWER_LIMITS.onSleepDisable;
+    const defLimit = selectedGpu()?.defaultPowerLimit;
+    return (
+      step.enabled !== def.enabled ||
+      step.resetToDefault !== def.resetToDefault ||
+      (defLimit !== undefined && step.powerLimit !== undefined && step.powerLimit !== defLimit)
+    );
   });
 
-  const minPowerW = computed(() => Math.round(selectedGpu()?.minPowerLimit ?? 50));
-  const maxPowerW = computed(() => Math.round(selectedGpu()?.maxPowerLimit ?? 500));
+  const scheduleAfterburnerPathValidation = (nextPath: string) => {
+    updateAutomationConfig("MSI_AFTERBURNER", { msiAfterburnerPath: nextPath });
+    if (pathDebounceTimer !== null) {
+      clearTimeout(pathDebounceTimer);
+    }
+    pathDebounceTimer = setTimeout(() => {
+      pathDebounceTimer = null;
+      void setMsiAfterburnerPath(nextPath, false);
+    }, 500);
+  };
+
+  const validateAfterburnerPathNow = (path: string) => {
+    if (pathDebounceTimer !== null) {
+      clearTimeout(pathDebounceTimer);
+      pathDebounceTimer = null;
+    }
+    void setMsiAfterburnerPath(path, true);
+  };
+
+  const resetPowerLimitSlot = (slot: "onSleepEnable" | "onSleepDisable") => {
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_POWER_LIMITS[slot];
+    updateAutomationConfig("GPU_POWER_LIMITS", {
+      [slot]: {
+        enabled: def.enabled,
+        resetToDefault: def.resetToDefault,
+        powerLimit: selectedGpu()?.defaultPowerLimit,
+      },
+    });
+  };
 
   return (
-    <Pane scrollable testID="gpu-automations-page">
-      <SectionHeader
-        icon="cpu"
-        title={t("gpu-automations.title")}
-        actions={
+    <Pane
+      scrollable
+      testID="gpu-automations-page"
+      title={t("gpu-automations.title")}
+      headerEnd={
+        <If when={panel() !== "DISABLED"}>
           <Button
-            testID="gpu-toggle-all-btn"
-            variant={gpuAutomationsEnabled() ? "secondary" : "primary"}
+            testID="gpu-disable-btn"
+            variant="secondary"
             size="sm"
-            icon="zap"
-            label={
-              gpuAutomationsEnabled()
-                ? t("gpu-automations.disable")
-                : t("gpu-automations.enable")
-            }
-            onPress={() => {
-              if (gpuAutomationsEnabled()) {
-                disableGpuAutomations();
-              } else {
-                enableGpuAutomations();
-              }
-            }}
+            label={t("gpu-automations.disable")}
+            onPress={() => disableGpuAutomations()}
           />
-        }
-      />
+        </If>
+      }
+      tabs={
+        <If when={panel() === "ENABLED"}>
+          <Tabs
+            testID="gpu-automations-tabs"
+            showIcons
+            value={activeTab()}
+            onChange={(e) => activeTab.set(e.value)}
+            options={[
+              {
+                value: "POWER_LIMITS",
+                label: t("gpu-automations.tabs.powerLimiting"),
+                icon: nvmlHasError() ? "exclamation-circle" : undefined,
+              },
+              {
+                value: "MSI_AFTERBURNER",
+                label: t("gpu-automations.tabs.msiAfterburner"),
+                icon: afterburnerHasError() ? "exclamation-circle" : undefined,
+              },
+            ]}
+          />
+        </If>
+      }
+    >
+      <If when={panel() !== "ENABLED"}>
+        <View
+          testID={panel() === "DISABLED" ? "gpu-gate-disabled" : "gpu-gate-no-sidecar"}
+          class="items-center justify-center gap-5 py-10"
+        >
+          <View class="size-14 items-center justify-center rounded-full bg-surface-1">
+            <Icon
+              name={panel() === "DISABLED" ? "info" : "warning"}
+              size={28}
+              tone={panel() === "DISABLED" ? "primary" : "warning"}
+            />
+          </View>
 
-      <If
-        when={elevatedSidecarActive()}
-        else={
-          <Alert
-            testID="gpu-elevated-sidecar-banner"
-            tone="warning"
-            icon="shield"
-            title={t("settings.general.adminPrivileges.title")}
-            description={t("gpu-automations.disabled.noSidecar")}
-            action={
+          <Text class="max-w-xl text-center text-(length:--type-sm) leading-relaxed text-muted-foreground">
+            {panel() === "DISABLED"
+              ? stripHtml(t("gpu-automations.disabled.disabled"))
+              : stripHtml(t("gpu-automations.disabled.noSidecar"))}
+          </Text>
+
+          <If when={panel() === "DISABLED"}>
+            <Alert
+              testID="gpu-enable-warning-alert"
+              tone="info"
+              icon="warning"
+              class="w-full max-w-2xl"
+              description={stripHtml(t("gpu-automations.enableWarning"))}
+              action={
+                <Button
+                  testID="gpu-enable-btn"
+                  variant="primary"
+                  size="sm"
+                  label={t("gpu-automations.enable")}
+                  onPress={() => enableGpuAutomations()}
+                />
+              }
+            />
+          </If>
+
+          <If when={panel() === "NO_SIDECAR"}>
+            <View
+              testID="gpu-elevated-sidecar-banner"
+              class="flex-row flex-wrap items-center justify-center gap-3"
+            >
               <Button
                 testID="gpu-enable-elevated-btn"
                 variant="primary"
-                size="sm"
+                size="md"
                 icon="shield"
                 loading={elevatedSidecarOperation() === "enabling"}
                 disabled={elevatedSidecarOperation() !== "idle"}
                 label={t("gpu-automations.requestAdministrator")}
                 onPress={() => void enableElevatedFeatures()}
               />
-            }
-          >
-            <View class="flex-row items-center gap-2 pt-1">
-              <StatusDot status="warning" size="sm" />
-              <Badge
-                testID="gpu-elevated-enabled-badge"
-                size="sm"
-                tone={elevatedFeaturesEnabled() ? "info" : "default"}
-                label={
-                  elevatedFeaturesEnabled()
-                    ? t("gpu-automations.enable")
-                    : t("gpu-automations.disable")
-                }
+              <Button
+                testID="gpu-disable-nosidecar-btn"
+                variant="secondary"
+                size="md"
+                label={t("gpu-automations.disable")}
+                onPress={() => disableGpuAutomations()}
               />
             </View>
-          </Alert>
-        }
-      >
-        <Alert
-          testID="gpu-elevated-sidecar-banner"
-          tone="success"
-          icon="shield"
-          title={t("settings.general.adminPrivileges.title")}
-          description={t("gpu-automations.powerLimiting.enabledWarning")}
-          action={
-            <Badge
-              testID="gpu-elevated-active-badge"
-              tone="success"
-              icon="check-circle"
-              label={
-                elevatedFeaturesEnabled()
-                  ? t("comp.main-status-bar.active")
-                  : t("settings.troubleshooting.status.steamvr.INITIALIZED")
-              }
-            />
-          }
-        />
+          </If>
+        </View>
       </If>
 
-      <Card testID="gpu-power-limits-card">
-        <CardHeader>
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="min-w-0 flex-1 gap-1">
-              <CardTitle>{t("gpu-automations.tabs.powerLimiting")}</CardTitle>
-              <CardDescription>{t("gpu-automations.powerLimiting.description")}</CardDescription>
-            </View>
-            <Switch
-              testID="gpu-power-limits-enabled-switch"
-              accessibilityLabel={t("gpu-automations.tabs.powerLimiting")}
-              checked={powerLimitsConfig().enabled}
-              onChange={(e) =>
-                updateAutomationConfig("GPU_POWER_LIMITS", { enabled: e.checked })
-              }
-            />
-          </View>
-        </CardHeader>
+      <If when={panel() === "ENABLED" && activeTab() === "POWER_LIMITS"}>
+        <View testID="gpu-power-limits-tab" class="gap-5">
+          <If when={nvmlStatus() === "Initializing"}>
+            <Card testID="gpu-nvml-initializing-card" class="items-center justify-center py-10">
+              <Spinner
+                size="lg"
+                label={t("gpu-automations.powerLimiting.disabled.initializing")}
+              />
+            </Card>
+          </If>
 
-        <CardContent>
-          <If when={NVML_ERROR_STATUSES.includes(nvmlStatus())}>
+          <If when={ALL_NVML_ERROR_STATUSES.includes(nvmlStatus())}>
             <Alert
               testID="gpu-nvml-error-alert"
               tone="warning"
+              icon="warning"
               description={nvmlErrorDescription(nvmlStatus())}
             />
           </If>
 
-          <If
-            when={nvmlDevices().length > 0}
-            else={
-              <EmptyState
-                testID="gpu-no-devices-empty"
-                icon="cpu"
-                title={t("gpu-automations.powerLimiting.noGPUs")}
-                description={t("gpu-automations.powerLimiting.selectGPU")}
-              />
-            }
-          >
-            <View class="gap-2">
-              <Text class="text-(length:--type-sm) font-medium text-foreground">
-                {t("gpu-automations.powerLimiting.selectGPU")}
-              </Text>
-              <Each of={devices()} key={(gpu) => gpu.id}>
-                {(gpu) => (
-                  <Card
-                    testID={`gpu-device-card-${gpu().id}`}
-                    variant={gpu().selected ? "elevated" : "inset"}
-                    padding="sm"
+          <If when={nvmlStatus() === "InitComplete"}>
+            <View class="gap-5">
+              <View class="flex-row flex-wrap items-start gap-4">
+                <View class="min-w-[300px] flex-1 gap-3">
+                  <Text class="text-(length:--type-sm) text-muted-foreground">
+                    {t("gpu-automations.powerLimiting.description")}
+                  </Text>
+
+                  <If
+                    when={devices().length > 0}
+                    else={
+                      <Alert
+                        testID="gpu-no-devices-alert"
+                        tone="warning"
+                        description={t("gpu-automations.powerLimiting.noGPUs")}
+                      />
+                    }
                   >
-                    <View class="flex-row items-center justify-between gap-3">
-                      <View class="min-w-0 flex-1 gap-1">
-                        <View class="flex-row items-center gap-2">
-                          <Icon name="cpu" size={16} tone={gpu().selected ? "primary" : "muted-foreground"} />
-                          <Text class="truncate text-(length:--type-sm) font-semibold text-foreground">
-                            {gpu().name}
-                          </Text>
-                          <If when={gpu().selected}>
-                            <Badge label={t("comp.main-status-bar.active")} tone="primary" size="sm" />
-                          </If>
-                        </View>
+                    <View class="gap-2">
+                      <Text class="text-(length:--type-sm) font-medium text-foreground">
+                        {t("gpu-automations.powerLimiting.selectGPU")}
+                      </Text>
+                      <SettingList>
+                        <Each of={devices()} key={(gpu) => gpu.id}>
+                          {(gpu, index) => (
+                            <View>
+                              <If when={index() > 0}>
+                                <Divider />
+                              </If>
+                              <SettingRow
+                                testID={`gpu-device-row-${gpu().id}`}
+                                title={gpu().name}
+                                description={
+                                  gpu().supportsPowerLimiting
+                                    ? `${Math.floor(gpu().minPowerLimit ?? 0)}W – ${Math.floor(gpu().maxPowerLimit ?? 0)}W`
+                                    : t("gpu-automations.powerLimiting.gpuUnsupported")
+                                }
+                                leading={
+                                  <View
+                                    class={`size-4 items-center justify-center rounded-full border ${
+                                      gpu().selected
+                                        ? "border-primary bg-surface-0"
+                                        : "border-surface-4 bg-surface-0"
+                                    }`}
+                                  >
+                                    <If when={gpu().selected}>
+                                      <View class="size-2 rounded-full bg-primary" />
+                                    </If>
+                                  </View>
+                                }
+                              >
+                                <Button
+                                  testID={`gpu-select-btn-${gpu().id}`}
+                                  size="sm"
+                                  variant={gpu().selected ? "primary" : "outline"}
+                                  disabled={gpu().selected}
+                                  label={
+                                    gpu().selected
+                                      ? t("comp.main-status-bar.active")
+                                      : t("comp.vrc-avatar-select-button.select")
+                                  }
+                                  onPress={() => selectPowerLimitingDevice(gpu())}
+                                />
+                              </SettingRow>
+                            </View>
+                          )}
+                        </Each>
+                      </SettingList>
+                    </View>
+                  </If>
+
+                  <If when={selectedGpu()?.supportsPowerLimiting === false}>
+                    <Alert
+                      testID="gpu-unsupported-alert"
+                      tone="destructive"
+                      description={t("gpu-automations.powerLimiting.gpuPowerLimitsUnsupported")}
+                    />
+                  </If>
+                </View>
+
+                <Card
+                  testID="gpu-current-power-limit-card"
+                  variant="default"
+                  class={`w-full max-w-[320px] shrink-0 gap-3 ${!gpuSupported() ? "opacity-60" : ""}`}
+                >
+                  <Text role="header" class="text-(length:--type-base) font-medium text-foreground">
+                    {t("gpu-automations.powerLimiting.currentPowerLimit")}
+                  </Text>
+
+                  <View
+                    testID="gpu-current-power-limit-bar"
+                    class="relative h-9 w-full overflow-hidden rounded-(--radius) border border-surface-3 bg-surface-0 justify-center"
+                  >
+                    <If when={gpuSupported()}>
+                      <View
+                        class={`absolute inset-y-0 left-0 ${
+                          selectedGpu()?.powerLimit === selectedGpu()?.defaultPowerLimit
+                            ? "bg-info/70"
+                            : "bg-primary/80"
+                        }`}
+                        style={{ width: `${currentPowerPct()}%` }}
+                      />
+                    </If>
+                    <If when={defaultMarkerPct() !== null}>
+                      <View
+                        testID="gpu-default-limit-marker"
+                        class="absolute inset-y-0 w-0.5 bg-foreground/80"
+                        style={{ left: `${defaultMarkerPct()!}%` }}
+                      />
+                    </If>
+                    <View class="px-3 flex-row items-center justify-center">
+                      <Text
+                        testID="gpu-current-power-limit-text"
+                        class="font-mono text-(length:--type-sm) font-medium tabular-nums text-foreground"
+                      >
+                        {!selectedGpu()
+                          ? t("gpu-automations.powerLimiting.noGPUSelected")
+                          : !selectedGpu()!.supportsPowerLimiting
+                            ? t("gpu-automations.powerLimiting.gpuUnsupported")
+                            : `${Math.floor(selectedGpu()!.powerLimit ?? 0)}W · ${currentPowerPct()}%`}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <If when={selectedGpu() !== null}>
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text
+                        testID="gpu-current-min-watts"
+                        class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground"
+                      >
+                        {selectedGpu()?.minPowerLimit !== undefined
+                          ? `${Math.floor(selectedGpu()!.minPowerLimit!)}W`
+                          : "-W"}
+                      </Text>
+                      <If when={selectedGpu()?.defaultPowerLimit !== undefined}>
                         <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
-                          {gpu().supportsPowerLimiting
-                            ? `${t("gpu-automations.powerLimiting.currentPowerLimit")}: ${Math.round(gpu().powerLimit ?? 0)}W (${Math.round(gpu().minPowerLimit ?? 0)}W - ${Math.round(gpu().maxPowerLimit ?? 0)}W)`
-                            : t("gpu-automations.powerLimiting.gpuUnsupported")}
+                          {`${Math.floor(selectedGpu()!.defaultPowerLimit!)}W`}
                         </Text>
+                      </If>
+                      <Text
+                        testID="gpu-current-max-watts"
+                        class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground"
+                      >
+                        {selectedGpu()?.maxPowerLimit !== undefined
+                          ? `${Math.floor(selectedGpu()!.maxPowerLimit!)}W`
+                          : "-W"}
+                      </Text>
+                    </View>
+                  </If>
+                </Card>
+              </View>
+
+              <SettingCategory
+                title={t("gpu-automations.automations")}
+                disabled={!gpuSupported()}
+              >
+                <SettingList disabled={!gpuSupported()}>
+                  <SettingRow
+                    title={t("gpu-automations.powerLimiting.activatingSleepMode.title")}
+                    description={t("gpu-automations.powerLimiting.activatingSleepMode.description")}
+                    disabled={!gpuSupported()}
+                    onResetDefault={
+                      isSleepEnableModified()
+                        ? () => resetPowerLimitSlot("onSleepEnable")
+                        : undefined
+                    }
+                  >
+                    <Switch
+                      testID="gpu-sleep-enable-switch"
+                      accessibilityLabel={t(
+                        "gpu-automations.powerLimiting.activatingSleepMode.title"
+                      )}
+                      disabled={!gpuSupported()}
+                      checked={powerLimitsConfig().onSleepEnable.enabled}
+                      onChange={(e) =>
+                        updateAutomationConfig("GPU_POWER_LIMITS", {
+                          onSleepEnable: {
+                            ...powerLimitsConfig().onSleepEnable,
+                            enabled: e.checked,
+                            powerLimit:
+                              powerLimitsConfig().onSleepEnable.powerLimit ??
+                              selectedGpu()?.defaultPowerLimit,
+                          },
+                        })
+                      }
+                    />
+                  </SettingRow>
+
+                  <If when={powerLimitsConfig().onSleepEnable.enabled}>
+                    <SettingRowGroup>
+                      <View class="gap-3 p-4">
+                        <Checkbox
+                          testID="gpu-sleep-enable-default-switch"
+                          label={t("gpu-automations.powerLimiting.inputDefault")}
+                          description={`(${defaultPowerW()}W / ${defaultPowerPct()}%)`}
+                          disabled={!gpuSupported()}
+                          checked={powerLimitsConfig().onSleepEnable.resetToDefault}
+                          onChange={(e) =>
+                            setSleepEnablePowerLimit({
+                              limit: sleepEnableLimitW(),
+                              default: e.checked,
+                            })
+                          }
+                        />
+                        <View
+                          class={`gap-1.5 ${
+                            powerLimitsConfig().onSleepEnable.resetToDefault ? "opacity-50" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text
+                              testID="gpu-sleep-enable-watts"
+                              class="font-mono text-(length:--type-sm) font-medium tabular-nums text-foreground"
+                            >
+                              {`${sleepEnableLimitW()}W`}
+                            </Text>
+                            <Text
+                              testID="gpu-sleep-enable-pct"
+                              class="font-mono text-(length:--type-sm) tabular-nums text-muted-foreground"
+                            >
+                              {`${sleepEnablePct()}%`}
+                            </Text>
+                          </View>
+                          <Slider
+                            testID="gpu-sleep-enable-slider"
+                            accessibilityLabel={t(
+                              "gpu-automations.powerLimiting.activatingSleepMode.title"
+                            )}
+                            min={minPowerW()}
+                            max={maxPowerW()}
+                            step={1}
+                            disabled={
+                              powerLimitsConfig().onSleepEnable.resetToDefault || !gpuSupported()
+                            }
+                            value={sleepEnableLimitW()}
+                            onChange={(e) =>
+                              setSleepEnablePowerLimit({
+                                limit: Math.round(sliderNumber(e.value)),
+                                default: false,
+                              })
+                            }
+                          />
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${minPowerW()}W`}
+                            </Text>
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${maxPowerW()}W`}
+                            </Text>
+                          </View>
+                        </View>
                       </View>
-                      <Button
-                        testID={`gpu-select-btn-${gpu().id}`}
-                        size="sm"
-                        variant={gpu().selected ? "primary" : "outline"}
-                        disabled={gpu().selected}
-                        label={
-                          gpu().selected
-                            ? t("comp.main-status-bar.active")
-                            : t("comp.vrc-avatar-select-button.select")
-                        }
-                        onPress={() => selectPowerLimitingDevice(gpu())}
-                      />
-                    </View>
-                  </Card>
-                )}
-              </Each>
-            </View>
-          </If>
+                    </SettingRowGroup>
+                  </If>
 
-          <If when={selectedGpu()?.supportsPowerLimiting === false}>
-            <Alert
-              tone="destructive"
-              description={t("gpu-automations.powerLimiting.gpuPowerLimitsUnsupported")}
-            />
-          </If>
+                  <Divider />
 
-          <Divider />
-
-          <SettingRow
-            icon="moon"
-            title={t("gpu-automations.powerLimiting.activatingSleepMode.title")}
-            description={t("gpu-automations.powerLimiting.activatingSleepMode.description")}
-            disabled={!selectedGpu()?.supportsPowerLimiting}
-            bottom={
-              <If when={powerLimitsConfig().onSleepEnable.enabled}>
-                <View class="gap-2 pl-7">
                   <SettingRow
-                    compact
-                    title={t("gpu-automations.powerLimiting.inputDefault")}
-                    description={
-                      selectedGpu()?.defaultPowerLimit !== undefined
-                        ? `${Math.round(selectedGpu()!.defaultPowerLimit!)}W`
+                    title={t("gpu-automations.powerLimiting.deactivatingSleepMode.title")}
+                    description={t(
+                      "gpu-automations.powerLimiting.deactivatingSleepMode.description"
+                    )}
+                    disabled={!gpuSupported()}
+                    onResetDefault={
+                      isSleepDisableModified()
+                        ? () => resetPowerLimitSlot("onSleepDisable")
                         : undefined
                     }
                   >
                     <Switch
-                      testID="gpu-sleep-enable-default-switch"
-                      accessibilityLabel={t("gpu-automations.powerLimiting.inputDefault")}
-                      checked={powerLimitsConfig().onSleepEnable.resetToDefault}
+                      testID="gpu-sleep-disable-switch"
+                      accessibilityLabel={t(
+                        "gpu-automations.powerLimiting.deactivatingSleepMode.title"
+                      )}
+                      disabled={!gpuSupported()}
+                      checked={powerLimitsConfig().onSleepDisable.enabled}
                       onChange={(e) =>
-                        setSleepEnablePowerLimit({
-                          limit: sleepEnableLimitW(),
-                          default: e.checked,
+                        updateAutomationConfig("GPU_POWER_LIMITS", {
+                          onSleepDisable: {
+                            ...powerLimitsConfig().onSleepDisable,
+                            enabled: e.checked,
+                            powerLimit:
+                              powerLimitsConfig().onSleepDisable.powerLimit ??
+                              selectedGpu()?.defaultPowerLimit,
+                          },
                         })
                       }
                     />
                   </SettingRow>
-                  <View class="flex-row items-center gap-3">
-                    <View class="min-w-0 flex-1">
-                      <Slider
-                        testID="gpu-sleep-enable-slider"
-                        accessibilityLabel={t("gpu-automations.powerLimiting.activatingSleepMode.title")}
-                        min={minPowerW()}
-                        max={maxPowerW()}
-                        step={1}
-                        disabled={
-                          powerLimitsConfig().onSleepEnable.resetToDefault ||
-                          !selectedGpu()?.supportsPowerLimiting
-                        }
-                        value={sleepEnableLimitW()}
-                        onChange={(e) =>
-                          setSleepEnablePowerLimit({
-                            limit: Math.round(sliderNumber(e.value)),
-                            default: false,
-                          })
-                        }
-                      />
-                    </View>
-                    <Text
-                      testID="gpu-sleep-enable-watts"
-                      class="w-16 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
-                    >
-                      {`${sleepEnableLimitW()}W`}
-                    </Text>
-                  </View>
-                </View>
-              </If>
-            }
-          >
-            <Switch
-              testID="gpu-sleep-enable-switch"
-              accessibilityLabel={t("gpu-automations.powerLimiting.activatingSleepMode.title")}
-              disabled={!selectedGpu()?.supportsPowerLimiting}
-              checked={powerLimitsConfig().onSleepEnable.enabled}
-              onChange={(e) =>
-                updateAutomationConfig("GPU_POWER_LIMITS", {
-                  onSleepEnable: {
-                    ...powerLimitsConfig().onSleepEnable,
-                    enabled: e.checked,
-                    powerLimit: powerLimitsConfig().onSleepEnable.powerLimit ?? selectedGpu()?.defaultPowerLimit,
-                  },
-                })
-              }
-            />
-          </SettingRow>
 
-          <Divider />
+                  <If when={powerLimitsConfig().onSleepDisable.enabled}>
+                    <SettingRowGroup>
+                      <View class="gap-3 p-4">
+                        <Checkbox
+                          testID="gpu-sleep-disable-default-switch"
+                          label={t("gpu-automations.powerLimiting.inputDefault")}
+                          description={`(${defaultPowerW()}W / ${defaultPowerPct()}%)`}
+                          disabled={!gpuSupported()}
+                          checked={powerLimitsConfig().onSleepDisable.resetToDefault}
+                          onChange={(e) =>
+                            setSleepDisablePowerLimit({
+                              limit: sleepDisableLimitW(),
+                              default: e.checked,
+                            })
+                          }
+                        />
+                        <View
+                          class={`gap-1.5 ${
+                            powerLimitsConfig().onSleepDisable.resetToDefault ? "opacity-50" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text
+                              testID="gpu-sleep-disable-watts"
+                              class="font-mono text-(length:--type-sm) font-medium tabular-nums text-foreground"
+                            >
+                              {`${sleepDisableLimitW()}W`}
+                            </Text>
+                            <Text
+                              testID="gpu-sleep-disable-pct"
+                              class="font-mono text-(length:--type-sm) tabular-nums text-muted-foreground"
+                            >
+                              {`${sleepDisablePct()}%`}
+                            </Text>
+                          </View>
+                          <Slider
+                            testID="gpu-sleep-disable-slider"
+                            accessibilityLabel={t(
+                              "gpu-automations.powerLimiting.deactivatingSleepMode.title"
+                            )}
+                            min={minPowerW()}
+                            max={maxPowerW()}
+                            step={1}
+                            disabled={
+                              powerLimitsConfig().onSleepDisable.resetToDefault || !gpuSupported()
+                            }
+                            value={sleepDisableLimitW()}
+                            onChange={(e) =>
+                              setSleepDisablePowerLimit({
+                                limit: Math.round(sliderNumber(e.value)),
+                                default: false,
+                              })
+                            }
+                          />
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${minPowerW()}W`}
+                            </Text>
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${maxPowerW()}W`}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    </SettingRowGroup>
+                  </If>
+                </SettingList>
+              </SettingCategory>
 
-          <SettingRow
-            icon="sun"
-            title={t("gpu-automations.powerLimiting.deactivatingSleepMode.title")}
-            description={t("gpu-automations.powerLimiting.deactivatingSleepMode.description")}
-            disabled={!selectedGpu()?.supportsPowerLimiting}
-            bottom={
-              <If when={powerLimitsConfig().onSleepDisable.enabled}>
-                <View class="gap-2 pl-7">
-                  <SettingRow
-                    compact
-                    title={t("gpu-automations.powerLimiting.inputDefault")}
-                    description={
-                      selectedGpu()?.defaultPowerLimit !== undefined
-                        ? `${Math.round(selectedGpu()!.defaultPowerLimit!)}W`
-                        : undefined
-                    }
-                  >
-                    <Switch
-                      testID="gpu-sleep-disable-default-switch"
-                      accessibilityLabel={t("gpu-automations.powerLimiting.inputDefault")}
-                      checked={powerLimitsConfig().onSleepDisable.resetToDefault}
-                      onChange={(e) =>
-                        setSleepDisablePowerLimit({
-                          limit: sleepDisableLimitW(),
-                          default: e.checked,
-                        })
-                      }
-                    />
-                  </SettingRow>
-                  <View class="flex-row items-center gap-3">
-                    <View class="min-w-0 flex-1">
-                      <Slider
-                        testID="gpu-sleep-disable-slider"
-                        accessibilityLabel={t("gpu-automations.powerLimiting.deactivatingSleepMode.title")}
-                        min={minPowerW()}
-                        max={maxPowerW()}
-                        step={1}
-                        disabled={
-                          powerLimitsConfig().onSleepDisable.resetToDefault ||
-                          !selectedGpu()?.supportsPowerLimiting
-                        }
-                        value={sleepDisableLimitW()}
-                        onChange={(e) =>
-                          setSleepDisablePowerLimit({
-                            limit: Math.round(sliderNumber(e.value)),
-                            default: false,
-                          })
-                        }
-                      />
-                    </View>
-                    <Text
-                      testID="gpu-sleep-disable-watts"
-                      class="w-16 text-right font-mono text-(length:--type-sm) tabular-nums text-foreground"
-                    >
-                      {`${sleepDisableLimitW()}W`}
-                    </Text>
-                  </View>
-                </View>
-              </If>
-            }
-          >
-            <Switch
-              testID="gpu-sleep-disable-switch"
-              accessibilityLabel={t("gpu-automations.powerLimiting.deactivatingSleepMode.title")}
-              disabled={!selectedGpu()?.supportsPowerLimiting}
-              checked={powerLimitsConfig().onSleepDisable.enabled}
-              onChange={(e) =>
-                updateAutomationConfig("GPU_POWER_LIMITS", {
-                  onSleepDisable: {
-                    ...powerLimitsConfig().onSleepDisable,
-                    enabled: e.checked,
-                    powerLimit: powerLimitsConfig().onSleepDisable.powerLimit ?? selectedGpu()?.defaultPowerLimit,
-                  },
-                })
-              }
-            />
-          </SettingRow>
-        </CardContent>
-      </Card>
-
-      <Card testID="gpu-afterburner-card">
-        <CardHeader>
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="min-w-0 flex-1 gap-1">
-              <CardTitle>{t("gpu-automations.tabs.msiAfterburner")}</CardTitle>
-              <CardDescription>{stripHtml(t("gpu-automations.msiAfterburner.description"))}</CardDescription>
+              <Alert
+                testID="gpu-power-limits-warning-alert"
+                tone="info"
+                icon="warning"
+                description={t("gpu-automations.powerLimiting.enabledWarning")}
+                action={
+                  <Button
+                    testID="gpu-power-limits-disable-btn"
+                    variant="secondary"
+                    size="sm"
+                    label={t("gpu-automations.disable")}
+                    onPress={() => disableGpuAutomations()}
+                  />
+                }
+              />
             </View>
-            <Switch
-              testID="gpu-afterburner-enabled-switch"
-              accessibilityLabel={t("gpu-automations.tabs.msiAfterburner")}
-              checked={afterburnerConfig().enabled}
-              onChange={(e) =>
-                updateAutomationConfig("MSI_AFTERBURNER", { enabled: e.checked })
-              }
+          </If>
+        </View>
+      </If>
+
+      <If when={panel() === "ENABLED" && activeTab() === "MSI_AFTERBURNER"}>
+        <View testID="gpu-afterburner-tab" class="gap-5">
+          <View class="flex-row items-center justify-between gap-4">
+            <Text class="min-w-0 flex-1 text-(length:--type-sm) text-muted-foreground">
+              {stripHtml(t("gpu-automations.msiAfterburner.description"))}
+            </Text>
+            <Image
+              testID="gpu-afterburner-icon"
+              src={afterburnerIcon}
+              class="size-16 shrink-0"
+              style={{ objectFit: "contain" }}
             />
           </View>
-        </CardHeader>
 
-        <CardContent>
-          <Field
-            label={t("gpu-automations.msiAfterburner.executable.title")}
+          <SettingCategory
+            title={t("gpu-automations.msiAfterburner.executable.title")}
             description={stripHtml(t("gpu-automations.msiAfterburner.executable.description"))}
           >
-            <View class="flex-row items-center gap-2">
-              <View class="min-w-0 flex-1">
-                <Input
-                  testID="gpu-afterburner-path-input"
-                  accessibilityLabel={t("gpu-automations.msiAfterburner.executable.title")}
-                  leadingIcon="folder"
-                  value={afterburnerConfig().msiAfterburnerPath}
-                  onChange={(e) =>
-                    updateAutomationConfig("MSI_AFTERBURNER", {
-                      msiAfterburnerPath: e.value,
-                    })
-                  }
-                />
-              </View>
-              <Button
-                testID="gpu-afterburner-verify-btn"
-                variant="outline"
-                size="md"
-                icon="check-circle"
-                label={t("runAutomations.testCommands")}
-                onPress={() => void setMsiAfterburnerPath(afterburnerConfig().msiAfterburnerPath)}
+            <SettingList>
+              <SettingRow
+                title={t("gpu-automations.msiAfterburner.executable.title")}
+                onResetDefault={
+                  afterburnerConfig().msiAfterburnerPath !==
+                  AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.msiAfterburnerPath
+                    ? () =>
+                        validateAfterburnerPathNow(
+                          AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.msiAfterburnerPath
+                        )
+                    : undefined
+                }
+                bottom={
+                  <View class="gap-3">
+                    <View class="flex-row items-center gap-2">
+                      <View class="min-w-0 flex-1">
+                        <Input
+                          testID="gpu-afterburner-path-input"
+                          accessibilityLabel={t(
+                            "gpu-automations.msiAfterburner.executable.title"
+                          )}
+                          leadingIcon="folder"
+                          value={afterburnerConfig().msiAfterburnerPath}
+                          onChange={(e) => scheduleAfterburnerPathValidation(e.value)}
+                          onSubmit={() =>
+                            validateAfterburnerPathNow(afterburnerConfig().msiAfterburnerPath)
+                          }
+                          onBlur={() =>
+                            validateAfterburnerPathNow(afterburnerConfig().msiAfterburnerPath)
+                          }
+                        />
+                      </View>
+                      <Button
+                        testID="gpu-afterburner-verify-btn"
+                        variant="outline"
+                        size="md"
+                        icon="refresh"
+                        loading={msiAfterburnerStatus() === "CHECKING"}
+                        label={t("shared.modals.refresh")}
+                        onPress={() =>
+                          validateAfterburnerPathNow(afterburnerConfig().msiAfterburnerPath)
+                        }
+                      />
+                    </View>
+
+                    <If when={msiAfterburnerStatus() !== "UNKNOWN"}>
+                      <Alert
+                        testID="gpu-afterburner-status-alert"
+                        tone={afterburnerAlertTone()}
+                        description={afterburnerStatusText(msiAfterburnerStatus())}
+                        action={
+                          <If when={msiAfterburnerStatus() === "CHECKING"}>
+                            <Spinner size="sm" />
+                          </If>
+                        }
+                      />
+                    </If>
+                  </View>
+                }
               />
-            </View>
-          </Field>
+            </SettingList>
+          </SettingCategory>
 
-          <If when={msiAfterburnerStatus() !== "UNKNOWN"}>
-            <Alert
-              testID="gpu-afterburner-status-alert"
-              tone={afterburnerAlertTone()}
-              description={stripHtml(t(afterburnerStatusKey(msiAfterburnerStatus())))}
-            />
-          </If>
+          <SettingCategory title={t("gpu-automations.automations")}>
+            <SettingList>
+              <SettingRow
+                title={t("gpu-automations.msiAfterburner.sleepModeEnable.title")}
+                description={t("gpu-automations.msiAfterburner.sleepModeEnable.description")}
+                onResetDefault={
+                  afterburnerConfig().onSleepEnableProfile !==
+                  AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.onSleepEnableProfile
+                    ? () =>
+                        updateAutomationConfig("MSI_AFTERBURNER", {
+                          onSleepEnableProfile:
+                            AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.onSleepEnableProfile,
+                        })
+                    : undefined
+                }
+              >
+                <Select
+                  testID="gpu-afterburner-enable-select"
+                  accessibilityLabel={t("gpu-automations.msiAfterburner.sleepModeEnable.title")}
+                  size="sm"
+                  class="w-44"
+                  items={profileOptions()}
+                  value={String(afterburnerConfig().onSleepEnableProfile)}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.value ?? "0", 10);
+                    updateAutomationConfig("MSI_AFTERBURNER", {
+                      onSleepEnableProfile: Number.isFinite(parsed) ? parsed : 0,
+                    });
+                  }}
+                />
+              </SettingRow>
 
-          <Divider />
+              <Divider />
 
-          <SettingRow
-            icon="moon"
-            title={t("gpu-automations.msiAfterburner.sleepModeEnable.title")}
-            description={t("gpu-automations.msiAfterburner.sleepModeEnable.description")}
-          >
-            <Select
-              testID="gpu-afterburner-enable-select"
-              accessibilityLabel={t("gpu-automations.msiAfterburner.sleepModeEnable.title")}
-              size="sm"
-              class="w-44"
-              items={profileOptions()}
-              value={String(afterburnerConfig().onSleepEnableProfile)}
-              onChange={(e) => {
-                const parsed = Number.parseInt(e.value ?? "0", 10);
-                updateAutomationConfig("MSI_AFTERBURNER", {
-                  onSleepEnableProfile: Number.isFinite(parsed) ? parsed : 0,
-                });
-              }}
-            />
-          </SettingRow>
+              <SettingRow
+                title={t("gpu-automations.msiAfterburner.sleepModeDisable.title")}
+                description={t("gpu-automations.msiAfterburner.sleepModeDisable.description")}
+                onResetDefault={
+                  afterburnerConfig().onSleepDisableProfile !==
+                  AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.onSleepDisableProfile
+                    ? () =>
+                        updateAutomationConfig("MSI_AFTERBURNER", {
+                          onSleepDisableProfile:
+                            AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER.onSleepDisableProfile,
+                        })
+                    : undefined
+                }
+              >
+                <Select
+                  testID="gpu-afterburner-disable-select"
+                  accessibilityLabel={t("gpu-automations.msiAfterburner.sleepModeDisable.title")}
+                  size="sm"
+                  class="w-44"
+                  items={profileOptions()}
+                  value={String(afterburnerConfig().onSleepDisableProfile)}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.value ?? "0", 10);
+                    updateAutomationConfig("MSI_AFTERBURNER", {
+                      onSleepDisableProfile: Number.isFinite(parsed) ? parsed : 0,
+                    });
+                  }}
+                />
+              </SettingRow>
+            </SettingList>
+          </SettingCategory>
 
-          <Divider />
-
-          <SettingRow
-            icon="sun"
-            title={t("gpu-automations.msiAfterburner.sleepModeDisable.title")}
-            description={t("gpu-automations.msiAfterburner.sleepModeDisable.description")}
-          >
-            <Select
-              testID="gpu-afterburner-disable-select"
-              accessibilityLabel={t("gpu-automations.msiAfterburner.sleepModeDisable.title")}
-              size="sm"
-              class="w-44"
-              items={profileOptions()}
-              value={String(afterburnerConfig().onSleepDisableProfile)}
-              onChange={(e) => {
-                const parsed = Number.parseInt(e.value ?? "0", 10);
-                updateAutomationConfig("MSI_AFTERBURNER", {
-                  onSleepDisableProfile: Number.isFinite(parsed) ? parsed : 0,
-                });
-              }}
-            />
-          </SettingRow>
-        </CardContent>
-      </Card>
+          <Alert
+            testID="gpu-afterburner-warning-alert"
+            tone="info"
+            icon="warning"
+            description={stripHtml(t("gpu-automations.msiAfterburner.enabledWarning"))}
+            action={
+              <Button
+                testID="gpu-afterburner-disable-btn"
+                variant="secondary"
+                size="sm"
+                label={t("gpu-automations.disable")}
+                onPress={() => disableGpuAutomations()}
+              />
+            }
+          />
+        </View>
+      </If>
     </Pane>
   );
 }

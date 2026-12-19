@@ -129,11 +129,10 @@ test("ShutdownSequenceModal and FirstRunOnboardingModal render and complete acti
   await app.press("id:shutdown-cancel-btn");
   await app.waitFor("id:shutdown-sequence-modal", { state: "gone" });
 
-  // Open First-Run Onboarding modal, switch options, and confirm.
+  // Open First-Run Onboarding modal and pick a language tile from the 4-column flag grid.
   await app.press("id:fixture-open-onboarding-btn");
   await app.waitFor("id:first-run-onboarding-modal");
-  await app.press("id:onboarding-telemetry-switch");
-  await app.press("id:onboarding-complete-btn");
+  await app.press("id:onboarding-lang-en");
   await app.waitFor("id:first-run-onboarding-modal", { state: "gone" });
   await app.waitFor("text:LangPicked: yes | Flag: yes | Lang: en");
 });
@@ -180,11 +179,13 @@ test("OverviewPage renders 2-column layout with sleeping character illustration,
   await app.waitFor("id:overview-sleep-card >> text:Active");
   await app.waitFor("text:Sleep mode enabled");
 
-  // Toggle Sleep Mode back off via the hero action bar button, then clear the event log.
+  // Toggle Sleep Mode back off via the hero action bar button, then clear the event log via confirmation dialog.
   await app.press("id:overview-sleep-toggle");
   await app.waitFor("id:overview-sleep-card >> text:Inactive");
   await app.waitFor("text:Sleep mode disabled");
   await app.press("id:overview-clear-log-btn");
+  await app.waitFor("text:Confirm clear");
+  await app.press("text:Clear");
   await app.waitFor("id:overview-event-log-empty");
 
   // Sticky footer button navigates to Device Manager.
@@ -307,7 +308,7 @@ test("SleepDetectionPage displays live monitor, always-visible advanced tweaks, 
   await app.waitFor("id:sleep-detection-page");
   await app.waitFor("id:sleep-detection-tab-detection");
 
-  // Detection tab: enable detector, verify calibration warning, live monitor, localized pose, always-visible advanced slider, and HR chart.
+  // Detection tab: enable detector, verify calibration warning, live monitor, localized pose, and always-visible advanced slider.
   await app.press("id:sleep-detector-enable-switch");
   await app.waitFor("id:sleep-detector-calibration-warning");
   await app.waitFor("id:sleep-detector-live-monitor");
@@ -315,7 +316,6 @@ test("SleepDetectionPage displays live monitor, always-visible advanced tweaks, 
   await app.waitFor("id:sleeping-pose-badge >> text:Left Side");
   await app.waitFor("id:sleep-detector-advanced-section");
   await app.waitFor("id:sleep-detector-window-minutes");
-  await app.waitFor("id:sleep-detection-hr-chart");
 
   // Sensitivity Select popup interaction updates active threshold readout.
   await app.press("label:Sensitivity");
@@ -328,7 +328,7 @@ test("SleepDetectionPage displays live monitor, always-visible advanced tweaks, 
   await app.waitFor("id:sleep-detector-window-start");
   await app.waitFor("id:sleep-detector-window-end");
 
-  // Switch to Enabling Sleep Mode tab and verify clean .settings card (without invented SteamVR Status card).
+  // Switch to Enabling Sleep Mode tab, verify clean .settings card, toggle automations, and reveal Heart-Rate History chart.
   await app.press("text:Enabling Sleep Mode");
   await app.waitFor("id:sleep-detection-tab-enable");
   await app.waitFor("id:sleep-enable-settings-card");
@@ -337,6 +337,8 @@ test("SleepDetectionPage displays live monitor, always-visible advanced tweaks, 
   await app.press("id:enable-battery-switch");
   await app.press("id:enable-controllers-off-switch");
   await app.press("id:enable-hr-calm-switch");
+  await app.press("id:sleep-detection-toggle-hr-history-btn");
+  await app.waitFor("id:sleep-detection-hr-chart");
 
   // Switch to Disabling Sleep Mode tab, toggle automations, and verify friend whitelist picker.
   await app.press("text:Disabling Sleep Mode");

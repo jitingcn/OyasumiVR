@@ -1,7 +1,11 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Image, openUrl, signal, Text, View, type ImageAsset } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import cvrIcon from "../../../assets/images/cvr_icon.png";
+import resoniteIcon from "../../../assets/images/resonite_icon.png";
+import steamIcon from "../../../assets/images/steam_icon.png";
+import vrcIcon from "../../../assets/images/vrc_icon.png";
 import { t } from "../../i18n";
 import {
-  FrameLimitConfigOptions,
   FrameLimiterPresets,
   type FrameLimitAutomationsAppConfig,
   type FrameLimitConfigOption,
@@ -15,382 +19,260 @@ import {
   updateAutomationConfig,
 } from "../../services";
 import {
+  Accordion,
+  AccordionItem,
   Alert,
-  AlertDialog,
-  Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Checkbox,
   Dialog,
-  Divider,
-  EmptyState,
   Field,
-  Icon,
+  FrameLimiterSelector,
   Input,
   NumberInput,
   Pane,
-  SectionHeader,
-  Select,
+  SettingCategory,
+  SettingList,
   SettingRow,
-  Switch,
-  type SelectItem,
+  SettingRowGroup,
+  focusRing,
 } from "../../ui";
+import { stripHtmlTags } from "./shared";
 
 type FrameLimitEventField = "onSleepEnable" | "onSleepDisable" | "onSleepPreparation";
 
-function encodeOption(opt: FrameLimitConfigOption): string {
-  return String(opt);
+const FRAME_LIMIT_EVENT_FIELDS: readonly FrameLimitEventField[] = [
+  "onSleepEnable",
+  "onSleepDisable",
+  "onSleepPreparation",
+];
+
+const APP_ICONS: Record<number, ImageAsset> = {
+  438100: vrcIcon,
+  2519830: resoniteIcon,
+  661130: cvrIcon,
+};
+
+const DISCORD_URL = "https://discord.gg/7MqdPJhYxC";
+
+function appIconForId(appId: number): ImageAsset {
+  return APP_ICONS[appId] ?? steamIcon;
 }
 
-function decodeOption(raw: string | null): FrameLimitConfigOption {
-  if (raw === "AUTO" || raw === "DISABLED") return raw;
-  const parsed = Number(raw);
-  if (
-    parsed === 0 ||
-    parsed === 1 ||
-    parsed === 2 ||
-    parsed === 3 ||
-    parsed === 4 ||
-    parsed === 5
-  ) {
-    return parsed;
-  }
-  return "DISABLED";
-}
-
-function formatFrameLimitLabel(
-  option: FrameLimitConfigOption,
-  displayHz: number | null
-): string {
-  if (option === "DISABLED") return t("frame-limiter.selector.disabled");
-  if (option === "AUTO") return t("frame-limiter.selector.auto");
-  if (option === 0) return t("frame-limiter.selector.noLimit");
-  const pct = Math.round((1 / (option + 1)) * 100);
-  if (displayHz && displayHz > 0) {
-    const fps = Math.round(displayHz / (option + 1));
-    return `${fps} FPS (${pct}%)`;
-  }
-  return `${pct}% (1/${option + 1})`;
-}
-
-/** SteamVR per-application frame limiter automation configuration page. */
+/** SteamVR per-application frame limiter automation page using upstream 5+2 visual selectors. */
 export function FrameLimiterPage() {
   const addModalOpen = signal(false);
-  const newAppId = signal<number | null>(null);
-  const newAppLabel = signal("");
-  const newOnSleepEnable = signal<FrameLimitConfigOption>("DISABLED");
-  const newOnSleepDisable = signal<FrameLimitConfigOption>("DISABLED");
-  const newOnSleepPreparation = signal<FrameLimitConfigOption>("DISABLED");
-  const addError = signal<string | null>(null);
-
-  const removeTarget = signal<FrameLimitAutomationsAppConfig | null>(null);
+  const customAppId = signal<number | null>(null);
+  const customAppLabel = signal("");
+  const customError = signal<string | null>(null);
 
   const frameLimitConfig = computed(() => automationConfigs().FRAME_LIMIT_AUTOMATIONS);
-  const hmdRefreshRate = computed<number | null>(() => {
+
+  const hmdHz = computed<number | undefined>(() => {
     const hmd = openvrDevices().find((d) => d.class === "HMD" && d.isConnected);
-    return hmd?.displayFrequency && hmd.displayFrequency > 0 ? hmd.displayFrequency : null;
+    return hmd?.displayFrequency && hmd.displayFrequency > 0 ? hmd.displayFrequency : undefined;
   });
 
-  const automationOptionItems = computed<SelectItem[]>(() =>
-    FrameLimitConfigOptions.map((opt) => ({
-      value: encodeOption(opt),
-      title: formatFrameLimitLabel(opt, hmdRefreshRate()),
-    }))
-  );
-
-  const directOptionItems = computed<SelectItem[]>(() =>
-    FrameLimitConfigOptions.filter((opt) => opt !== "DISABLED").map((opt) => ({
-      value: encodeOption(opt),
-      title: formatFrameLimitLabel(opt, hmdRefreshRate()),
-    }))
-  );
-
   const openAddModal = () => {
-    const existingIds = new Set(frameLimitConfig().configs.map((c) => c.appId));
-    const nextPreset = FrameLimiterPresets.find((p) => !existingIds.has(p.appId));
-    newAppId.set(nextPreset ? nextPreset.appId : null);
-    newAppLabel.set(nextPreset ? nextPreset.appLabel : "");
-    newOnSleepEnable.set("DISABLED");
-    newOnSleepDisable.set("DISABLED");
-    newOnSleepPreparation.set("DISABLED");
-    addError.set(null);
+    customAppId.set(null);
+    customAppLabel.set("");
+    customError.set(null);
     addModalOpen.set(true);
   };
 
-  const applyPresetToModal = (appId: number, appLabel: string) => {
-    newAppId.set(appId);
-    newAppLabel.set(appLabel);
-    addError.set(null);
-  };
-
-  const confirmAddApplication = () => {
-    const appId = newAppId();
-    const label = newAppLabel().trim();
-    if (appId === null || !Number.isInteger(appId) || appId <= 0 || !label) {
-      addError.set(t("frame-limiter.add-application-modal.instruction"));
-      return;
-    }
+  const addLimiterEntry = (appId: number, appLabel: string) => {
     const existing = frameLimitConfig().configs;
     if (existing.some((c) => c.appId === appId)) {
-      addError.set(t("frame-limiter.add-application-modal.instruction"));
+      addModalOpen.set(false);
       return;
     }
-
     const entry: FrameLimitAutomationsAppConfig = {
       appId,
-      appLabel: label,
-      onSleepEnable: newOnSleepEnable(),
-      onSleepDisable: newOnSleepDisable(),
-      onSleepPreparation: newOnSleepPreparation(),
+      appLabel,
+      onSleepEnable: "DISABLED",
+      onSleepDisable: "DISABLED",
+      onSleepPreparation: "DISABLED",
     };
-
     updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", {
+      enabled: true,
       configs: [...existing, entry],
     });
     addModalOpen.set(false);
   };
 
-  const updateAppEventOption = (
-    appId: number,
-    field: FrameLimitEventField,
-    value: FrameLimitConfigOption
-  ) => {
-    const nextConfigs = frameLimitConfig().configs.map((entry) =>
-      entry.appId === appId ? { ...entry, [field]: value } : entry
-    );
-    updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", { configs: nextConfigs });
+  const addCustomApplication = () => {
+    const appId = customAppId();
+    const label = customAppLabel().trim();
+    if (appId === null || !Number.isInteger(appId) || appId <= 0 || !label) {
+      customError.set(t("frame-limiter.add-application-modal.instruction"));
+      return;
+    }
+    if (frameLimitConfig().configs.some((c) => c.appId === appId)) {
+      customError.set(t("frame-limiter.add-application-modal.instruction"));
+      return;
+    }
+    addLimiterEntry(appId, label);
   };
 
-  const confirmRemoveApplication = () => {
-    const target = removeTarget();
-    if (!target) return;
-    const nextConfigs = frameLimitConfig().configs.filter((c) => c.appId !== target.appId);
-    updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", { configs: nextConfigs });
-    removeTarget.set(null);
+  const removeLimiter = (appId: number) => {
+    const nextConfigs = frameLimitConfig().configs.filter((c) => c.appId !== appId);
+    updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", {
+      configs: nextConfigs,
+    });
+  };
+
+  const setEventFrameLimit = (
+    appId: number,
+    value: FrameLimitConfigOption,
+    field: FrameLimitEventField
+  ) => {
+    const nextConfigs = frameLimitConfig().configs.map((entry) => {
+      if (entry.appId !== appId) return entry;
+      const nextValue: FrameLimitConfigOption = entry[field] === value ? "DISABLED" : value;
+      return { ...entry, [field]: nextValue };
+    });
+    updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", {
+      enabled: true,
+      configs: nextConfigs,
+    });
+  };
+
+  const toggleEventFrameLimit = (appId: number, field: FrameLimitEventField) => {
+    const entry = frameLimitConfig().configs.find((c) => c.appId === appId);
+    if (!entry) return;
+    const nextValue: FrameLimitConfigOption = entry[field] === "DISABLED" ? 1 : "DISABLED";
+    setEventFrameLimit(appId, nextValue, field);
   };
 
   return (
-    <Pane scrollable testID="frame-limiter-page">
-      <SectionHeader
-        title={t("frame-limiter.title")}
-        description={t("frame-limiter.description")}
-        icon="gauge"
-        badge={
-          <Badge
-            size="sm"
-            tone={openvrStatus() === "INITIALIZED" ? "success" : "secondary"}
-            label={
-              hmdRefreshRate() !== null
-                ? `${Math.round(hmdRefreshRate()!)} Hz`
-                : `${t("settings.troubleshooting.status.steamvr.label")}: ${t(`settings.troubleshooting.status.steamvr.${openvrStatus()}`)}`
-            }
-          />
-        }
-        actions={
-          <View class="flex-row items-center gap-2">
-            <Switch
-              testID="frame-limiter-master-switch"
-              checked={frameLimitConfig().enabled}
-              accessibilityLabel={t("frame-limiter.title")}
-              onChange={(e) =>
-                updateAutomationConfig("FRAME_LIMIT_AUTOMATIONS", { enabled: e.checked })
-              }
-            />
-            <Button
-              testID="frame-limiter-add-btn"
-              variant="primary"
-              size="sm"
-              icon="plus"
-              label={t("frame-limiter.addLimiter")}
-              onPress={openAddModal}
-            />
-          </View>
-        }
-      />
-
-      <Alert
-        tone="warning"
-        description={t("frame-limiter.supportedHardwareWarning")}
-      />
+    <Pane title={t("frame-limiter.title")} scrollable testID="frame-limiter-page">
+      <Text class="text-(length:--type-sm) text-muted-foreground">
+        {t("frame-limiter.description")}
+      </Text>
 
       <If when={openvrStatus() !== "INITIALIZED"}>
         <Alert
-          tone="info"
+          testID="frame-limiter-steamvr-alert"
+          tone="warning"
           description={t("frame-limiter.steamvrRequired")}
         />
       </If>
 
-      <If
-        when={frameLimitConfig().configs.length > 0}
-        else={
-          <EmptyState
-            testID="frame-limiter-empty"
-            icon="gauge"
-            title={t("frame-limiter.frameLimits")}
-            description={t("frame-limiter.noLimits")}
-            action={
-              <Button
-                variant="primary"
-                icon="plus"
-                label={t("frame-limiter.addLimiter")}
-                onPress={openAddModal}
-              />
-            }
+      <SettingCategory
+        title={t("frame-limiter.frameLimits")}
+        headerEnd={
+          <Button
+            testID="frame-limiter-add-btn"
+            variant="primary"
+            size="sm"
+            icon="add"
+            label={t("frame-limiter.addLimiter")}
+            onPress={openAddModal}
           />
         }
       >
-        <View class="gap-3">
-          <Each of={frameLimitConfig().configs} key={(app) => app.appId}>
-            {(app) => {
-              const liveLimit = () => activeFrameLimits()[app().appId] ?? null;
+        <If
+          when={frameLimitConfig().configs.length > 0}
+          else={
+            <View
+              testID="frame-limiter-empty"
+              class="items-center justify-center rounded-(--radius) bg-surface-1 px-6 py-8"
+            >
+              <Text class="text-center text-(length:--type-sm) text-muted-foreground">
+                {t("frame-limiter.noLimits")}
+              </Text>
+            </View>
+          }
+        >
+          <View class="gap-4">
+            <Each of={frameLimitConfig().configs} key={(app) => app.appId}>
+              {(app) => {
+                const liveLimit = () => activeFrameLimits()[app().appId] ?? undefined;
+                const steamVrOffline = () => openvrStatus() !== "INITIALIZED";
 
-              return (
-                <Card
-                  testID={`frame-limiter-app-card-${app().appId}`}
-                  class={frameLimitConfig().enabled ? "" : "opacity-60"}
-                >
-                  <CardHeader>
-                    <View class="flex-row flex-wrap items-center justify-between gap-2">
-                      <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                        <Icon name="gauge" size={18} tone="primary" />
-                        <CardTitle>{app().appLabel}</CardTitle>
-                        <Badge size="sm" tone="secondary" label={`#${app().appId}`} />
-                        <If when={liveLimit() !== null}>
-                          <Badge
-                            size="sm"
-                            tone="info"
-                            label={formatFrameLimitLabel(liveLimit()!, hmdRefreshRate())}
-                          />
-                        </If>
+                return (
+                  <SettingList testID={`frame-limiter-app-card-${app().appId}`}>
+                    {/* Top app row: icon, title + Remove link, live FrameLimiterSelector */}
+                    <View class="flex-row flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                      <View class="min-w-0 flex-1 flex-row items-center gap-3">
+                        <Image
+                          src={appIconForId(app().appId)}
+                          class="shrink-0 rounded-(--radius)"
+                          style={{ width: 38, height: 38 }}
+                          accessibilityLabel={app().appLabel}
+                        />
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class="truncate text-(length:--type-base) font-medium text-foreground">
+                            {app().appLabel}
+                          </Text>
+                          <BaseButton
+                            testID={`frame-limiter-remove-${app().appId}`}
+                            accessibilityLabel={`${t("frame-limiter.removeLimiter")} ${app().appLabel}`}
+                            onPress={() => removeLimiter(app().appId)}
+                            class={`self-start rounded-sm hover:opacity-85 active:opacity-70 ${focusRing}`}
+                          >
+                            <Text class="text-(length:--type-xs) font-medium text-destructive">
+                              {t("frame-limiter.removeLimiter")}
+                            </Text>
+                          </BaseButton>
+                        </View>
                       </View>
-                      <Button
-                        testID={`frame-limiter-remove-${app().appId}`}
-                        variant="ghost"
-                        size="sm"
-                        icon="trash"
-                        label={t("frame-limiter.removeLimiter")}
-                        onPress={() => removeTarget.set(app())}
+
+                      <FrameLimiterSelector
+                        testID={`frame-limiter-direct-${app().appId}`}
+                        activeValue={liveLimit()}
+                        displayFrequency={hmdHz()}
+                        disabled={steamVrOffline()}
+                        disabledOverlayMessage={t("frame-limiter.directControlRequiresSteamVR")}
+                        onSelect={(val) => {
+                          void setFrameLimitForAppId(app().appId, val).catch(() => {});
+                        }}
                       />
                     </View>
-                  </CardHeader>
-                  <CardContent>
-                    <SettingRow
-                      compact
-                      title={t("frame-limiter.onSleepEnable")}
-                      icon="moon"
-                      disabled={!frameLimitConfig().enabled}
-                    >
-                      <View class="w-48">
-                        <Select
-                          testID={`frame-limiter-sleep-enable-${app().appId}`}
-                          accessibilityLabel={`${app().appLabel} ${t("frame-limiter.onSleepEnable")}`}
-                          items={automationOptionItems()}
-                          value={encodeOption(app().onSleepEnable)}
-                          disabled={!frameLimitConfig().enabled}
-                          onChange={(e) =>
-                            updateAppEventOption(
-                              app().appId,
-                              "onSleepEnable",
-                              decodeOption(e.value)
-                            )
-                          }
-                        />
-                      </View>
-                    </SettingRow>
 
-                    <Divider />
+                    {/* Indented event trigger rows */}
+                    <SettingRowGroup class="mb-2">
+                      <Each of={FRAME_LIMIT_EVENT_FIELDS} key={(field) => field}>
+                        {(field) => {
+                          const configured = () => app()[field()];
+                          return (
+                            <View
+                              testID={`frame-limiter-row-${field()}-${app().appId}`}
+                              class="flex-row flex-wrap items-center justify-between gap-3 px-4 py-1.5"
+                            >
+                              <View class="min-w-0 flex-1">
+                                <Checkbox
+                                  testID={`frame-limiter-toggle-${field()}-${app().appId}`}
+                                  size="sm"
+                                  checked={configured() !== "DISABLED"}
+                                  label={t(`frame-limiter.${field()}`)}
+                                  accessibilityLabel={`${app().appLabel} ${t(`frame-limiter.${field()}`)}`}
+                                  onChange={() => toggleEventFrameLimit(app().appId, field())}
+                                />
+                              </View>
+                              <FrameLimiterSelector
+                                testID={`frame-limiter-${field()}-${app().appId}`}
+                                configuredValue={configured()}
+                                displayFrequency={hmdHz()}
+                                onSelect={(val) => setEventFrameLimit(app().appId, val, field())}
+                              />
+                            </View>
+                          );
+                        }}
+                      </Each>
+                    </SettingRowGroup>
+                  </SettingList>
+                );
+              }}
+            </Each>
+          </View>
+        </If>
+      </SettingCategory>
 
-                    <SettingRow
-                      compact
-                      title={t("frame-limiter.onSleepDisable")}
-                      icon="sun"
-                      disabled={!frameLimitConfig().enabled}
-                    >
-                      <View class="w-48">
-                        <Select
-                          testID={`frame-limiter-sleep-disable-${app().appId}`}
-                          accessibilityLabel={`${app().appLabel} ${t("frame-limiter.onSleepDisable")}`}
-                          items={automationOptionItems()}
-                          value={encodeOption(app().onSleepDisable)}
-                          disabled={!frameLimitConfig().enabled}
-                          onChange={(e) =>
-                            updateAppEventOption(
-                              app().appId,
-                              "onSleepDisable",
-                              decodeOption(e.value)
-                            )
-                          }
-                        />
-                      </View>
-                    </SettingRow>
-
-                    <Divider />
-
-                    <SettingRow
-                      compact
-                      title={t("frame-limiter.onSleepPreparation")}
-                      icon="bed"
-                      disabled={!frameLimitConfig().enabled}
-                    >
-                      <View class="w-48">
-                        <Select
-                          testID={`frame-limiter-sleep-prep-${app().appId}`}
-                          accessibilityLabel={`${app().appLabel} ${t("frame-limiter.onSleepPreparation")}`}
-                          items={automationOptionItems()}
-                          value={encodeOption(app().onSleepPreparation)}
-                          disabled={!frameLimitConfig().enabled}
-                          onChange={(e) =>
-                            updateAppEventOption(
-                              app().appId,
-                              "onSleepPreparation",
-                              decodeOption(e.value)
-                            )
-                          }
-                        />
-                      </View>
-                    </SettingRow>
-
-                    <Divider />
-
-                    <SettingRow
-                      compact
-                      title={t("frame-limiter.frameLimits")}
-                      description={
-                        openvrStatus() === "INITIALIZED"
-                          ? undefined
-                          : t("frame-limiter.directControlRequiresSteamVR")
-                      }
-                      icon="play"
-                      disabled={openvrStatus() !== "INITIALIZED"}
-                    >
-                      <View class="w-48">
-                        <Select
-                          testID={`frame-limiter-direct-${app().appId}`}
-                          accessibilityLabel={`${app().appLabel} direct frame limit`}
-                          items={directOptionItems()}
-                          value={liveLimit() !== null ? encodeOption(liveLimit()!) : null}
-                          placeholder={t("frame-limiter.selector.auto")}
-                          disabled={openvrStatus() !== "INITIALIZED"}
-                          onChange={(e) => {
-                            if (e.value !== null) {
-                              void setFrameLimitForAppId(app().appId, decodeOption(e.value)).catch(
-                                () => {}
-                              );
-                            }
-                          }}
-                        />
-                      </View>
-                    </SettingRow>
-                  </CardContent>
-                </Card>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
+      <Alert
+        testID="frame-limiter-hardware-info"
+        tone="info"
+        description={t("frame-limiter.supportedHardwareWarning")}
+      />
 
       {/* Add Application Modal */}
       <Dialog
@@ -404,131 +286,114 @@ export function FrameLimiterPage() {
           if (!e.open) addModalOpen.set(false);
         }}
         footer={
-          <>
-            <Button
-              testID="frame-limiter-add-cancel"
-              variant="secondary"
-              label={t("shared.modals.cancel")}
-              onPress={() => addModalOpen.set(false)}
-            />
-            <Button
-              testID="frame-limiter-add-confirm"
-              variant="primary"
-              icon="plus"
-              label={t("frame-limiter.add-application-modal.add")}
-              onPress={confirmAddApplication}
-            />
-          </>
+          <Button
+            testID="frame-limiter-add-cancel"
+            variant="secondary"
+            label={t("shared.modals.cancel")}
+            onPress={() => addModalOpen.set(false)}
+          />
         }
       >
-        <View class="gap-3">
-          <View class="gap-1.5">
-            <Text class="text-(length:--type-xs) font-medium text-muted-foreground">
-              {t("frame-limiter.add-application-modal.title")}
-            </Text>
-            <View class="flex-row flex-wrap gap-2">
-              <Each of={FrameLimiterPresets} key={(p) => p.appId}>
-                {(preset) => {
-                  const alreadyAdded = () =>
-                    frameLimitConfig().configs.some((c) => c.appId === preset().appId);
-                  return (
+        <View class="gap-4">
+          <SettingList>
+            <Each of={FrameLimiterPresets} key={(preset) => preset.appId}>
+              {(preset) => {
+                const alreadyAdded = () =>
+                  frameLimitConfig().configs.some((c) => c.appId === preset().appId);
+                return (
+                  <SettingRow
+                    compact
+                    title={preset().appLabel}
+                    leading={
+                      <Image
+                        src={appIconForId(preset().appId)}
+                        class="rounded-sm"
+                        style={{ width: 28, height: 28 }}
+                        accessibilityLabel={preset().appLabel}
+                      />
+                    }
+                  >
                     <Button
                       testID={`frame-limiter-preset-${preset().appId}`}
-                      variant={newAppId() === preset().appId ? "primary" : "outline"}
+                      variant="secondary"
                       size="sm"
                       disabled={alreadyAdded()}
-                      label={`${preset().appLabel} (${preset().appId})`}
-                      onPress={() => applyPresetToModal(preset().appId, preset().appLabel)}
+                      label={t("frame-limiter.add-application-modal.add")}
+                      onPress={() => addLimiterEntry(preset().appId, preset().appLabel)}
                     />
-                  );
-                }}
-              </Each>
-            </View>
+                  </SettingRow>
+                );
+              }}
+            </Each>
+          </SettingList>
+
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
+            <Text class="min-w-0 flex-1 text-(length:--type-xs) text-muted-foreground">
+              {stripHtmlTags(t("frame-limiter.add-application-modal.notListedHelp"))}
+            </Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="external-link"
+              label="Discord"
+              onPress={() => {
+                void openUrl(DISCORD_URL).catch(() => {});
+              }}
+            />
           </View>
 
-          <View class="flex-row flex-wrap gap-3">
-            <Field label="Steam App ID" required class="w-40">
-              <NumberInput
-                testID="frame-limiter-add-appid"
-                accessibilityLabel="Steam App ID"
-                value={newAppId()}
-                min={1}
-                step={1}
-                onChange={(e) => {
-                  newAppId.set(e.value);
-                  addError.set(null);
-                }}
-              />
-            </Field>
-            <Field label={t("frame-limiter.add-application-modal.title")} required class="min-w-44 flex-1">
-              <Input
-                testID="frame-limiter-add-appname"
-                accessibilityLabel={t("frame-limiter.add-application-modal.title")}
-                placeholder="Resonite"
-                value={newAppLabel()}
-                onChange={(e) => {
-                  newAppLabel.set(e.value);
-                  addError.set(null);
-                }}
-              />
-            </Field>
-          </View>
-
-          <Field label={t("frame-limiter.onSleepEnable")}>
-            <Select
-              testID="frame-limiter-add-sleep-enable"
-              accessibilityLabel={`Initial ${t("frame-limiter.onSleepEnable")}`}
-              items={automationOptionItems()}
-              value={encodeOption(newOnSleepEnable())}
-              onChange={(e) => newOnSleepEnable.set(decodeOption(e.value))}
-            />
-          </Field>
-
-          <Field label={t("frame-limiter.onSleepDisable")}>
-            <Select
-              testID="frame-limiter-add-sleep-disable"
-              accessibilityLabel={`Initial ${t("frame-limiter.onSleepDisable")}`}
-              items={automationOptionItems()}
-              value={encodeOption(newOnSleepDisable())}
-              onChange={(e) => newOnSleepDisable.set(decodeOption(e.value))}
-            />
-          </Field>
-
-          <Field label={t("frame-limiter.onSleepPreparation")}>
-            <Select
-              testID="frame-limiter-add-sleep-prep"
-              accessibilityLabel={`Initial ${t("frame-limiter.onSleepPreparation")}`}
-              items={automationOptionItems()}
-              value={encodeOption(newOnSleepPreparation())}
-              onChange={(e) => newOnSleepPreparation.set(decodeOption(e.value))}
-            />
-          </Field>
-
-          <If when={addError() !== null}>
-            <Alert tone="destructive" description={addError()!} />
-          </If>
+          <Accordion>
+            <AccordionItem
+              value="custom-app"
+              label="Steam App ID"
+              icon="add"
+            >
+              <View class="gap-3">
+                <View class="flex-row flex-wrap items-end gap-2">
+                  <Field label="Steam App ID" class="w-36">
+                    <NumberInput
+                      testID="frame-limiter-add-appid"
+                      size="sm"
+                      accessibilityLabel="Steam App ID"
+                      value={customAppId()}
+                      min={1}
+                      step={1}
+                      onChange={(e) => {
+                        customAppId.set(e.value);
+                        customError.set(null);
+                      }}
+                    />
+                  </Field>
+                  <Field label={t("frame-limiter.add-application-modal.title")} class="min-w-40 flex-1">
+                    <Input
+                      testID="frame-limiter-add-appname"
+                      size="sm"
+                      accessibilityLabel={t("frame-limiter.add-application-modal.title")}
+                      placeholder="Resonite"
+                      value={customAppLabel()}
+                      onChange={(e) => {
+                        customAppLabel.set(e.value);
+                        customError.set(null);
+                      }}
+                      onSubmit={addCustomApplication}
+                    />
+                  </Field>
+                  <Button
+                    testID="frame-limiter-add-custom-btn"
+                    variant="primary"
+                    size="sm"
+                    label={t("frame-limiter.add-application-modal.add")}
+                    onPress={addCustomApplication}
+                  />
+                </View>
+                <If when={customError() !== null}>
+                  <Alert tone="destructive" description={customError()!} />
+                </If>
+              </View>
+            </AccordionItem>
+          </Accordion>
         </View>
       </Dialog>
-
-      {/* Remove Application Confirmation */}
-      <AlertDialog
-        testID="frame-limiter-remove-dialog"
-        open={removeTarget() !== null}
-        title={t("frame-limiter.removeLimiter")}
-        description={
-          removeTarget()
-            ? `${removeTarget()!.appLabel} (#${removeTarget()!.appId})`
-            : ""
-        }
-        confirmLabel={t("frame-limiter.removeLimiter")}
-        cancelLabel={t("shared.modals.cancel")}
-        destructive
-        onConfirm={confirmRemoveApplication}
-        onCancel={() => removeTarget.set(null)}
-        onOpenChange={(e) => {
-          if (!e.open) removeTarget.set(null);
-        }}
-      />
     </Pane>
   );
 }
