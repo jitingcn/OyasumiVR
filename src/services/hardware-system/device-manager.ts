@@ -478,12 +478,12 @@ export function resolveDeviceSelection(selection: DeviceSelection): ResolvedDevi
   return result;
 }
 
-export async function turnOffOvrDevices(ovrDevices: OVRDevice[]): Promise<OVRDevice[]> {
-  if (ovrDevices.length === 0) return [];
+export async function turnOffOvrDevices(ovrDevices: OVRDevice[], signal?: AbortSignal): Promise<OVRDevice[]> {
+  if (ovrDevices.length === 0 || signal?.aborted) return [];
   const [frameDispatched, openhouseDispatched, consoleDispatched] = await Promise.all([
-    turnOffSteamFrameDevices(ovrDevices),
-    turnOffOpenhouseDevices(ovrDevices),
-    turnOffLighthouseConsoleDevices(ovrDevices),
+    turnOffSteamFrameDevices(ovrDevices, signal),
+    turnOffOpenhouseDevices(ovrDevices, signal),
+    turnOffLighthouseConsoleDevices(ovrDevices, signal),
   ]);
   return [...frameDispatched, ...openhouseDispatched, ...consoleDispatched];
 }

@@ -229,60 +229,47 @@ async function runTurnOffDevicesStage(stepTimings: ShutdownSequenceTimings): Pro
 
   shutdownSequenceStage.set("TURNING_OFF_DEVICES");
 
-  const controllers = selected.ovrDevices.filter(
-    (d) => d.class === "Controller" && Boolean(d.canPowerOff) && d.isConnected
-  );
-  const trackers = selected.ovrDevices.filter(
-    (d) => d.class === "GenericTracker" && Boolean(d.canPowerOff) && d.isConnected
-  );
-  const otherOvr = selected.ovrDevices.filter(
-    (d) =>
-      d.class !== "Controller" &&
-      d.class !== "GenericTracker" &&
-      Boolean(d.canPowerOff) &&
-      d.isConnected
-  );
-  const requested = new Set<OVRDevice["serialNumber"]>();
-  for (const group of [controllers, trackers, otherOvr]) {
-    if (cancelFlag) return false;
-    if (!group.length) continue;
-    for (const device of group) requested.add(device.serialNumber);
-    await turnOffOvrDevices(group);
-  }
-
-  let failedOvrDevices: OVRDevice[] = [];
-  if (requested.size > 0) {
-    const deadline = Date.now() + stepTimings.deviceWaitMs;
-    const stillConnected = (device: OVRDevice) =>
-      device.isConnected && requested.has(device.serialNumber);
-    while (!cancelFlag && Date.now() < deadline && openvrDevices().some(stillConnected)) {
-      if (!(await waitOrCancel(Math.min(stepTimings.devicePollMs, Math.max(1, deadline - Date.now()))))) {
-        return false;
-      }
+  const targets = selected.ovrDevices.filter((d) => d.canPowerOff && d.isConnected && d.serialNumber);
+  const requested = new Set(targets.map((d) => d.serialNumber));
+  const lighthouses = lhEnabled ? selected.lighthouseDevices.filter(
+    (d) => (d.powerState === "on" || d.powerState === "booting") && !deviceNeedsIdentifier(d)
+  ) : [];
+  const deadline = Date.now() + stepTimings.deviceWaitMs;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const signal = controller.signal;
+  const stopped = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+  const timer = setTimeout(stop, stepTimings.deviceWaitMs);
+  activeCancelResolvers.add(stop);
+  let lighthousesFailed = lighthouses.length > 0;
+  const stillConnected = (d: OVRDevice) => d.isConnected && requested.has(d.serialNumber);
+  try {
+    for (const group of [
+      targets.filter((d) => d.class === "Controller"),
+      targets.filter((d) => d.class === "GenericTracker"),
+      targets.filter((d) => d.class !== "Controller" && d.class !== "GenericTracker"),
+    ]) {
+      if (cancelFlag || signal.aborted || Date.now() >= deadline) break;
+      if (group.length) await Promise.race([turnOffOvrDevices(group, signal), stopped]);
     }
-    if (cancelFlag) return false;
-    failedOvrDevices = openvrDevices().filter(stillConnected);
-  }
-
-  let lighthousesFailed = false;
-  if (selected.lighthouseDevices.length > 0 && lhEnabled) {
-    if (cancelFlag) return false;
-    const offState = appSettings().lighthousePowerOffState;
-    const eligibleLighthouses = selected.lighthouseDevices.filter(
-      (d) => (d.powerState === "on" || d.powerState === "booting") && !deviceNeedsIdentifier(d)
-    );
-    if (eligibleLighthouses.length > 0) {
-      const results = await Promise.all(
-        eligibleLighthouses.map((device) =>
-          setLighthousePowerState(device, offState, { confirmTimeoutMs: stepTimings.deviceWaitMs })
-        )
-      );
-      if (cancelFlag) return false;
+    if (lighthouses.length && !cancelFlag && !signal.aborted && Date.now() < deadline) {
+      const offState = appSettings().lighthousePowerOffState;
+      const results = await Promise.all(lighthouses.map((device) =>
+        setLighthousePowerState(device, offState, { signal, confirmTimeoutMs: deadline - Date.now() })
+      ));
       lighthousesFailed = results.some((ok) => !ok);
     }
+    while (!cancelFlag && !signal.aborted && Date.now() < deadline && openvrDevices().some(stillConnected)) {
+      if (!(await waitOrCancel(Math.max(1, Math.min(stepTimings.devicePollMs, deadline - Date.now()))))) return false;
+    }
+  } finally {
+    clearTimeout(timer);
+    activeCancelResolvers.delete(stop);
+    stop();
   }
-
-  if (!cancelFlag && (failedOvrDevices.length > 0 || lighthousesFailed)) {
+  if (cancelFlag) return false;
+  const failedOvrDevices = openvrDevices().filter(stillConnected);
+  if (failedOvrDevices.length > 0 || lighthousesFailed) {
     let failure: EventLogFailure = "UNKNOWN";
     if (failedOvrDevices.length === 0) {
       failure = "BASE_STATION_NO_RESPONSE";
@@ -301,17 +288,16 @@ async function runQuitSteamvrStage(stepTimings: ShutdownSequenceTimings): Promis
   if (!cfg.quitSteamVR) return true;
 
   shutdownSequenceStage.set("QUITTING_STEAMVR");
-  await invokeCore("quit_steamvr", { kill: false }).catch(() => {});
-
   const startTime = Date.now();
   const forceDeadline = startTime + stepTimings.steamvrForceKillDelayMs;
   const hardDeadline = startTime + stepTimings.steamvrQuitTimeoutMs;
   let forceKilled = false;
+  if (!cancelFlag) void invokeCore("quit_steamvr", { kill: false }).catch(() => {});
 
   while (!cancelFlag && openvrStatus() !== "INACTIVE" && Date.now() < hardDeadline) {
     if (!forceKilled && Date.now() >= forceDeadline) {
       forceKilled = true;
-      await invokeCore("quit_steamvr", { kill: true }).catch(() => {});
+      void invokeCore("quit_steamvr", { kill: true }).catch(() => {});
     }
     if (openvrStatus() === "INACTIVE") break;
     const nextDeadline = forceKilled ? hardDeadline : Math.min(forceDeadline, hardDeadline);
@@ -344,6 +330,7 @@ async function runPowerDownWindowsStage(stepTimings: ShutdownSequenceTimings): P
   if (!cfg.powerDownWindows) return true;
 
   shutdownSequenceStage.set("POWERING_DOWN");
+  if (cancelFlag) return false;
   const mode = cfg.powerDownWindowsMode;
 
   switch (mode) {

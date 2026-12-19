@@ -173,6 +173,7 @@ export interface SetLighthousePowerStateOptions {
   confirmTimeoutMs?: number;
   retryAttempts?: number;
   retryDelayMs?: number;
+  signal?: AbortSignal;
 }
 
 export async function setLighthousePowerState(
@@ -184,7 +185,8 @@ export async function setLighthousePowerState(
     typeof deviceOrId === "string"
       ? lighthouseDevices().find((d) => d.id === deviceOrId)
       : deviceOrId;
-  if (!device) return false;
+  const signal = options?.signal;
+  if (!device || signal?.aborted) return false;
   if (disabledLighthouseIds().has(device.id)) return false;
 
   let v1Identifier: number | null = null;
@@ -213,10 +215,16 @@ export async function setLighthousePowerState(
   const retryDelayMs = options?.retryDelayMs ?? 150;
 
   let reached = false;
+  let abort: (() => void) | undefined;
+  const cancelled = signal && new Promise<void>((resolve) => {
+    abort = () => resolve();
+    signal.addEventListener("abort", abort);
+  });
   try {
     try {
-      await pRetry(
+      const command = pRetry(
         async () => {
+          if (signal?.aborted || (transition !== undefined && transitions.get(device.id) !== transition)) return;
           await invokeCore("lighthouse_set_device_power_state", {
             deviceId: device.id,
             powerState: state,
@@ -227,6 +235,9 @@ export async function setLighthousePowerState(
         retryAttempts,
         retryDelayMs
       );
+      if (cancelled) await Promise.race([command, cancelled]);
+      else await command;
+      if (signal?.aborted) return false;
     } catch {
       return false;
     }
@@ -234,8 +245,10 @@ export async function setLighthousePowerState(
     const expected =
       device.deviceType === "lighthouseV1" && state === "standby" ? "sleep" : state;
     reached = await new Promise<boolean>((resolve) => {
+      const onAbort = () => finish(false);
       function finish(ok: boolean): void {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         unsubscribe();
         resolve(ok);
       }
@@ -251,11 +264,13 @@ export async function setLighthousePowerState(
         }
       }
       const unsubscribe = onLighthouseDevicesChange(check);
+      signal?.addEventListener("abort", onAbort);
       const timer = setTimeout(() => check(lighthouseDevices(), true), options?.confirmTimeoutMs ?? 10_000);
       check(lighthouseDevices());
     });
     return reached;
   } finally {
+    if (abort) signal?.removeEventListener("abort", abort);
     if (options?.logReason) {
       logLighthousePowerState([reached], state, options.logReason, "SINGLE");
     }

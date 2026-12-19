@@ -700,8 +700,9 @@ describe("Shutdown Sequence", () => {
       powerDownWindows: false,
       turnOffDevices: { types: ["TRACKER"], tagIds: [], devices: [] },
     });
-    await runShutdownSequence("MANUAL", { deviceWaitMs: 1, postStageDelayMs: 0 });
+    await runShutdownSequence("MANUAL", { deviceWaitMs: 20, postStageDelayMs: 0 });
     expect(dispatched).toBe(true);
+    expect(openvrDevices()[0].isTurningOff).toBe(false);
     expect(eventLog().logs.some((e) =>
       e.type === "shutdownSequenceStepFailed" && e.step === "TURNING_OFF_DEVICES"
     )).toBe(true);
