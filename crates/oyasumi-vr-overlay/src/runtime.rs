@@ -43,6 +43,7 @@ pub const DASHBOARD_OVERLAY_KEY: &CStr = c"co.raphii.oyasumivr:DashboardOverlay"
 pub const DASHBOARD_OVERLAY_NAME: &CStr = c"OyasumiVR Dashboard Overlay";
 pub const DASHBOARD_WIDTH_METERS: f32 = 0.45;
 pub const DASHBOARD_PIXELS: [u32; 2] = [1024, 1024];
+const NOTIFICATION_PIXELS: [u32; 2] = [1024, 512];
 
 pub const TOOLTIP_OVERLAY_KEY: &CStr = c"co.raphii.oyasumivr:TooltipOverlay";
 pub const TOOLTIP_OVERLAY_NAME: &CStr = c"OyasumiVR Tooltip Overlay";
@@ -1592,7 +1593,7 @@ impl LiveOpenVrSession {
         let Some(surface) = Self::init_surface(
             self.js_source.as_deref(),
             &self.surface_locale,
-            DASHBOARD_PIXELS,
+            NOTIFICATION_PIXELS,
             "notification",
             surfaces::PanelSurface::new::<surfaces::NotificationRoot>,
         ) else {
@@ -1654,7 +1655,7 @@ impl LiveOpenVrSession {
             (&mut self.tooltip_surface, TOOLTIP_PIXELS, "tooltip"),
             (
                 &mut self.notification_surface,
-                DASHBOARD_PIXELS,
+                NOTIFICATION_PIXELS,
                 "notification",
             ),
             (&mut self.splash_surface, SPLASH_PIXELS, "splash"),

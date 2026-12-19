@@ -12,7 +12,7 @@ const MIN_PROGRESS_DURATION_MS = 100;
 export function NotificationsOverlay(props: NotificationsOverlayProps) {
   const front = (): OverlayNotificationItem | null => props.notifications[0] ?? null;
   const queuedCount = (): number => Math.max(0, props.notifications.length - 1);
-  const progressPct = signal(0);
+  const progress = signal({ id: "", percent: 0 });
   let activeId: string | null = null;
   let delayTimer: ReturnType<typeof setTimeout> | null = null;
   let intervalTimer: ReturnType<typeof setInterval> | null = null;
@@ -36,7 +36,6 @@ export function NotificationsOverlay(props: NotificationsOverlayProps) {
     if (id === activeId) return;
     activeId = id;
     stopTimers();
-    progressPct.set(0);
     if (!id) return;
 
     const duration = active?.duration ?? 0;
@@ -44,17 +43,15 @@ export function NotificationsOverlay(props: NotificationsOverlayProps) {
     delayTimer = setTimeout(() => {
       delayTimer = null;
       const startedAt = Date.now();
-      let tickedMs = 0;
+      const tick = Math.max(PROGRESS_TICK_MS, Math.ceil(animDuration / 100));
       intervalTimer = setInterval(() => {
-        tickedMs += PROGRESS_TICK_MS;
-        const elapsed = Math.max(tickedMs, Date.now() - startedAt);
-        const pct = Math.min(100, Math.round((elapsed / animDuration) * 100));
-        progressPct.set(pct);
+        const pct = Math.min(100, Math.round(((Date.now() - startedAt) / animDuration) * 100));
+        if (progress().id !== id || progress().percent !== pct) progress.set({ id, percent: pct });
         if (pct >= 100 && intervalTimer !== null) {
           clearInterval(intervalTimer);
           intervalTimer = null;
         }
-      }, PROGRESS_TICK_MS);
+      }, tick);
     }, PROGRESS_START_DELAY_MS);
   });
 
@@ -79,10 +76,12 @@ export function NotificationsOverlay(props: NotificationsOverlayProps) {
                 <View
                   testID="overlay-notification-progress"
                   class="h-full rounded-full bg-foreground"
-                  style={{ width: `${progressPct()}%` }}
+                  style={{ width: `${progress().id === item().id ? progress().percent : 0}%` }}
                 />
               </View>
-              <Text class="px-[40px] py-[28px] text-center text-[28px] leading-[38px] text-foreground">
+              <Text class={`px-[40px] py-[28px] text-center text-foreground ${
+                item().message.length > 180 ? "text-[21px] leading-[28px]" : "text-[28px] leading-[38px]"
+              }`}>
                 {item().message}
               </Text>
               <View class="mb-[10px] h-[10px] w-[128px] rounded-full bg-foreground" />

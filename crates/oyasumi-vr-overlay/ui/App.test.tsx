@@ -366,8 +366,31 @@ test("device control 3 bulk tiles emit addNotification, powerOffAllDevices, cool
   ]);
 });
 
+test("queued notifications leave room for a long translated message and reset the progress bar", async () => {
+  const app = await open("./App.tsx", { ...BASE_OPTIONS, height: 512, clock: { time: 0 } });
+  const notifications = [
+    { id: "long", message: "睡眠检测已启动。如果您仍然醒着，请摇头取消。".repeat(10), duration: 60000 },
+    { id: "next", message: "Next", duration: 3000 },
+    { id: "last", message: "Last", duration: 3000 },
+  ];
+  await app.host.send("overlay", { role: "notifications", state: DEFAULT_OVERLAY_STATE, notifications });
+  await app.waitFor("id:overlay-notification-long");
+  const card = app.layout("id:overlay-notification-long")!;
+  expect(card.y).toBeGreaterThanOrEqual(22);
+  expect(card.y + card.height).toBeLessThanOrEqual(512);
+  await app.clock!.runFor(31000);
+  const bar = app.layout("id:overlay-notification-progress")!;
+  expect(bar.width).toBeGreaterThan(280);
+  expect(bar.width).toBeLessThan(320);
+  await app.host.send("overlay", { role: "notifications", state: DEFAULT_OVERLAY_STATE, notifications: notifications.slice(1) });
+  await app.waitFor("id:overlay-notification-next");
+  expect(app.shows("id:overlay-notification-progress")).toBe(false);
+  await app.clock!.runFor(1900);
+  expect(app.layout("id:overlay-notification-progress")!.width).toBe(300);
+});
+
 test("notifications 800px toast, top-half tooltip, frameless splash, dashboardNotice, and CJK locale render cleanly", async () => {
-  const app = await open("./App.tsx", BASE_OPTIONS);
+  const app = await open("./App.tsx", { ...BASE_OPTIONS, height: 512 });
 
   await app.host.send("overlay", {
     role: "notifications",
