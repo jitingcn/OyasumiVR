@@ -335,8 +335,8 @@ export function initNotificationsService(): void {
     });
   }
   registerSleepDetectorNotificationAdapter({
-    sendNotification: (message, durationMs) =>
-      sendNotification(message, undefined, { duration: durationMs }),
+    sendNotification: (message, duration, immediate) =>
+      sendNotification(message, undefined, { duration, immediate }),
     clearNotification: (id) => clearOverlayNotification(id),
     playCancelSound: () => playSound(DEFAULT_NOTIFICATION_SOUND),
   });

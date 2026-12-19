@@ -38,7 +38,7 @@ export type SleepDetectorSensitivity =
   SleepModeEnableForSleepDetectorAutomationConfig["sensitivity"];
 
 export interface SleepDetectorNotificationAdapter {
-  sendNotification(message: string, durationMs?: number): Promise<string | null>;
+  sendNotification(message: string, durationMs?: number, immediate?: boolean): Promise<string | null>;
   clearNotification(id: string): Promise<void>;
   playCancelSound(): Promise<void>;
 }
@@ -235,11 +235,12 @@ async function evaluateSleepDetectorReport(
     try {
       const checkMessage = t("notifications.sleepCheck.content");
       if (notificationAdapter) {
-        notificationId = await notificationAdapter.sendNotification(checkMessage, 8000);
+        notificationId = await notificationAdapter.sendNotification(checkMessage, 8000, true);
       } else {
         const response = await invokeCore<{ notificationId?: string }>("overlay_add_notification", {
           message: checkMessage,
           duration: 8000,
+          immediate: true,
         });
         if (response && typeof response.notificationId === "string") {
           notificationId = response.notificationId;
