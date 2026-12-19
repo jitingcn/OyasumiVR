@@ -21,6 +21,7 @@ import {
   onVrcPlayerLeftRoom,
   stopVrchatLogService,
   vrcLogCurrentLocation,
+  vrcLogInitialLoadComplete,
   vrcLogWorldPlayers,
 } from "../vrchat-log";
 import { trackThrottledEvent } from "../telemetry";
@@ -469,13 +470,23 @@ export async function ensureInviteMessage(
   return messages.find((entry) => entry.slot === availableSlot.slot) ?? null;
 }
 
+export function currentInviteWorld(): WorldContext | null {
+  const world = vrchatWorld();
+  const user = vrchatUser();
+  if (!user || !vrchatProcessActive() || !vrcLogInitialLoadComplete() || !world.loaded || !world.instanceId) {
+    return null;
+  }
+  return world.players.some((player) => player.userId === user.id) ? world : null;
+}
+
 export async function inviteUser(
   inviteeId: string,
   options?: { instanceId?: string; message?: string; messageSlot?: number }
 ): Promise<string | undefined> {
   const gen = cacheGeneration;
-  requireUser("inviting a user");
-  const instanceId = options?.instanceId ?? vrchatWorld().instanceId;
+  const userId = requireUser("inviting a user").id;
+  const world = options?.instanceId === undefined ? currentInviteWorld() : null;
+  const instanceId = options?.instanceId ?? world?.instanceId;
   if (!instanceId) {
     throw new Error("Cannot invite a user when the current world instance is unknown");
   }
@@ -496,6 +507,14 @@ export async function inviteUser(
     typeId: "INVITE",
     runnable: async () => {
       ensureGeneration(gen);
+      if (world) {
+        const current = currentInviteWorld();
+        if (
+          vrchatUser()?.id !== userId ||
+          current?.instanceId !== instanceId ||
+          current.joinedAt !== world.joinedAt
+        ) throw VRCHAT_API_STALE_REQUEST;
+      }
       return vrchatHttpRequest({
         url: `${VRCHAT_API_BASE_URL}/invite/${inviteeId}`,
         method: "POST",

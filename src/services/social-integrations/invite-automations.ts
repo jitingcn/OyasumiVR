@@ -20,6 +20,7 @@ import { isNotificationTypeEnabled, playSoundConfig, sendNotification } from "./
 import { trackEvent } from "./telemetry";
 import {
   acceptInviteRequest,
+  currentInviteWorld,
   declineInvite,
   declineInviteRequest,
   onVrchatNotification,
@@ -27,7 +28,6 @@ import {
   VRChatInviteRefusedError,
   vrchatProcessActive,
   vrchatUser,
-  vrchatWorld,
 } from "./vrchat-api";
 
 const MAX_REFUSAL_TEXT = 200;
@@ -249,8 +249,8 @@ async function handleRequestInvite(notification: VRChatNotification): Promise<vo
     return;
   }
 
-  const world = vrchatWorld();
-  if (!world.instanceId) {
+  const world = currentInviteWorld();
+  if (!world) {
     await playInviteRequestSound(config, false, isSleeping);
     addMessage({
       id: `vrcInviteRequestFailedWorldUnknown_${senderName}`,
@@ -352,7 +352,8 @@ async function handleRequestInvite(notification: VRChatNotification): Promise<vo
 export async function handleVrchatInviteNotification(
   notification: VRChatNotification
 ): Promise<void> {
-  if (notification.type === "requestInvite") {
+  if (notification.receiverUserId && notification.receiverUserId !== vrchatUser()?.id) return;
+  if (notification.type === "requestInvite" && notification.senderUserId) {
     await handleRequestInvite(notification);
   } else if (notification.type === "invite") {
     await handleInvite(notification);

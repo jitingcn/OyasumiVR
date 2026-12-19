@@ -78,6 +78,7 @@ import {
   unreadMessageCount,
   visibleMessages,
   vrCalibrating,
+  vrcLogInitialLoadComplete,
   vrchatProcessActive,
   vrchatSocketStatus,
   vrchatStatus,
@@ -710,9 +711,10 @@ test("VRChat auth, invite auto-accept whitelist/blacklist, and world-unknown war
   expect(messages().some((m) => m.id === "vrcInviteRequestFailedWorldUnknown_Alice")).toBe(true);
 
   // Known world accepts whitelisted friend and logs acceptedInviteRequest
+  vrcLogInitialLoadComplete.set(true);
   vrchatWorld.set({
     instanceId: "wrld_sleep:123",
-    players: [],
+    players: [{ userId: "usr_me", displayName: "Sleeper" }],
     loaded: true,
   });
   await handleVrchatInviteNotification(reqFromFriend);
