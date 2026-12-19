@@ -624,7 +624,7 @@ pub(crate) async fn dispatch(
             Ok(Value::Null)
         }
         "clear_log_files" => {
-            log_utils::clear_log_files().await;
+            log_utils::clear_log_files().await?;
             Ok(Value::Null)
         }
         "debug_report_create" => {

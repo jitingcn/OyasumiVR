@@ -37,35 +37,33 @@ async fn resolve_log_dir() -> Option<PathBuf> {
     super::store_safety::default_app_log_dir().ok()
 }
 
-pub fn clear_log_files_in(log_dir: &Path) -> usize {
+pub fn clear_log_files_in(log_dir: &Path) -> std::io::Result<usize> {
     let entries = match std::fs::read_dir(log_dir) {
         Ok(entries) => entries,
-        Err(e) => {
-            warn!(
-                "[Core] Could not read log directory {}: {e}",
-                log_dir.display()
-            );
-            return 0;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
     };
-    let mut logs_deleted = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() && std::fs::remove_file(path).is_ok() {
-            logs_deleted += 1;
+    let mut deleted = 0;
+    let mut failure = None;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => deleted += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failure = Some(e),
         }
     }
-    logs_deleted
+    failure.map_or(Ok(deleted), Err)
 }
 
-pub async fn clear_log_files() {
-    info!("[Core] Deleting log files...");
-    let Some(log_dir) = resolve_log_dir().await else {
-        warn!("[Core] Log directory is not configured");
-        return;
-    };
-    let logs_deleted = clear_log_files_in(&log_dir);
-    info!("[Core] Deleted {logs_deleted} log file(s)");
+pub async fn clear_log_files() -> Result<(), String> {
+    let dir = resolve_log_dir().await.ok_or("Log directory unavailable")?;
+    let deleted = clear_log_files_in(&dir).map_err(|e| format!("Cannot clear logs: {e}"))?;
+    info!("[Core] Deleted {deleted} log file(s)");
+    Ok(())
 }
 
 pub async fn print_file_debug_data(path: PathBuf) {
@@ -179,11 +177,42 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("keep.log"), b"nested").unwrap();
 
-        let deleted = clear_log_files_in(dir.path());
+        let deleted = clear_log_files_in(dir.path()).unwrap();
         assert_eq!(deleted, 2);
         assert!(!dir.path().join("OyasumiVR.log").exists());
         assert!(!dir.path().join("sidecar.log").exists());
         assert!(nested.join("keep.log").exists());
+    }
+
+    #[test]
+    fn missing_log_directory_is_empty_but_a_failed_scan_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs");
+        assert_eq!(clear_log_files_in(&path).unwrap(), 0);
+        fs::write(&path, "not a directory").unwrap();
+        assert!(clear_log_files_in(&path).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_log_reports_partial_failure_and_can_be_retried() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked.log");
+        let handle = File::options()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+        let other = dir.path().join("other.log");
+        fs::write(&other, "entry").unwrap();
+        assert!(clear_log_files_in(dir.path()).is_err());
+        assert!(!other.exists());
+        drop(handle);
+        assert_eq!(clear_log_files_in(dir.path()).unwrap(), 1);
+        assert!(!locked.exists());
     }
 
     #[tokio::test]
