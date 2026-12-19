@@ -69,7 +69,7 @@ const SETTINGS_KEYS: Partial<Record<PersistentDataCategory, string[]>> = {
   automationSettings: ["AUTOMATION_CONFIGS", "SLEEP_MODE"],
   vrcData: [SETTINGS_KEY_VRCHAT_API],
   integrations: [SETTINGS_KEY_PULSOID_API],
-  miscData: ["THEMING_SETTINGS", SETTINGS_KEY_TELEMETRY_SETTINGS],
+  miscData: ["THEMING_SETTINGS", SETTINGS_KEY_TELEMETRY_SETTINGS, "DEVICE_MANAGER", "STEAM_FRAME_PAIRING"],
 };
 
 function categoryTitle(category: PersistentDataCategory): string {
