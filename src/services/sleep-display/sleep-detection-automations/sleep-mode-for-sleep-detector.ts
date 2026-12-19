@@ -12,6 +12,7 @@ import {
   automationConfigs,
   invokeCore,
   logEvent,
+  onAutomationConfigsChange,
   onCoreEvent,
   updateAutomationConfig,
 } from "../../foundation";
@@ -348,6 +349,14 @@ export function initSleepModeForSleepDetectorAutomation(): () => void {
   };
 
   const unsubs = [
+    onAutomationConfigsChange((previous, next) => {
+      if (
+        previous.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled &&
+        !next.SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR.enabled
+      ) {
+        void invalidateSleepCheck();
+      }
+    }),
     onSleepModeChange((transition) => {
       if (!transition.enabled) {
         lastSleepModeDisable = transition.time;

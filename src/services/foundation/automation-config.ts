@@ -10,6 +10,22 @@ import { getStoreKey, setStoreKey } from "./store";
 /** Reactive `AutomationConfigs` signal synchronized with `settings.dat`. */
 export const automationConfigs = signal<AutomationConfigs>(deepClone(AUTOMATION_CONFIGS_DEFAULT));
 
+type ConfigListener = (previous: AutomationConfigs, next: AutomationConfigs) => void;
+const configListeners = new Set<ConfigListener>();
+
+export function onAutomationConfigsChange(listener: ConfigListener): () => void {
+  configListeners.add(listener);
+  return () => {
+    configListeners.delete(listener);
+  };
+}
+
+function replaceAutomationConfigs(next: AutomationConfigs): void {
+  const previous = automationConfigs();
+  automationConfigs.set(next);
+  for (const listener of configListeners) listener(previous, next);
+}
+
 /** Hydrates `AUTOMATION_CONFIGS` from the migrated persistent store. */
 export function initAutomationConfigs(): AutomationConfigs {
   const loaded = getStoreKey<AutomationConfigs>(
@@ -21,7 +37,7 @@ export function initAutomationConfigs(): AutomationConfigs {
     ...deepClone(AUTOMATION_CONFIGS_DEFAULT),
     ...loaded,
   };
-  automationConfigs.set(merged);
+  replaceAutomationConfigs(merged);
   return merged;
 }
 
@@ -39,12 +55,12 @@ export function updateAutomationConfig<K extends AutomationType>(
     ...current,
     [automationId]: updatedSection,
   };
-  automationConfigs.set(next);
+  replaceAutomationConfigs(next);
   setStoreKey("settings", "AUTOMATION_CONFIGS", next);
   return updatedSection;
 }
 
 /** Replaces the complete `AutomationConfigs` object (used on reset/restore/tests). */
 export function resetAutomationConfigs(next?: AutomationConfigs): void {
-  automationConfigs.set(deepClone(next ?? AUTOMATION_CONFIGS_DEFAULT));
+  replaceAutomationConfigs(deepClone(next ?? AUTOMATION_CONFIGS_DEFAULT));
 }
