@@ -1,4 +1,4 @@
-import { computed, effect, openUrl, signal } from "nsh";
+import { batch, computed, openUrl, signal } from "nsh";
 import { connect as connectWebSocket, type WebSocketConnection } from "websocket";
 import { t } from "../../i18n";
 import {
@@ -26,6 +26,12 @@ const HISTORY_LENGTH_MS = 12 * 60 * 60 * 1000; // 12 hours
 const DEFAULT_STALE_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_INTERVAL_MS = 10_000;
 const CSRF_TTL_MS = 60 * 60 * 1000;
+const LOGIN_KEY = "PULSOID_LOGIN";
+
+interface PendingLogin {
+  state: string;
+  expiresAt: number;
+}
 
 export interface PulsoidHeartRateSample {
   timestamp: number;
@@ -51,8 +57,6 @@ export type PulsoidWebSocketFactory = (url: string) => PulsoidSocketLike;
 
 export interface PulsoidConnectOptions {
   expiresIn?: number;
-  username?: string;
-  fetchProfile?: boolean;
 }
 
 export interface PulsoidInitOptions {
@@ -74,35 +78,27 @@ export const pulsoidHeartRateHistory = signal<PulsoidHeartRateSample[]>([]);
 export const pulsoidConnected = signal<boolean>(false);
 export const pulsoidLastReportedAt = signal<number | null>(null);
 
-export const pulsoidLoggedIn = computed<boolean>(() => {
-  const token = accessTokenSignal();
-  if (!token) return false;
-  const expiresAt = pulsoidSettings().expiresAt;
-  if (expiresAt !== undefined && expiresAt < Date.now() / 1000) return false;
-  return true;
-});
+export const pulsoidLoggedIn = computed(() => accessTokenSignal() !== null);
 
 export const pulsoidUsername = computed<string | null>(() => {
   if (!pulsoidLoggedIn()) return null;
   return pulsoidSettings().username ?? null;
 });
 
-const serviceActive = signal(false);
-let socketEffectInstalled = false;
-let initialized = false;
+let authGeneration = 0;
+let savingLogin = false;
+let pendingLogin: PendingLogin | null = null;
 let customSocketFactory: PulsoidWebSocketFactory | null = null;
 let activeSocket: PulsoidSocketLike | null = null;
 let socketGeneration = 0;
-let storedAccessToken: { plain: string; protected: string } | null = null;
-let pendingSave: Promise<void> = Promise.resolve();
+let expiryTimer: number | undefined;
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
-let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+let reconnectTimer: number | undefined;
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
 let stopDeepLink: (() => void) | null = null;
 let configuredStaleTimeoutMs = DEFAULT_STALE_TIMEOUT_MS;
 let configuredReconnectIntervalMs = DEFAULT_RECONNECT_INTERVAL_MS;
 
-const csrfCache = new Map<string, ReturnType<typeof setTimeout>>();
 const heartRateSampleListeners = new Set<(sample: PulsoidHeartRateSample) => void>();
 
 function createNativePulsoidSocket(url: string): PulsoidSocketLike {
@@ -251,6 +247,8 @@ function parseSocketMessage(raw: string): void {
 }
 
 function closeActiveSocket(): void {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   socketGeneration += 1;
   if (activeSocket) {
     try {
@@ -263,8 +261,22 @@ function closeActiveSocket(): void {
   pulsoidConnected.set(false);
 }
 
-function openSocket(token: string): void {
-  closeActiveSocket();
+function scheduleReconnect(): void {
+  if (configuredReconnectIntervalMs <= 0 || reconnectTimer !== undefined ||
+      activeSocket || !accessTokenSignal() || expired()) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    openSocket();
+  }, configuredReconnectIntervalMs);
+}
+
+function openSocket(): void {
+  const token = accessTokenSignal();
+  if (!token || activeSocket) return;
+  if (expired()) {
+    expireSession();
+    return;
+  }
   const gen = socketGeneration;
   const url = `${PULSOID_REALTIME_WS_URL}?access_token=${encodeURIComponent(token)}`;
   const factory = customSocketFactory ?? createNativePulsoidSocket;
@@ -272,9 +284,8 @@ function openSocket(token: string): void {
   let socket: PulsoidSocketLike;
   try {
     socket = factory(url);
-  } catch (err) {
-    console.error("[Pulsoid] Failed to create WebSocket:", err);
-    pulsoidConnected.set(false);
+  } catch {
+    scheduleReconnect();
     return;
   }
   activeSocket = socket;
@@ -289,55 +300,57 @@ function openSocket(token: string): void {
     parseSocketMessage(data);
   });
 
-  socket.onError((err) => {
+  socket.onError(() => {
     if (gen !== socketGeneration) return;
-    console.error("[Pulsoid] WebSocket error:", err);
+    closeActiveSocket();
+    scheduleReconnect();
   });
 
   socket.onClose(() => {
     if (gen !== socketGeneration) return;
-    if (activeSocket === socket) {
-      activeSocket = null;
-    }
+    socketGeneration++;
+    activeSocket = null;
     pulsoidConnected.set(false);
+    scheduleReconnect();
   });
 }
 
-async function writeSettingsNow(): Promise<void> {
-  const plain = accessTokenSignal();
-  const current = pulsoidSettings();
-  let protectedToken: string | undefined;
-
-  if (plain) {
-    if (storedAccessToken?.plain === plain) {
-      protectedToken = storedAccessToken.protected;
-    } else {
-      try {
-        protectedToken = (await protectSecret(plain)) ?? undefined;
-        storedAccessToken = protectedToken ? { plain, protected: protectedToken } : null;
-      } catch (err) {
-        console.error("[Pulsoid] Could not protect access token:", err);
-        protectedToken = undefined;
-        storedAccessToken = null;
-      }
-    }
-  } else {
-    storedAccessToken = null;
-  }
-
-  const persisted: PulsoidApiSettings = {
-    version: 2,
-    accessToken: protectedToken,
-    expiresAt: current.expiresAt,
-    username: current.username,
-  };
-  pulsoidSettings.set(persisted);
-  setStoreKey("settings", SETTINGS_KEY_PULSOID_API, persisted);
+function expired(): boolean {
+  const end = pulsoidSettings().expiresAt;
+  return end !== undefined && !(end * 1000 > Date.now());
 }
 
-function saveSettingsSerialized(): Promise<void> {
-  pendingSave = pendingSave.catch(() => undefined).then(() => writeSettingsNow());
-  return pendingSave;
+function scheduleExpiry(): void {
+  const end = pulsoidSettings().expiresAt;
+  if (end === undefined) return;
+  const remaining = end * 1000 - Date.now();
+  if (!(remaining > 0)) {
+    expireSession();
+    return;
+  }
+  expiryTimer = setTimeout(scheduleExpiry, Math.min(remaining, 2_147_483_647));
+}
+
+function showLoginFailure(description: string): void {
+  showToast(t("toasts.pulsoid.loginFailed.title"), {
+    description,
+    tone: "destructive",
+    timeout: 10_000,
+  });
+}
+
+function expireSession(): void {
+  showLoginFailure(t("settings.integrations.pulsoid.expired"));
+  void disconnectPulsoid().catch(() => showLoginFailure(t("settings.integrations.pulsoid.saveFailed")));
+}
+
+function activate(token: string, settings: PulsoidApiSettings): void {
+  batch(() => {
+    pulsoidSettings.set(settings);
+    accessTokenSignal.set(token);
+  });
+  scheduleExpiry();
+  openSocket();
 }
 
 async function fetchPulsoidProfile(token: string): Promise<PulsoidProfile | null> {
@@ -348,17 +361,12 @@ async function fetchPulsoidProfile(token: string): Promise<PulsoidProfile | null
       headers: [["Authorization", `Bearer ${token}`]],
       body: null,
     });
-    if (!response || response.status < 200 || response.status >= 300) {
+    if (!(response?.status >= 200 && response.status < 300)) {
       return null;
     }
     const parsed = JSON.parse(response.body) as Partial<PulsoidProfile>;
-    if (typeof parsed?.username === "string" && parsed.username.length > 0) {
-      return {
-        username: parsed.username,
-        channel: parsed.channel,
-        mobile_login: parsed.mobile_login,
-        heart_rate: parsed.heart_rate,
-      };
+    if (typeof parsed?.username === "string" && parsed.username.trim()) {
+      return { username: parsed.username.trim() };
     }
     return null;
   } catch {
@@ -366,16 +374,19 @@ async function fetchPulsoidProfile(token: string): Promise<PulsoidProfile | null
   }
 }
 
-export function getPulsoidLoginUrl(): string {
-  const state =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().replace(/-/g, "")
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-  const expiryTimer = setTimeout(() => {
-    csrfCache.delete(state);
-  }, CSRF_TTL_MS);
-  csrfCache.set(state, expiryTimer);
+async function savePendingLogin(login: PendingLogin | null): Promise<void> {
+  pendingLogin = login;
+  try {
+    await setStoreKey("cache", LOGIN_KEY, login, { immediate: true });
+  } catch {
+    if (pendingLogin === login) pendingLogin = null;
+    throw new Error(t("settings.integrations.pulsoid.saveFailed"));
+  }
+}
 
+export async function getPulsoidLoginUrl(): Promise<string> {
+  const state = crypto.randomUUID();
+  await savePendingLogin({ state, expiresAt: Date.now() + CSRF_TTL_MS });
   const url = new URL("https://pulsoid.net/oauth2/authorize");
   url.searchParams.append("client_id", PULSOID_CLIENT_ID);
   url.searchParams.append("redirect_uri", PULSOID_REDIRECT_URI);
@@ -386,7 +397,9 @@ export function getPulsoidLoginUrl(): string {
 }
 
 export async function loginPulsoid(): Promise<void> {
-  await openUrl(getPulsoidLoginUrl());
+  const url = await getPulsoidLoginUrl();
+  const result = await openUrl(url).catch(() => null);
+  if (!result?.opened) throw new Error(t("toasts.pulsoid.loginFailed.title"));
 }
 
 export async function connectPulsoid(
@@ -394,143 +407,101 @@ export async function connectPulsoid(
   options: PulsoidConnectOptions = {}
 ): Promise<void> {
   const trimmed = token.trim();
-  if (!trimmed) {
-    throw new Error("Pulsoid access token must not be empty");
+  const seconds = options.expiresIn;
+  if (!trimmed || /\s/.test(trimmed)) throw new Error(t("settings.integrations.pulsoid.tokenInvalid"));
+  if (pulsoidLoggedIn() || savingLogin ||
+      (seconds !== undefined && (!Number.isSafeInteger(seconds) || seconds <= 0))) {
+    throw new Error(t("settings.integrations.pulsoid.callbackInvalid"));
   }
 
-  const expiresAt =
-    options.expiresIn !== undefined && Number.isFinite(options.expiresIn)
-      ? Math.floor(Date.now() / 1000) + options.expiresIn
-      : undefined;
+  const generation = ++authGeneration;
+  const expiresAt = seconds === undefined ? undefined : Date.now() / 1000 + seconds;
+  const profile = await fetchPulsoidProfile(trimmed);
+  if (!profile) throw new Error(t("settings.integrations.pulsoid.tokenInvalid"));
 
-  let username = options.username;
-  if (username === undefined && options.fetchProfile !== false) {
-    const profile = await fetchPulsoidProfile(trimmed);
-    if (profile?.username) {
-      username = profile.username;
-    }
+  const protectedToken = await protectSecret(trimmed).catch(() => null);
+  if (!protectedToken || protectedToken === trimmed) {
+    throw new Error(t("settings.integrations.pulsoid.saveFailed"));
+  }
+  if (generation !== authGeneration) throw new Error(t("settings.integrations.pulsoid.callbackInvalid"));
+  if (pendingLogin) await savePendingLogin(null);
+  if (generation !== authGeneration) throw new Error(t("settings.integrations.pulsoid.callbackInvalid"));
+  if (expiresAt !== undefined && expiresAt * 1000 <= Date.now()) {
+    throw new Error(t("settings.integrations.pulsoid.expired"));
   }
 
-  accessTokenSignal.set(trimmed);
-  pulsoidSettings.set({
+  const settings: PulsoidApiSettings = {
     version: 2,
-    accessToken: undefined,
+    accessToken: protectedToken,
     expiresAt,
-    username,
-  });
+    username: profile.username,
+  };
+  savingLogin = true;
+  try {
+    await setStoreKey("settings", SETTINGS_KEY_PULSOID_API, settings, { immediate: true });
+  } catch {
+    throw new Error(t("settings.integrations.pulsoid.saveFailed"));
+  } finally {
+    savingLogin = false;
+  }
+  if (generation !== authGeneration) throw new Error(t("settings.integrations.pulsoid.callbackInvalid"));
+  activate(trimmed, settings);
+  if (!pulsoidLoggedIn()) throw new Error(t("settings.integrations.pulsoid.expired"));
+}
 
-  await saveSettingsSerialized();
-  openSocket(trimmed);
+function clearSession(): void {
+  authGeneration++;
+  clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  clearStaleTimer();
+  closeActiveSocket();
+  batch(() => {
+    accessTokenSignal.set(null);
+    pulsoidHeartRate.set(null);
+    pulsoidSettings.set(deepClone(PULSOID_API_SETTINGS_DEFAULT));
+  });
 }
 
 export async function disconnectPulsoid(): Promise<void> {
-  clearStaleTimer();
-  closeActiveSocket();
-  accessTokenSignal.set(null);
-  storedAccessToken = null;
-  pulsoidHeartRate.set(null);
-  pulsoidSettings.set(deepClone(PULSOID_API_SETTINGS_DEFAULT));
-  await saveSettingsSerialized();
-}
-
-function parseQueryString(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const cleaned = raw.startsWith("?") || raw.startsWith("#") ? raw.slice(1) : raw;
-  if (!cleaned) return out;
-  for (const part of cleaned.split("&")) {
-    if (!part) continue;
-    const eqIdx = part.indexOf("=");
-    if (eqIdx === -1) {
-      out[decodeURIComponent(part)] = "";
-    } else {
-      const key = decodeURIComponent(part.slice(0, eqIdx));
-      const val = decodeURIComponent(part.slice(eqIdx + 1).replace(/\+/g, " "));
-      out[key] = val;
-    }
-  }
-  return out;
-}
-
-function isPulsoidDeepLink(rawUrl: string): boolean {
-  const lower = rawUrl.trim().toLowerCase();
-  return (
-    lower.startsWith("oyasumivr://pulsoid") ||
-    lower.startsWith("oyasumivr://integration/pulsoid")
-  );
+  clearSession();
+  await Promise.all([
+    pendingLogin ? savePendingLogin(null) : undefined,
+    setStoreKey("settings", SETTINGS_KEY_PULSOID_API, PULSOID_API_SETTINGS_DEFAULT, { immediate: true }),
+  ]);
 }
 
 export async function handlePulsoidDeepLink(rawUrl: string): Promise<boolean> {
-  if (!isPulsoidDeepLink(rawUrl)) return false;
-
-  let queryParams: Record<string, string> = {};
-  let fragmentParams: Record<string, string> = {};
-  try {
-    const parsed = new URL(rawUrl);
-    queryParams = parseQueryString(parsed.search);
-    fragmentParams = parseQueryString(parsed.hash);
-  } catch {
-    const hashIdx = rawUrl.indexOf("#");
-    const queryIdx = rawUrl.indexOf("?");
-    if (hashIdx !== -1) {
-      fragmentParams = parseQueryString(rawUrl.slice(hashIdx + 1));
-    }
-    if (queryIdx !== -1 && (hashIdx === -1 || queryIdx < hashIdx)) {
-      queryParams = parseQueryString(
-        rawUrl.slice(queryIdx + 1, hashIdx === -1 ? undefined : hashIdx)
-      );
-    }
-  }
-
-  const errorCode = queryParams.error ?? fragmentParams.error;
-  const errorDescription = queryParams.error_description ?? fragmentParams.error_description;
-  const state = fragmentParams.state ?? queryParams.state;
-  const accessToken = fragmentParams.access_token ?? queryParams.access_token;
-  const expiresInRaw = fragmentParams.expires_in ?? queryParams.expires_in;
-
-  let failed = false;
-  if (errorCode) {
-    failed = true;
-    console.error(`[Pulsoid] OAuth error response: ${errorDescription ?? ""} (${errorCode})`);
-  } else if (csrfCache.size > 0 && (!state || !csrfCache.has(state))) {
-    failed = true;
-    console.error(`[Pulsoid] OAuth CSRF check failed for state: ${state ?? "<missing>"}`);
-  } else if (!accessToken) {
-    failed = true;
-    console.error("[Pulsoid] OAuth callback missing access_token");
-  }
-
-  if (failed) {
-    const errorDetails = errorDescription
-      ? ` Pulsoid: ${errorDescription} (${errorCode})`
-      : errorCode
-        ? ` Pulsoid: ${errorCode}`
-        : "";
-    showToast(t("toasts.pulsoid.loginFailed.title"), {
-      description: t("toasts.pulsoid.loginFailed.message", { errorDetails }),
-      tone: "destructive",
-      timeout: 10_000,
-    });
+  if (rawUrl.split(/[?#]/, 1)[0].toLowerCase() !== PULSOID_REDIRECT_URI) return false;
+  const url = new URL(rawUrl);
+  const params = new URLSearchParams(url.hash.slice(1));
+  url.searchParams.forEach((value, key) => params.append(key, value));
+  const state = params.get("state");
+  const invalid = t("settings.integrations.pulsoid.callbackInvalid");
+  if (!state || params.getAll("state").length !== 1 || state !== pendingLogin?.state ||
+      !(pendingLogin.expiresAt > Date.now()) || pulsoidLoggedIn()) {
+    showLoginFailure(invalid);
     return false;
   }
 
-  if (state && csrfCache.has(state)) {
-    const timer = csrfCache.get(state);
-    if (timer !== undefined) clearTimeout(timer);
-    csrfCache.delete(state);
+  const generation = authGeneration;
+  try {
+    await savePendingLogin(null);
+    const token = params.get("access_token");
+    const ttl = params.get("expires_in");
+    if (generation !== authGeneration || params.has("error") || !token || !ttl ||
+        params.getAll("access_token").length !== 1 || params.getAll("expires_in").length !== 1 ||
+        !/^\d+$/.test(ttl)) {
+      throw new Error(invalid);
+    }
+    await connectPulsoid(token, { expiresIn: Number(ttl) });
+  } catch (error) {
+    showLoginFailure(error instanceof Error ? error.message : invalid);
+    return false;
   }
-
-  const parsedExpiry = expiresInRaw !== undefined ? Number.parseInt(expiresInRaw, 10) : NaN;
-  const expiresIn = Number.isFinite(parsedExpiry) ? parsedExpiry : undefined;
-
-  await connectPulsoid(accessToken, { expiresIn, fetchProfile: true });
-
-  const username = pulsoidSettings().username;
-  if (username) {
-    showToast(t("toasts.pulsoid.connected.title"), {
-      description: t("toasts.pulsoid.connected.message", { username }),
-      tone: "success",
-    });
-  }
+  showToast(t("toasts.pulsoid.connected.title"), {
+    description: t("toasts.pulsoid.connected.message", { username: pulsoidUsername() ?? "" }),
+    tone: "success",
+  });
   return true;
 }
 
@@ -539,82 +510,29 @@ export function injectHeartRateSampleForTest(bpm: number, timestamp = Date.now()
 }
 
 async function loadPersistedSettings(): Promise<void> {
-  const loaded = getStoreKey<PulsoidApiSettings>(
-    "settings",
-    SETTINGS_KEY_PULSOID_API,
-    PULSOID_API_SETTINGS_DEFAULT
-  );
-  const normalized: PulsoidApiSettings = {
-    version: 2,
-    accessToken: loaded.accessToken,
-    expiresAt: loaded.expiresAt,
-    username: loaded.username,
-  };
-
-  const plain = await unprotectSecret(normalized.accessToken);
-  const expired =
-    normalized.expiresAt !== undefined && normalized.expiresAt < Date.now() / 1000;
-
-  if (expired || !plain) {
-    accessTokenSignal.set(null);
-    storedAccessToken = null;
-    if (expired) {
-      normalized.accessToken = undefined;
-      normalized.expiresAt = undefined;
-      pulsoidSettings.set(normalized);
-      await saveSettingsSerialized();
-      return;
-    }
-  } else {
-    accessTokenSignal.set(plain);
-    storedAccessToken = normalized.accessToken
-      ? { plain, protected: normalized.accessToken }
-      : null;
+  const settings = getStoreKey("settings", SETTINGS_KEY_PULSOID_API, PULSOID_API_SETTINGS_DEFAULT);
+  pendingLogin = getStoreKey<PendingLogin | null>("cache", LOGIN_KEY, null);
+  if (!settings.accessToken) return;
+  if (settings.expiresAt !== undefined && !(settings.expiresAt * 1000 > Date.now())) {
+    expireSession();
+    return;
   }
-  pulsoidSettings.set(normalized);
+  const generation = authGeneration;
+  const token = await unprotectSecret(settings.accessToken);
+  if (generation !== authGeneration) return;
+  if (token) activate(token, settings);
+  else showLoginFailure(t("settings.integrations.pulsoid.tokenInvalid"));
 }
 
 export async function initPulsoidService(options: PulsoidInitOptions = {}): Promise<void> {
+  if (stopDeepLink) return;
   configuredStaleTimeoutMs = options.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS;
   configuredReconnectIntervalMs = options.reconnectIntervalMs ?? DEFAULT_RECONNECT_INTERVAL_MS;
-  serviceActive.set(true);
-
-  if (!stopDeepLink) {
-    stopDeepLink = onDeepLink((url) => {
-      if (isPulsoidDeepLink(url)) {
-        void handlePulsoidDeepLink(url);
-      }
-    });
-  }
-
   await loadPersistedSettings();
-
-  if (!socketEffectInstalled) {
-    socketEffectInstalled = true;
-    effect(() => {
-      if (!serviceActive()) return;
-      const token = accessTokenSignal();
-      if (token) {
-        if (!activeSocket) {
-          openSocket(token);
-        }
-      } else {
-        closeActiveSocket();
-      }
-    });
-  }
-
-  if (!initialized) {
-    initialized = true;
-    if (configuredReconnectIntervalMs > 0) {
-      reconnectTimer = setInterval(() => {
-        if (!serviceActive()) return;
-        const token = accessTokenSignal();
-        if (token && !pulsoidConnected() && !activeSocket) {
-          openSocket(token);
-        }
-      }, configuredReconnectIntervalMs);
-    }
+  stopDeepLink = onDeepLink(async (url) => {
+    await handlePulsoidDeepLink(url);
+  });
+  if (pruneTimer === null) {
     pruneTimer = setInterval(() => {
       pruneHistory(Date.now());
     }, 60 * 60 * 1000);
@@ -622,31 +540,16 @@ export async function initPulsoidService(options: PulsoidInitOptions = {}): Prom
 }
 
 export function resetPulsoidForTest(): void {
-  serviceActive.set(false);
-  initialized = false;
-  clearStaleTimer();
-  if (reconnectTimer !== null) {
-    clearInterval(reconnectTimer);
-    reconnectTimer = null;
-  }
+  clearSession();
+  pendingLogin = null;
   if (pruneTimer !== null) {
     clearInterval(pruneTimer);
     pruneTimer = null;
   }
   stopDeepLink?.();
   stopDeepLink = null;
-  for (const timer of csrfCache.values()) {
-    clearTimeout(timer);
-  }
-  csrfCache.clear();
-  closeActiveSocket();
   customSocketFactory = null;
-  storedAccessToken = null;
-  pendingSave = Promise.resolve();
   heartRateSampleListeners.clear();
-  accessTokenSignal.set(null);
-  pulsoidSettings.set(deepClone(PULSOID_API_SETTINGS_DEFAULT));
-  pulsoidHeartRate.set(null);
   pulsoidHeartRateHistory.set([]);
   pulsoidConnected.set(false);
   pulsoidLastReportedAt.set(null);

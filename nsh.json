@@ -5,6 +5,7 @@
   "build": 1,
   "icon": "assets/icon.png",
   "singleInstance": true,
+  "schemes": ["oyasumivr"],
   "appearance": "dark",
   "theme": "theme.json",
   "window": {

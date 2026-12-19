@@ -130,30 +130,44 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
     }, 5000);
   };
 
-  const handleCopyPulsoidLink = async () => {
-    const status = await Clipboard.writeText(getPulsoidLoginUrl());
-    if (status === "failed") {
-      showToast(t("toasts.clipboard.failed"), { tone: "destructive" });
-      return;
+  const closePulsoidModal = () => {
+    pulsoidModalOpen.set(false);
+    pulsoidError.set(null);
+    pulsoidTokenDraft.set("");
+  };
+
+  const handlePulsoidLink = async (action: "copy" | "open") => {
+    if (pulsoidBusy()) return;
+    pulsoidBusy.set(true);
+    try {
+      if (action === "copy") {
+        const url = await getPulsoidLoginUrl();
+        const status = await Clipboard.writeText(url).catch(() => "failed");
+        if (status === "failed") throw new Error(t("toasts.clipboard.failed"));
+        showToast(t("toasts.clipboard.copied"), {
+          description: t("toasts.clipboard.pulsoidLink"),
+          tone: "info",
+        });
+      } else {
+        await loginPulsoid();
+      }
+      closePulsoidModal();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t("toasts.pulsoid.loginFailed.title"), {
+        tone: "destructive",
+      });
+    } finally {
+      pulsoidBusy.set(false);
     }
-    showToast(t("toasts.clipboard.copied"), {
-      description: t("toasts.clipboard.pulsoidLink"),
-      tone: "info",
-    });
   };
 
   const handleManualPulsoidConnect = async () => {
-    const token = pulsoidTokenDraft().trim();
-    if (!token) {
-      pulsoidError.set("Enter a Pulsoid access token to connect.");
-      return;
-    }
+    if (pulsoidBusy()) return;
     pulsoidBusy.set(true);
     pulsoidError.set(null);
     try {
-      await connectPulsoid(token);
-      pulsoidTokenDraft.set("");
-      pulsoidModalOpen.set(false);
+      await connectPulsoid(pulsoidTokenDraft());
+      closePulsoidModal();
       showToast(t("settings.integrations.pulsoid.title"), {
         description: t("settings.troubleshooting.status.pulsoid.loggedIn"),
         tone: "success",
@@ -171,6 +185,8 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
     try {
       await disconnectPulsoid();
       pulsoidRevealed.set(false);
+    } catch {
+      showToast(t("settings.integrations.pulsoid.saveFailed"), { tone: "destructive" });
     } finally {
       pulsoidBusy.set(false);
     }
@@ -343,7 +359,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
                       accessibilityLabel={t("settings.integrations.copy")}
                       tooltip={<Tooltip placement="left" label={t("settings.integrations.copy")} />}
                       onPress={() => {
-                        void handleCopyPulsoidLink();
+                        void handlePulsoidLink("copy");
                       }}
                     />
                     <Button
@@ -579,26 +595,20 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
       {/* Pulsoid Connection Modal */}
       <Dialog
         testID="pulsoid-connect-modal"
-        open={pulsoidModalOpen()}
+        open={pulsoidModalOpen() && !pulsoidLoggedIn()}
         size="md"
         title={t("settings.integrations.pulsoid.title")}
         showCloseButton
         closeLabel={t("shared.modals.close")}
         onOpenChange={(event) => {
-          if (!event.open) {
-            pulsoidModalOpen.set(false);
-            pulsoidError.set(null);
-          }
+          if (!event.open) closePulsoidModal();
         }}
         footer={
           <Button
             testID="pulsoid-modal-close-btn"
             variant="secondary"
             label={t("shared.modals.close")}
-            onPress={() => {
-              pulsoidModalOpen.set(false);
-              pulsoidError.set(null);
-            }}
+            onPress={closePulsoidModal}
           />
         }
       >
@@ -614,7 +624,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
               icon="external-link"
               label={t("settings.integrations.connect")}
               onPress={() => {
-                void loginPulsoid();
+                void handlePulsoidLink("open");
               }}
             />
             <Button
@@ -623,7 +633,7 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
               icon="copy"
               label={t("settings.integrations.copy")}
               onPress={() => {
-                void handleCopyPulsoidLink();
+                void handlePulsoidLink("copy");
               }}
             />
           </View>
@@ -631,16 +641,16 @@ export function SettingsIntegrationsPage(_props: SettingsPageProps) {
           <Divider />
 
           <Field
-            label="Access Token"
-            description="Or paste a Pulsoid OAuth access token manually."
+            label={t("settings.integrations.pulsoid.tokenLabel")}
+            description={t("settings.integrations.pulsoid.tokenDescription")}
             error={pulsoidError() ?? undefined}
           >
             <View class="flex-row items-center gap-2">
               <Input
                 testID="pulsoid-token-input"
-                accessibilityLabel="Pulsoid access token"
+                accessibilityLabel={t("settings.integrations.pulsoid.tokenLabel")}
                 masked
-                placeholder="Access token"
+                placeholder={t("settings.integrations.pulsoid.tokenLabel")}
                 value={pulsoidTokenDraft()}
                 invalid={pulsoidError() !== null}
                 onChange={(event) => {

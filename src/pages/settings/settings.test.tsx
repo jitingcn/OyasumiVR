@@ -181,6 +181,8 @@ test("SettingsIntegrationsPage manages Providers (VRChat, Pulsoid reveal, MqttCo
 
   await app.press("id:pulsoid-connect-btn");
   await app.waitFor("id:pulsoid-connect-modal");
+  await app.press("id:pulsoid-token-connect-btn");
+  await app.waitFor("text:Could not verify your Pulsoid token. Check the token and your connection.");
   await app.type("id:pulsoid-token-input", "test-pulsoid-token");
   await app.press("id:pulsoid-token-connect-btn");
   await app.waitFor("id:pulsoid-connect-modal", { state: "gone" });
