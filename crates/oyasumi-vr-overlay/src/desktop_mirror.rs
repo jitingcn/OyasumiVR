@@ -11,11 +11,47 @@ pub struct DesktopFrame<'a> {
     pub rgba: &'a [u8],
 }
 
+#[cfg(any(test, all(windows, feature = "panel")))]
+mod gpu {
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    pub(super) struct Retry {
+        next: Option<Instant>,
+        delay: Duration,
+    }
+
+    impl Retry {
+        pub(super) fn ready(&self, now: Instant) -> bool {
+            self.next.is_none_or(|at| now >= at)
+        }
+
+        pub(super) fn failed(&mut self, now: Instant) {
+            self.delay = (self.delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
+            self.next = Some(now + self.delay);
+        }
+    }
+
+    #[test]
+    fn transient_failure_retries_quickly_but_persistent_failures_back_off() {
+        let mut retry = Retry::default();
+        let now = Instant::now();
+        retry.failed(now);
+        assert!(!retry.ready(now + Duration::from_millis(16)));
+        let second = now + Duration::from_secs(1);
+        assert!(retry.ready(second));
+        retry.failed(second);
+        assert!(!retry.ready(second + Duration::from_secs(1)));
+        assert!(retry.ready(second + Duration::from_secs(2)));
+    }
+}
+
 #[cfg(all(windows, feature = "panel"))]
 mod platform {
     use std::mem::size_of;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     use openvr_overlay::{D3d11Mirror, D3d11Uploader, OverlaySurfaceHandle};
     use windows::Foundation::TypedEventHandler;
@@ -346,6 +382,7 @@ mod platform {
         capture_device: IDirect3DDevice,
         staging: Option<([u32; 2], ID3D11Texture2D)>,
         converter: Option<D3d11Mirror>,
+        gpu_retry: super::gpu::Retry,
         uploader: Option<D3d11Uploader>,
         client: Option<Client>,
         rgba: Vec<u8>,
@@ -369,20 +406,41 @@ mod platform {
         pub fn open_for_overlay(pid: u32, uploader: &D3d11Uploader) -> Result<Self, String> {
             let target = Target::open(pid).map_err(|e| e.to_string())?;
             let mut mirror = match Self::start(target, Some(uploader)) {
-                Ok(mut mirror) => {
-                    match D3d11Mirror::new(uploader) {
-                        Ok(converter) => mirror.converter = Some(converter),
-                        Err(err) => log::debug!("desktop GPU conversion unavailable: {err}"),
-                    }
-                    mirror
-                }
+                Ok(mirror) => mirror,
                 Err(err) => {
-                    log::debug!("WGC on SteamVR adapter failed, using default adapter: {err}");
-                    Self::open_pid(pid)?
+                    let mut mirror = Self::open_pid(pid)?;
+                    mirror.defer_gpu(err);
+                    mirror
                 }
             };
             mirror.uploader = Some(uploader.clone_for_pixels([1, 1])?);
             Ok(mirror)
+        }
+
+        fn defer_gpu(&mut self, error: impl std::fmt::Display) {
+            log::debug!("desktop GPU path unavailable, using readback: {error}");
+            self.gpu_retry.failed(Instant::now());
+        }
+
+        fn capture_device(device: &ID3D11Device) -> WinResult<IDirect3DDevice> {
+            let dxgi: IDXGIDevice = device.cast()?;
+            // SAFETY: `dxgi` belongs to the live BGRA-capable D3D11 capture device.
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()
+        }
+
+        fn prepare_gpu(&mut self) -> WinResult<()> {
+            let uploader = self.uploader.as_ref().ok_or(E_POINTER)?;
+            let converter = D3d11Mirror::new(uploader)?;
+            if self.device != *uploader.device() {
+                let capture = Self::capture_device(uploader.device())?;
+                self.pool.Recreate(&capture, FORMAT, 2, self.pool_size)?;
+                self.capture_device = capture;
+                self.device = uploader.device().clone();
+                self.context = uploader.context().clone();
+                self.staging = None;
+            }
+            self.converter = Some(converter);
+            Ok(())
         }
 
         fn start(target: Target, uploader: Option<&D3d11Uploader>) -> WinResult<Self> {
@@ -428,10 +486,7 @@ mod platform {
                 }
                 (device.ok_or(E_POINTER)?, context.ok_or(E_POINTER)?)
             };
-            let dxgi: IDXGIDevice = device.cast()?;
-            // SAFETY: `dxgi` belongs to the live BGRA-capable D3D11 capture device.
-            let capture_device: IDirect3DDevice =
-                unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+            let capture_device = Self::capture_device(&device)?;
             let pool_size = item.Size()?;
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &capture_device,
@@ -460,6 +515,7 @@ mod platform {
                 capture_device,
                 staging: None,
                 converter: None,
+                gpu_retry: super::gpu::Retry::default(),
                 uploader: None,
                 client: None,
                 rgba: Vec::new(),
@@ -497,22 +553,39 @@ mod platform {
             &mut self,
             overlay: &mut OverlaySurfaceHandle,
         ) -> Result<Option<[u32; 2]>, String> {
+            let mut gpu = self.gpu_retry.ready(Instant::now());
+            if gpu
+                && self.converter.is_none()
+                && let Err(err) = self.prepare_gpu()
+            {
+                self.defer_gpu(err);
+                gpu = false;
+            }
             let Some((frame, client)) = self.next_frame().map_err(|e| e.to_string())? else {
                 return Ok(None);
             };
             let size = client.size;
-            if let Some(converter) = &mut self.converter {
+            if gpu && let Some(converter) = &mut self.converter {
                 let source = Self::texture(&frame).map_err(|e| e.to_string())?;
                 let result = converter
                     .convert(&source, &client.region, overlay.submitted_texture())
                     .map_err(|e| e.to_string())
                     .and_then(|texture| overlay.set_texture(texture));
                 if let Err(err) = result {
-                    log::debug!("desktop GPU submission failed, using readback: {err}");
-                    self.converter = None;
+                    self.defer_gpu(err);
+                    gpu = false;
                 }
             }
-            if self.converter.is_none() {
+            if gpu {
+                self.gpu_retry = super::gpu::Retry::default();
+                if !self.rgba.is_empty() {
+                    self.staging = None;
+                    self.rgba = Vec::new();
+                    if let Some(up) = &mut self.uploader {
+                        up.resize([1, 1])?;
+                    }
+                }
+            } else {
                 self.readback(&frame, &client).map_err(|e| e.to_string())?;
                 let up = self
                     .uploader
