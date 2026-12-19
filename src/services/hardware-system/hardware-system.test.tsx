@@ -827,6 +827,8 @@ describe("GPU Automations (NVML + MSI Afterburner)", () => {
       }
     });
 
+    updateAppSettings({ elevatedFeaturesEnabled: true });
+    updateAutomationConfig("MSI_AFTERBURNER", { enabled: true, onSleepEnableProfile: 2 });
     await initElevatedSidecarService({ autoEnable: false });
     await initNvmlService();
     await refreshNvml();

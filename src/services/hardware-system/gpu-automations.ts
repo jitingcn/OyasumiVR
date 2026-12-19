@@ -13,6 +13,7 @@ import { deepClone } from "../../utils/object-utils";
 import {
   automationConfigs,
   invokeCore,
+  lastSleepModeTransition,
   logEvent,
   onSleepModeChange,
   sleepMode,
@@ -177,23 +178,37 @@ export async function setMsiAfterburnerPath(
   return msiAfterburnerStatus();
 }
 
-async function runAfterburner(path: string, profile: number): Promise<boolean> {
+async function runAfterburner(path: string, profile: number): Promise<boolean | undefined> {
   const generation = ++msiValidationGeneration;
   let status: ExecutableReferenceStatus;
   if (!/(?:^|[\\/])MSIAfterburner\.exe$/i.test(path)) {
     status = "NOT_FOUND";
-  } else if (!elevatedSidecarActive() && !(await ensureGpuSidecar())) {
-    status = "UNKNOWN_ERROR";
   } else {
-    if (generation !== msiValidationGeneration) return false;
-    try {
-      const applied = await invokeCore<boolean>("msi_afterburner_set_profile", {
-        executablePath: path,
-        profile,
-      });
-      status = applied ? "SUCCESS" : "UNKNOWN_ERROR";
-    } catch (err) {
-      status = classifyMsiAfterburnerError(err);
+    const transition = lastSleepModeTransition();
+    const ready = await ensureGpuSidecar();
+    if (generation !== msiValidationGeneration) return;
+    if (profile !== 0) {
+      const current = automationConfigs().MSI_AFTERBURNER;
+      const selected = sleepMode() ? current.onSleepEnableProfile : current.onSleepDisableProfile;
+      if (
+        transition !== lastSleepModeTransition() ||
+        !current.enabled ||
+        current.msiAfterburnerPath !== path ||
+        selected !== profile
+      ) return;
+    }
+    if (!ready) {
+      status = "UNKNOWN_ERROR";
+    } else {
+      try {
+        const applied = await invokeCore<boolean>("msi_afterburner_set_profile", {
+          executablePath: path,
+          profile,
+        });
+        status = applied ? "SUCCESS" : "UNKNOWN_ERROR";
+      } catch (err) {
+        status = classifyMsiAfterburnerError(err);
+      }
     }
   }
   if (generation === msiValidationGeneration) msiAfterburnerStatus.set(status);
@@ -209,10 +224,11 @@ export async function setMsiAfterburnerProfile(
   profile: number,
   reason: "SLEEP_MODE_ENABLED" | "SLEEP_MODE_DISABLED"
 ): Promise<boolean> {
-  if (profile < 1 || profile > 5) return false;
+  if (profile < 1 || profile > 5 || sleepMode() !== (reason === "SLEEP_MODE_ENABLED")) return false;
   const path = automationConfigs().MSI_AFTERBURNER.msiAfterburnerPath;
 
   const applied = await runAfterburner(path, profile);
+  if (applied === undefined) return false;
   logEvent({
     type: "msiAfterburnerProfileSet",
     profile,
