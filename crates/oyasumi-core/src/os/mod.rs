@@ -97,7 +97,7 @@ pub async fn init_sound_playback() {
     *PLAY_SOUND_TX.lock().await = Some(tx);
 
     std::thread::spawn(move || {
-        run_playback_worker(rx, load_bundled_sounds(), || {
+        run_playback_worker(rx, decode_sound_file, || {
             DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())
         });
     });
@@ -107,18 +107,23 @@ pub async fn init_sound_playback() {
 pub async fn init_sound_playback() {}
 
 #[cfg(windows)]
-fn load_bundled_sounds() -> HashMap<String, SamplesBuffer> {
-    let mut sounds = HashMap::new();
-    for sound in sounds_gen::SOUND_FILES {
-        let path = crate::resolve_resource_path(format!("sounds/{sound}.ogg"));
-        match decode_sound_file(&path) {
-            Ok(buffer) => {
-                sounds.insert(String::from(*sound), buffer);
-            }
-            Err(e) => error!("[Core] Failed to load sound file ({}): {e}", path.display()),
+fn bundled_sound<'a>(
+    sounds: &'a mut HashMap<&'static str, SamplesBuffer>,
+    sound: &str,
+    decode: &mut impl FnMut(&std::path::Path) -> Result<SamplesBuffer, String>,
+) -> Result<&'a SamplesBuffer, String> {
+    use std::collections::hash_map::Entry;
+
+    let Some(&name) = sounds_gen::SOUND_FILES.iter().find(|&&name| name == sound) else {
+        return Err(format!("sound not found: {sound}"));
+    };
+    match sounds.entry(name) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let path = crate::resolve_resource_path(format!("sounds/{name}.ogg"));
+            Ok(entry.insert(decode(&path)?))
         }
     }
-    sounds
 }
 
 #[cfg(windows)]
@@ -140,15 +145,14 @@ impl SoundSink for MixerDeviceSink {
 #[cfg(windows)]
 fn run_playback_worker<S: SoundSink>(
     mut rx: Receiver<PlaySoundRequest>,
-    sounds: HashMap<String, SamplesBuffer>,
+    mut decode: impl FnMut(&std::path::Path) -> Result<SamplesBuffer, String>,
     mut open_sink: impl FnMut() -> Result<S, String>,
 ) {
+    let mut sounds = HashMap::new();
     let mut sink: Option<S> = None;
     while let Some((sound, volume, respond)) = rx.blocking_recv() {
-        let result = match sounds.get(&sound) {
-            Some(buffer) => play_on_sink(&mut sink, &mut open_sink, buffer, volume),
-            None => Err(format!("sound not found: {sound}")),
-        };
+        let result = bundled_sound(&mut sounds, &sound, &mut decode)
+            .and_then(|buffer| play_on_sink(&mut sink, &mut open_sink, buffer, volume));
         if let Err(e) = &result {
             error!("[Core] Could not play sound \"{sound}\": {e}");
         }
@@ -397,7 +401,6 @@ fn get_friendly_name_for_windows_power_policy(scheme_guid: &GUID) -> Option<Stri
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use std::num::{NonZeroU16, NonZeroU32};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -427,24 +430,26 @@ mod tests {
     }
 
     #[test]
-    fn playback_worker_retries_sink_acquisition_after_a_failure() {
+    fn playback_worker_decodes_on_demand_and_retries_sink_acquisition() {
         let (tx, rx) = tokio::sync::mpsc::channel::<PlaySoundRequest>(4);
-        let sounds = HashMap::from([(
-            String::from("test"),
-            SamplesBuffer::new(
-                NonZeroU16::new(1).unwrap(),
-                NonZeroU32::new(48_000).unwrap(),
-                vec![0.5f32; 16],
-            ),
-        )]);
+        let decodes = Arc::new(AtomicUsize::new(0));
         let attempts = Arc::new(AtomicUsize::new(0));
         let played = Arc::new(AtomicUsize::new(0));
 
         let worker = std::thread::spawn({
             let attempts = attempts.clone();
             let played = played.clone();
+            let decodes = decodes.clone();
             move || {
-                run_playback_worker(rx, sounds, move || {
+                let decode = |path: &std::path::Path| {
+                    assert!(path.ends_with("sounds/pebbles.ogg"));
+                    decodes.fetch_add(1, Ordering::SeqCst);
+                    decode_sound_file(std::path::Path::new(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../resources/sounds/pebbles.ogg"
+                    )))
+                };
+                run_playback_worker(rx, decode, move || {
                     if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                         Err(String::from("no usable sink"))
                     } else {
@@ -458,25 +463,28 @@ mod tests {
 
         test_runtime().block_on(async {
             assert_eq!(
-                request(&tx, "test").await,
-                Err(String::from("no usable sink")),
-                "the first request must report the sink failure"
-            );
-            assert_eq!(
-                request(&tx, "test").await,
-                Ok(()),
-                "a later request must retry sink acquisition and play"
-            );
-            assert_eq!(
-                request(&tx, "test").await,
-                Ok(()),
-                "the acquired sink must be reused"
-            );
-            assert_eq!(
                 request(&tx, "missing").await,
                 Err(String::from("sound not found: missing")),
                 "an unknown sound must report an error"
             );
+            assert_eq!(decodes.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                request(&tx, "pebbles").await,
+                Err(String::from("no usable sink")),
+                "the first playback attempt must report the sink failure"
+            );
+            assert_eq!(decodes.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                request(&tx, "pebbles").await,
+                Ok(()),
+                "a later request must retry sink acquisition and play"
+            );
+            assert_eq!(
+                request(&tx, "pebbles").await,
+                Ok(()),
+                "the acquired sink must be reused"
+            );
+            assert_eq!(decodes.load(Ordering::SeqCst), 1);
         });
 
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
