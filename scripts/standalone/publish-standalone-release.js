@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
-import { join } from 'path';
+import { join, resolve } from 'path';
+import { legacyFilename, legacyFiles, legacyGist, legacyManifest } from './legacy-update.js';
 
 const REPOSITORY = 'Raphiiko/OyasumiVR';
-const BUNDLE_DIR = process.argv[2] ?? join('.nsh', 'out');
+const args = process.argv.slice(2);
+const migrate = args.includes('--legacy');
+const BUNDLE_DIR = args.find((arg) => arg !== '--legacy') ?? join('.nsh', 'out');
 const OUTPUT_DIR = join('dist', 'standalone');
 
 function fail(message) {
@@ -49,24 +52,54 @@ if (spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main']).sta
 
 // collect the installer and the updater artifacts
 const tag = `oyasumivr-v${version}`;
+const baseUrl = `https://github.com/${REPOSITORY}/releases/download/${tag}`;
 const archive = join(BUNDLE_DIR, `OyasumiVR-${version}-windows-x86_64.zip`);
-const assets = [join(BUNDLE_DIR, 'OyasumiVR-setup.exe'), archive];
+const setup = join(BUNDLE_DIR, 'OyasumiVR-setup.exe');
+const assets = [setup, archive];
 for (const asset of assets) {
   if (!existsSync(asset)) fail(`Missing ${asset}. Run scripts/package-windows.ps1 -Flavour Standalone.`);
 }
 
 mkdirSync(OUTPUT_DIR, { recursive: true });
 const notesPath = join(OUTPUT_DIR, 'release-notes.md');
-writeFileSync(notesPath, changelogNotes(version) + '\n');
+const notes = changelogNotes(version);
+writeFileSync(notesPath, notes + '\n');
 run('nsh', [
   'update-manifest', archive,
   '--key', key,
   '--notes', notesPath,
-  '--base-url', `https://github.com/${REPOSITORY}/releases/download/${tag}`,
+  '--base-url', baseUrl,
   '--out', OUTPUT_DIR,
 ]);
 const manifestPath = join(OUTPUT_DIR, 'latest.json');
 assets.push(manifestPath, `${manifestPath}.sig`);
+
+// --legacy requires the original Tauri signing key and write access to the updater gist.
+const legacyPath = join(OUTPUT_DIR, legacyFilename);
+if (migrate) {
+  if (!process.env.TAURI_SIGNING_PRIVATE_KEY && !process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
+    fail('Set TAURI_SIGNING_PRIVATE_KEY (base64) or TAURI_SIGNING_PRIVATE_KEY_PATH for cargo tauri signer.');
+  }
+  const { installer, bundle } = legacyFiles(version);
+  run('makensis', [
+    `/DVERSION=${version}`, `/DSETUP=${resolve(setup)}`, `/DOUTPUT=${resolve(OUTPUT_DIR, installer)}`,
+    'scripts/standalone/migrate.nsi',
+  ]);
+  run('tar.exe', ['-a', '-cf', join(OUTPUT_DIR, bundle), '-C', OUTPUT_DIR, installer]);
+  const signatures = new Map();
+  for (const name of [installer, bundle]) {
+    const file = join(OUTPUT_DIR, name);
+    run('cargo', ['tauri', 'signer', 'sign', '--app-version', version, file]);
+    const signature = readFileSync(`${file}.sig`, 'utf8').trim();
+    writeFileSync(`${file}.minisig`, Buffer.from(signature, 'base64'));
+    run('minisign', ['-V', '-p', 'src-shared-rust/elevated-sidecar-signing.pub', '-m', file]);
+    signatures.set(name, signature);
+    assets.push(file, `${file}.sig`);
+  }
+  const manifest = legacyManifest(version, notes, baseUrl, signatures);
+  writeFileSync(legacyPath, JSON.stringify(manifest, null, 2) + '\n');
+  assets.push(legacyPath);
+}
 
 const releaseExists =
   spawnSync('gh', ['release', 'view', tag, '--repo', REPOSITORY], { stdio: 'ignore' }).status === 0;
@@ -90,3 +123,10 @@ if (releaseExists) {
   ]);
 }
 console.log(`Published ${tag} with the signed NSH update manifest.`);
+if (migrate) {
+  run('gh', ['api', '--method', 'PATCH', `gists/${legacyGist}`, '--input', '-'], {
+    input: JSON.stringify({ files: { [legacyFilename]: { content: readFileSync(legacyPath, 'utf8') } } }),
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  console.log('Updated the legacy standalone migration offer.');
+}
