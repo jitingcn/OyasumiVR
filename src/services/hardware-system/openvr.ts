@@ -29,7 +29,6 @@ const deviceListeners = new Set<(devices: OVRDevice[]) => void>();
 const analogGainListeners = new Set<(gain: number) => void>();
 
 let unsubscribers: Array<() => void> = [];
-let autoLaunchInterval: ReturnType<typeof setInterval> | null = null;
 let autoLaunchQueue: Promise<void> = Promise.resolve();
 let autoLaunchSession = 0;
 let initialized = false;
@@ -248,6 +247,7 @@ export async function getAppFrameLimit(appId: number): Promise<OVRFrameLimits | 
 
 export async function reregisterManifest(): Promise<void> {
   await invokeCore("openvr_reregister_manifest");
+  await syncAutoLaunch();
 }
 
 export async function setInitDelayFix(enabled: boolean): Promise<void> {
@@ -417,9 +417,13 @@ export async function initOpenvrService(options?: { pollAutoLaunch?: boolean }):
   }
 
   if (options?.pollAutoLaunch !== false) {
-    autoLaunchInterval = setInterval(() => {
-      void syncAutoLaunch();
-    }, 2000);
+    let interval: number | undefined;
+    const reconcile = (status: OpenVRStatus) => {
+      clearInterval(interval);
+      interval = status === "INITIALIZED" ? setInterval(syncAutoLaunch, 60_000) : undefined;
+    };
+    reconcile(openvrStatus());
+    unsubscribers.push(onOpenvrStatusChange(reconcile), () => clearInterval(interval));
   }
 }
 
@@ -427,10 +431,6 @@ export function resetOpenvrForTest(): void {
   activeEpoch.set(0);
   initialized = false;
   lastInitDelayFix = null;
-  if (autoLaunchInterval !== null) {
-    clearInterval(autoLaunchInterval);
-    autoLaunchInterval = null;
-  }
   for (const unsub of unsubscribers) {
     unsub();
   }
