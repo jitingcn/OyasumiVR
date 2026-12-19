@@ -1018,7 +1018,7 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
     expect(eventLog().logs.some((e) => e.type === "unmutedAudioDevice")).toBe(true);
   });
 
-  test("toggles system mic mute, syncs overlay_set_mic_active, and runs sleep/behavior automations", async () => {
+  test("toggling mute and sleep automations do not report speech", async () => {
     const calls: CommandCall[] = [];
     const mic: AudioDeviceDto = {
       id: "mic-main",
@@ -1050,15 +1050,11 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
     expect(systemMicMuted()).toBe(false);
     await toggleSystemMicMute();
     expect(systemMicMuted()).toBe(true);
-    expect(
-      calls.some((c) => c.command === "overlay_set_mic_active" && c.args?.active === false)
-    ).toBe(true);
-
     await toggleSystemMicMute();
     expect(systemMicMuted()).toBe(false);
     expect(
       calls.some((c) => c.command === "overlay_set_mic_active" && c.args?.active === true)
-    ).toBe(true);
+    ).toBe(false);
 
     enableSleepMode({ type: "MANUAL" });
     await flushMicrotasks();

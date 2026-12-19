@@ -1,4 +1,4 @@
-import { computed, effect, signal, untracked } from "nsh";
+import { computed, effect, linkedSignal, signal, untracked } from "nsh";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
   type AudioDevice,
@@ -22,7 +22,7 @@ import {
   setHardwareMicActivityEnabled,
   setMicActivityDeviceId,
 } from "./audio-device";
-import { onOpenvrStatusChange } from "./openvr";
+import { onOpenvrStatusChange, openvrStatus } from "./openvr";
 import { registerOpenvrActionHandler } from "./openvr-input";
 import { vrchatWorld } from "../social-integrations/vrchat-api/vrchat";
 
@@ -32,14 +32,26 @@ export const systemMicDevice = computed<AudioDevice | null>(() => {
 });
 
 export const systemMicMuted = computed<boolean | null>(() => systemMicDevice()?.mute ?? null);
-export const systemMicVoiceActive = signal<boolean>(false);
+const voiceMode = computed(() => {
+  const cfg = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
+  if (!cfg.overlayMuteIndicator) return null;
+  return cfg.voiceActivationMode === "HARDWARE" ? "Hardware" : "VRChat";
+});
+const hardwareMicId = computed(() => {
+  if (voiceMode() !== "Hardware") return null;
+  const device = systemMicDevice();
+  return device?.deviceType === "Capture" ? device.id : null;
+});
+export const systemMicVoiceActive = linkedSignal<boolean>(() => {
+  voiceMode();
+  hardwareMicId();
+  return false;
+});
 export const effectiveMicControllerBehavior = signal<SystemMicMuteControllerBindingBehavior>(
   AUTOMATION_CONFIGS_DEFAULT.SYSTEM_MIC_MUTE_AUTOMATIONS.controllerBindingBehavior
 );
 
-let lastSyncedOverlayMicActive: boolean | null = null;
 let lastSyncedDeviceId: string | null | undefined = undefined;
-let lastSyncedVoiceMode: string | null = null;
 let lastSyncedThreshold: number | null = null;
 let lastConfiguredBehavior: SystemMicMuteControllerBindingBehavior | null = null;
 let buttonPressed = false;
@@ -50,15 +62,6 @@ let initialized = false;
 let effectRegistered = false;
 const activeEpoch = signal(0);
 
-function syncOverlayMicActive(): void {
-  const muted = systemMicMuted();
-  const voiceActive = systemMicVoiceActive();
-  const active = muted === null ? voiceActive : !muted;
-  if (lastSyncedOverlayMicActive === active) return;
-  lastSyncedOverlayMicActive = active;
-  void invokeCore("overlay_set_mic_active", { active }).catch(() => {});
-}
-
 export async function setSystemMicMute(
   muted: boolean,
   reason?: EventLogChangedSystemMicMuteState["reason"]
@@ -68,11 +71,6 @@ export async function setSystemMicMute(
 
   const applied = await setAudioDeviceMute(device.id, muted);
   const failure: EventLogFailure | undefined = applied ? undefined : "UNKNOWN";
-
-  if (applied) {
-    lastSyncedOverlayMicActive = null;
-    syncOverlayMicActive();
-  }
 
   if (reason) {
     logEvent({
@@ -161,16 +159,8 @@ function ensureSettingsSyncEffect(): void {
     if (activeEpoch() === 0) return;
     const cfg = automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS;
     const device = systemMicDevice();
-    const muted = systemMicMuted();
-    const voiceActive = systemMicVoiceActive();
-    void muted;
-    void voiceActive;
 
     untracked(() => {
-      if (lastSyncedVoiceMode !== cfg.voiceActivationMode) {
-        lastSyncedVoiceMode = cfg.voiceActivationMode;
-        void setHardwareMicActivityEnabled(cfg.voiceActivationMode === "HARDWARE").catch(() => {});
-      }
       if (lastSyncedThreshold !== cfg.hardwareVoiceActivationThreshold) {
         lastSyncedThreshold = cfg.hardwareVoiceActivationThreshold;
         void setHardwareMicActivationThreshold(cfg.hardwareVoiceActivationThreshold / 100).catch(
@@ -193,8 +183,17 @@ function ensureSettingsSyncEffect(): void {
           syncPushToTalk();
         });
       }
-      syncOverlayMicActive();
     });
+  });
+  const hardwareNeeded = computed(() => !!hardwareMicId() && openvrStatus() === "INITIALIZED");
+  effect(() => {
+    if (!activeEpoch()) return;
+    void setHardwareMicActivityEnabled(hardwareNeeded()).catch(() => {});
+  });
+  effect(() => {
+    if (!activeEpoch()) return;
+    const active = systemMicVoiceActive();
+    void invokeCore("overlay_set_mic_active", { active }).catch(() => {});
   });
   effect(() => {
     if (!activeEpoch()) return;
@@ -222,14 +221,6 @@ export function initSystemMicMuteAutomationService(): void {
   bindingEnabled = cfg.controllerBinding;
   lastInstanceId = vrchatWorld().instanceId;
   syncPushToTalk();
-
-  const handleMicActivity = (payload: unknown) => {
-    if (payload && typeof payload === "object" && "active" in payload) {
-      const active = Boolean((payload as { active: boolean }).active);
-      systemMicVoiceActive.set(active);
-      syncOverlayMicActive();
-    }
-  };
 
   unsubscribers = [
     onSleepModeChange((transition) => {
@@ -260,8 +251,14 @@ export function initSystemMicMuteAutomationService(): void {
     registerOpenvrActionHandler("TOGGLE_SYSTEM_MIC_MUTE", ({ pressed }) => {
       return handleControllerMuteButton(pressed);
     }),
-    onCoreEvent("microphone-activity-event", handleMicActivity),
-    onCoreEvent("mic-level-event", handleMicActivity),
+    onCoreEvent<{ mode: string; active: boolean }>("microphone-activity-event", (event) => {
+      if (!event || event.mode !== voiceMode() || typeof event.active !== "boolean") return;
+      if (event.mode === "Hardware" && !hardwareMicId()) return;
+      systemMicVoiceActive.set(event.active);
+    }),
+    onCoreEvent<boolean>("vrchat-process-active-event", (running) => {
+      if (!running && voiceMode() === "VRChat") systemMicVoiceActive.set(false);
+    }),
   ];
 
   activeEpoch.update((n) => n + 1);
@@ -274,9 +271,7 @@ export function resetSystemMicMuteAutomationForTest(): void {
     unsub();
   }
   unsubscribers = [];
-  lastSyncedOverlayMicActive = null;
   lastSyncedDeviceId = undefined;
-  lastSyncedVoiceMode = null;
   lastSyncedThreshold = null;
   lastConfiguredBehavior = null;
   buttonPressed = false;
