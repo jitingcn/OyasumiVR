@@ -464,6 +464,9 @@ pub(crate) async fn dispatch(
         "elevated_sidecar_started" => {
             ok_json(elevated_sidecar::commands::elevated_sidecar_started().await)
         }
+        "elevated_sidecar_release" => {
+            ok_json(elevated_sidecar::commands::elevated_sidecar_release().await)
+        }
         "elevated_features_enable" => {
             ok_json(elevated_sidecar::commands::elevated_features_enable().await)
         }

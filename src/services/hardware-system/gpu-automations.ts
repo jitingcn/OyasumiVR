@@ -19,7 +19,7 @@ import {
   sleepMode,
   updateAutomationConfig,
 } from "../foundation";
-import { elevatedSidecarActive, ensureGpuSidecar } from "./elevated-sidecar";
+import { elevatedSidecarActive, ensureGpuSidecar, retainGpuSidecar } from "./elevated-sidecar";
 import {
   NVML_ERROR_STATUSES,
   nvmlDevices,
@@ -174,7 +174,8 @@ export async function setMsiAfterburnerPath(
     updateAutomationConfig("MSI_AFTERBURNER", { msiAfterburnerPath: path });
   }
   msiAfterburnerStatus.set("CHECKING");
-  await runAfterburner(path, 0);
+  const release = retainGpuSidecar();
+  await runAfterburner(path, 0).finally(release);
   return msiAfterburnerStatus();
 }
 
@@ -300,10 +301,11 @@ async function handleSleepChange(asleep: boolean): Promise<void> {
   if (applyProfile && asleep === sleepMode()) {
     const current = automationConfigs().MSI_AFTERBURNER;
     if (current.enabled) {
+      const release = retainGpuSidecar();
       await setMsiAfterburnerProfile(
         asleep ? current.onSleepEnableProfile : current.onSleepDisableProfile,
         reason
-      );
+      ).finally(release);
     }
   }
 }

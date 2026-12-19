@@ -7,20 +7,28 @@ use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
 
 #[cfg(windows)]
-fn process_is_running(pid: u32) -> bool {
+fn wait_for_process(pid: u32, timeout: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    // SAFETY: `OpenProcess`, `WaitForSingleObject`, and `CloseHandle` are Win32 calls with checked non-null handle ownership.
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: the non-null process handle stays open through the wait and is closed once.
     unsafe {
-        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if handle.is_null() {
-            return false;
+            return true;
         }
-        let running = WaitForSingleObject(handle, 0) != WAIT_OBJECT_0;
+        let exited = WaitForSingleObject(handle, timeout) == WAIT_OBJECT_0;
         CloseHandle(handle);
-        running
+        exited
     }
+}
+
+#[cfg(windows)]
+async fn wait_for_exit(pid: u32, grace: Duration) -> bool {
+    tokio::task::spawn_blocking(move || wait_for_process(pid, grace.as_millis() as u32))
+        .await
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -41,7 +49,7 @@ fn process_is_running(pid: u32) -> bool {
 /// request before it exits, so the answer arrives while the process is still alive.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// Waits for a process to exit, up to `grace`. True when it is gone.
+#[cfg(not(windows))]
 async fn wait_for_exit(pid: u32, grace: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + grace;
     loop {
@@ -401,7 +409,7 @@ impl SidecarManager {
     }
 
     /// Stops the sidecar and leaves the manager idle, so the next start is accepted.
-    pub async fn stop_and_stay_stopped(&mut self) {
+    pub async fn stop_and_stay_stopped(&mut self) -> bool {
         let _launching = self.launching.lock().await;
         self.expected_stop.store(true, Ordering::Relaxed);
         if let Some(child) = self.sidecar_child.lock().await.as_mut() {
@@ -414,15 +422,20 @@ impl SidecarManager {
                 "[Core] {} sidecar (pid {}) did not exit within {:?} of being asked to stop",
                 self.sidecar_id, pid, STOP_GRACE
             );
+            self.expected_stop.store(false, Ordering::Relaxed);
+            return false;
         }
         *self.sidecar_pid.lock().await = None;
         *self.sidecar_child.lock().await = None;
+        *self.grpc_port.lock().await = None;
+        *self.grpc_web_port.lock().await = None;
         *self.active.lock().await = false;
         *self.started.lock().await = false;
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.expected_stop.store(false, Ordering::Relaxed);
         drop(_launching);
         let _ = self.on_stop_tx.send(false).await;
+        true
     }
 
     pub async fn has_started(&self) -> bool {
@@ -480,7 +493,20 @@ impl SidecarManager {
             loop {
                 let pid = (*manager.sidecar_pid.lock().await).unwrap_or(0);
                 if pid != 0 {
-                    let mut alive_polls: u32 = 0;
+                    let started = tokio::time::Instant::now();
+                    #[cfg(windows)]
+                    {
+                        // An unbounded spawn_blocking wait would hold up Tokio shutdown.
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(wait_for_process(pid, u32::MAX));
+                        });
+                        if !rx.await.unwrap_or(false) {
+                            error!("[Core] Failed to wait for sidecar pid {pid}");
+                            break;
+                        }
+                    }
+                    #[cfg(not(windows))]
                     loop {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         let exited = {
@@ -495,10 +521,9 @@ impl SidecarManager {
                         if exited {
                             break;
                         }
-                        alive_polls += 1;
-                        if alive_polls >= 20 {
-                            retries = 0;
-                        }
+                    }
+                    if started.elapsed() >= Duration::from_secs(20) {
+                        retries = 0;
                     }
                     {
                         let _launching = manager.launching.lock().await;
@@ -555,10 +580,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn waiting_on_a_process_that_stays_gives_up() {
+        #[cfg(not(windows))]
         let started = tokio::time::Instant::now();
         assert!(
             !super::wait_for_exit(std::process::id(), std::time::Duration::from_millis(150)).await
         );
+        #[cfg(not(windows))]
         assert_eq!(started.elapsed(), std::time::Duration::from_millis(150));
     }
 
@@ -602,13 +629,17 @@ mod tests {
             vec![],
             super::SidecarLaunch::ScheduledTask,
         );
-        *manager.sidecar_pid.lock().await = Some(4321);
+        *manager.sidecar_pid.lock().await = Some(0xFFFF_FFF0);
         *manager.active.lock().await = true;
         *manager.started.lock().await = true;
+        *manager.grpc_port.lock().await = Some(1234);
+        *manager.grpc_web_port.lock().await = Some(1235);
         let before = manager.generation.load(Ordering::Relaxed);
 
-        manager.stop_and_stay_stopped().await;
+        assert!(manager.stop_and_stay_stopped().await);
 
+        assert_eq!(*manager.grpc_port.lock().await, None);
+        assert_eq!(*manager.grpc_web_port.lock().await, None);
         assert_eq!(*manager.sidecar_pid.lock().await, None);
         assert!(!*manager.active.lock().await);
         assert!(!*manager.started.lock().await);
@@ -676,7 +707,7 @@ mod tests {
             vec![],
             super::SidecarLaunch::ScheduledTask,
         );
-        *manager.sidecar_pid.lock().await = Some(4321);
+        *manager.sidecar_pid.lock().await = Some(0xFFFF_FFF0);
         *manager.active.lock().await = true;
         *manager.started.lock().await = true;
         manager.expected_stop.store(true, Ordering::Relaxed);

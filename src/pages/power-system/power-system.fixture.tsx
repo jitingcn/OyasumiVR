@@ -7,6 +7,7 @@ import {
   automationConfigs,
   elevatedSidecarActive,
   hydrateAudioDevice,
+  mainWindowOpen,
   nvmlDevices,
   nvmlStatus,
   pulsoidHeartRate,
@@ -47,6 +48,7 @@ function seedFixtureState(): void {
   resetAppSettings();
   resetAutomationConfigs();
   resetHardwareSystemForTest();
+  mainWindowOpen.set(true);
   resetSocialIntegrationsForTest();
   setAppLocale("en");
 
@@ -99,8 +101,9 @@ function seedFixtureState(): void {
       case "active_windows_power_policy":
         return policies[0];
       case "elevated_features_enable":
-        elevatedSidecarActive.set(true);
         return { result: "ok" };
+      case "elevated_sidecar_release":
+        return true;
       case "nvml_status":
         return "InitComplete";
       case "nvml_get_devices":

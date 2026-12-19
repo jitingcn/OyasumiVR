@@ -49,6 +49,12 @@ pub async fn init() {
     ));
     tokio::spawn(async move {
         while rx.recv().await.is_some() {
+            let guard = SIDECAR_MANAGER.lock().await;
+            if let Some(manager) = guard.as_ref()
+                && manager.has_started().await
+            {
+                continue;
+            }
             *SIDECAR_GRPC_CLIENT.lock().await = None;
             crate::events::emit_event(ELEVATED_SIDECAR_STOPPED_EVENT, &ElevatedSidecarStoppedEvent);
         }
@@ -440,7 +446,6 @@ pub async fn handle_elevated_sidecar_start(
     {
         return Err(Box::new(SidecarRejected));
     }
-    drop(manager_guard);
     let mut client_guard = SIDECAR_GRPC_CLIENT.lock().await;
     let mut grpc_client = tokio::time::timeout(
         Duration::from_secs(2),

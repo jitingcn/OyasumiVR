@@ -13,13 +13,16 @@ import {
   elevatedSidecarOperation,
   enableElevatedFeatures,
   enableGpuAutomations,
+  ensureGpuSidecar,
   gpuAutomationsEnabled,
   gpuDevices,
   gpuPowerLimitsRequired,
   gpuSidecarRequired,
+  mainWindowOpen,
   msiAfterburnerStatus,
   nvmlStatus,
   refreshNvml,
+  retainGpuSidecar,
   selectPowerLimitingDevice,
   setMsiAfterburnerPath,
   setSleepDisablePowerLimit,
@@ -141,7 +144,15 @@ export function GpuAutomationsPage() {
     return "ENABLED";
   });
 
-  const powerTabVisible = computed(() => panel() === "ENABLED" && activeTab() === "POWER_LIMITS");
+  effect(() => {
+    if (!mainWindowOpen() || !gpuAutomationsEnabled()) return;
+    cleanup(retainGpuSidecar());
+    void ensureGpuSidecar();
+  });
+
+  const powerTabVisible = computed(
+    () => mainWindowOpen() && panel() === "ENABLED" && activeTab() === "POWER_LIMITS"
+  );
   effect(() => {
     if (powerTabVisible()) void refreshNvml();
   });

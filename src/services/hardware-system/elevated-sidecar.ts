@@ -6,6 +6,7 @@ import {
   automationConfigs,
   dismissToast,
   invokeCore,
+  onAutomationConfigsChange,
   onCoreEvent,
   showToast,
   updateAppSettings,
@@ -42,6 +43,32 @@ const sidecarListeners = new Set<(active: boolean) => void>();
 let operationQueue: Promise<unknown> = Promise.resolve();
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
+let gpuUsers = 0;
+
+function gpuInUse(): boolean {
+  return gpuUsers > 0 || gpuSidecarRequired();
+}
+
+async function releaseIfIdle(): Promise<void> {
+  if (gpuInUse() || !elevatedSidecarActive()) return;
+  try {
+    if (await invokeCore<boolean>("elevated_sidecar_release")) setSidecarActive(false);
+  } catch (err) {
+    console.error("[ElevatedSidecar] Could not stop idle helper:", err);
+  }
+}
+
+function scheduleRelease(): void {
+  if (!gpuInUse() && elevatedSidecarActive()) operationQueue = operationQueue.then(releaseIfIdle);
+}
+
+export function retainGpuSidecar(): () => void {
+  gpuUsers++;
+  return () => {
+    gpuUsers--;
+    scheduleRelease();
+  };
+}
 
 function setSidecarActive(active: boolean): void {
   if (elevatedSidecarActive() === active) return;
@@ -89,10 +116,17 @@ function enqueue<T>(
 }
 
 export async function ensureGpuSidecar(): Promise<boolean> {
-  await operationQueue;
-  if (elevatedSidecarActive()) return true;
-  if (!elevatedFeaturesEnabled() || elevatedSidecarFailure()) return false;
-  return (await enableElevatedFeatures(false)).result === "ok";
+  let attempted = false;
+  for (;;) {
+    const pending = operationQueue;
+    await pending;
+    if (pending !== operationQueue) continue;
+    if (!gpuInUse() || !elevatedFeaturesEnabled()) return false;
+    if (elevatedSidecarActive()) return true;
+    if (attempted || elevatedSidecarFailure()) return false;
+    attempted = true;
+    await enableElevatedFeatures(false);
+  }
 }
 
 export function enableElevatedFeatures(interactive = true): Promise<EnableResult> {
@@ -125,6 +159,7 @@ export function enableElevatedFeatures(interactive = true): Promise<EnableResult
       if (!wasEnabled) updateAppSettings({ elevatedFeaturesEnabled: true });
       elevatedSidecarFailure.set(null);
       setSidecarActive(true);
+      await releaseIfIdle();
       return result;
     }
 
@@ -166,11 +201,21 @@ export async function initElevatedSidecarService(options?: {
   initialized = true;
 
   const onStarted = () => {
-    if (elevatedSidecarOperation() !== "disabling") setSidecarActive(true);
+    if (elevatedSidecarOperation() === "disabling") return;
+    setSidecarActive(true);
+    scheduleRelease();
   };
   const onStopped = () => setSidecarActive(false);
 
+  let configured = gpuSidecarRequired();
   unsubscribers = [
+    onAutomationConfigsChange(() => {
+      const required = gpuSidecarRequired();
+      if (required === configured) return;
+      configured = required;
+      if (!required) scheduleRelease();
+      else if (options?.autoEnable !== false) void ensureGpuSidecar();
+    }),
     onCoreEvent("elevated-sidecar-started-event", onStarted),
     onCoreEvent("ELEVATED_SIDECAR_STARTED", onStarted),
     onCoreEvent("elevated-sidecar-stopped-event", onStopped),
@@ -179,14 +224,8 @@ export async function initElevatedSidecarService(options?: {
 
   await refreshElevatedSidecarStatus();
 
-  if (
-    options?.autoEnable !== false &&
-    !elevatedSidecarActive() &&
-    elevatedFeaturesEnabled() &&
-    gpuSidecarRequired()
-  ) {
-    void enableElevatedFeatures(false).catch(() => {});
-  }
+  if (!gpuInUse()) scheduleRelease();
+  else if (options?.autoEnable !== false) void ensureGpuSidecar();
 }
 
 export function resetElevatedSidecarForTest(): void {
@@ -196,6 +235,7 @@ export function resetElevatedSidecarForTest(): void {
   }
   unsubscribers = [];
   sidecarListeners.clear();
+  gpuUsers = 0;
   operationQueue = Promise.resolve();
   elevatedSidecarActive.set(false);
   elevatedSidecarOperation.set("idle");

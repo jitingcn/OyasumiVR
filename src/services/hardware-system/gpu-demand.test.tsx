@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "nsh/test";
 import { sleep } from "../../utils/promise-utils";
 import {
+  appSettings,
   disableSleepMode,
   emitTestCoreEvent,
   enableSleepMode,
@@ -20,6 +21,7 @@ import {
   enableElevatedFeatures,
   initElevatedSidecarService,
   resetElevatedSidecarForTest,
+  retainGpuSidecar,
 } from "./elevated-sidecar";
 import {
   enableGpuAutomations,
@@ -52,6 +54,8 @@ function recordGpuRequests() {
       requests.push("enable");
       return { result: "ok" };
     }
+    if (command === "elevated_sidecar_release") requests.push("release");
+    if (command === "elevated_features_disable") requests.push("disable");
     if (command.startsWith("nvml_")) requests.push(command);
     if (command === "msi_afterburner_set_profile") requests.push(`profile:${args?.profile}`);
     return true;
@@ -67,8 +71,51 @@ test("permission and GPU opt-in alone do not start the sidecar, but an explicit 
   await initNvmlService();
   expect(requests).toEqual([]);
   await enableElevatedFeatures();
+  expect(requests).toEqual(["enable", "release"]);
+  expect(elevatedSidecarActive()).toBe(false);
+  expect(appSettings().elevatedFeaturesEnabled).toBe(true);
   expect(await setMsiAfterburnerPath("D:\\Tools\\MSIAfterburner.exe")).toBe("SUCCESS");
-  expect(requests).toEqual(["enable", "profile:0"]);
+  await sleep(0);
+  expect(requests).toEqual(["enable", "release", "enable", "profile:0", "release"]);
+});
+
+test("closing configuration releases only after the last configured automation is removed", async () => {
+  const requests = recordGpuRequests();
+  const close = retainGpuSidecar();
+  await initElevatedSidecarService();
+  await sleep(0);
+  updateAutomationConfig("MSI_AFTERBURNER", { onSleepEnableProfile: 3 });
+  close();
+  await sleep(0);
+  expect(requests).toEqual(["enable"]);
+  updateAutomationConfig("MSI_AFTERBURNER", { onSleepEnableProfile: 0 });
+  await sleep(0);
+  expect(requests).toEqual(["enable", "release"]);
+  expect(appSettings().elevatedFeaturesEnabled).toBe(true);
+});
+
+test("an in-flight GPU read keeps the helper alive after the configuration closes", async () => {
+  const requests: string[] = [];
+  const close = retainGpuSidecar();
+  setTestCommandHandler(async (command) => {
+    if (command === "elevated_sidecar_started") return true;
+    if (command === "nvml_status") return "InitComplete";
+    if (command === "nvml_get_devices") {
+      close();
+      await sleep(0);
+      requests.push("devices");
+      return [];
+    }
+    if (command === "elevated_sidecar_release") requests.push("release");
+    return true;
+  });
+  updateAppSettings({ elevatedFeaturesEnabled: true });
+  await initElevatedSidecarService();
+  await initNvmlService();
+  await refreshNvml();
+  await sleep(0);
+  expect(requests).toEqual(["devices", "release"]);
+  expect(elevatedSidecarActive()).toBe(false);
 });
 
 test("wake-only Afterburner restores after a sidecar exit without probing NVML or launching twice", async () => {
@@ -121,6 +168,7 @@ test("wake restores the default limit after reconnect even when no sleep limit w
 });
 
 test("power refresh shares a device read and discards results from a disconnected sidecar", async () => {
+  const close = retainGpuSidecar();
   let reads = 0;
   setTestCommandHandler(async (command) => {
     if (command === "elevated_sidecar_started") return true;
@@ -141,6 +189,8 @@ test("power refresh shares a device read and discards results from a disconnecte
   await Promise.all([first, second]);
   expect(reads).toBe(2);
   expect(nvmlDevices()[0].uuid).toBe("current");
+  close();
+  await sleep(0);
 });
 
 test("a failed administrative request does not grant permission or hide the failure", async () => {

@@ -52,6 +52,10 @@ test("GpuAutomationsPage completes opt-in and sidecar gates, toggles NVML power 
   await app.waitFor("text:elevated:active");
   await app.waitFor("id:gpu-power-limits-tab");
   await app.waitFor("text:NVIDIA GeForce RTX 4090");
+  await app.press("id:gpu-disable-btn");
+  await app.waitFor("text:elevated:inactive");
+  await app.press("id:gpu-enable-btn");
+  await app.waitFor("id:gpu-power-limits-tab");
 
   await app.press("id:gpu-sleep-enable-switch");
   await app.waitFor("id:gpu-sleep-enable-slider");

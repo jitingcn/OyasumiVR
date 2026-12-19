@@ -6,6 +6,7 @@ import {
   elevatedSidecarActive,
   gpuPowerLimitsRequired,
   onElevatedSidecarChange,
+  retainGpuSidecar,
 } from "./elevated-sidecar";
 
 export type { NvmlStatus };
@@ -44,6 +45,7 @@ export function onNvmlDevicesChange(listener: (devices: NvmlDevice[]) => void): 
 }
 
 async function loadDevices(version: number, afterWrite: boolean): Promise<void> {
+  const release = retainGpuSidecar();
   try {
     let status: NvmlStatus = afterWrite ? "InitComplete" : await invokeCore<NvmlStatus>("nvml_status");
     for (let i = 0; status === "Initializing" && i < 10; i++) {
@@ -70,6 +72,7 @@ async function loadDevices(version: number, afterWrite: boolean): Promise<void> 
     if (version === generation && !afterWrite) nvmlStatus.set("UnknownError");
   } finally {
     if (version === generation) pending = undefined;
+    release();
   }
 }
 
@@ -87,10 +90,15 @@ export async function setGpuPowerManagementLimit(
 ): Promise<void> {
   const version = generation;
   const powerLimit = Math.floor(limitMw);
-  await invokeCore("nvml_set_power_management_limit", { uuid, powerLimit });
-  if (version !== generation || !elevatedSidecarActive()) return;
-  pending = loadDevices(++generation, true);
-  await pending;
+  const release = retainGpuSidecar();
+  try {
+    await invokeCore("nvml_set_power_management_limit", { uuid, powerLimit });
+    if (version !== generation || !elevatedSidecarActive()) return;
+    pending = loadDevices(++generation, true);
+    await pending;
+  } finally {
+    release();
+  }
 }
 
 function invalidateDevices(): void {

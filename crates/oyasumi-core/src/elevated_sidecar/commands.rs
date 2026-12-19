@@ -43,6 +43,20 @@ pub async fn elevated_features_enable() -> super::launcher::EnableResult {
     super::launcher::enable().await
 }
 
+pub async fn elevated_sidecar_release() -> bool {
+    let _transition = super::TRANSITION.lock().await;
+    super::request_stop().await;
+    let mut guard = super::SIDECAR_MANAGER.lock().await;
+    if let Some(manager) = guard.as_mut()
+        && manager.has_started().await
+        && !manager.stop_and_stay_stopped().await
+    {
+        return false;
+    }
+    *super::SIDECAR_GRPC_CLIENT.lock().await = None;
+    true
+}
+
 pub async fn elevated_features_disable() -> DisableResult {
     // Taken before the manager lock, the same order enable uses.
     let _transition = super::TRANSITION.lock().await;
