@@ -266,7 +266,7 @@ async function persist(
   if (!update && !state.dirty) return;
   const before = state.data;
   const next = { ...before };
-  if (update) next[update.key] = update.value;
+  if (update) next[update.key] = unlockedValue(state, update.key, update.value);
   await writeStore(name, next, name !== "cache");
   if (update && state.edits.get(update.key) !== update.revision) {
     state.dirty = true;
@@ -307,9 +307,16 @@ export function setStoreKey<T>(storeName: StoreName, key: string, value: T, opti
   scheduleWrite(storeName, state, key, copy);
 }
 
+function unlockedValue(state: StoreState, key: string, value: unknown): unknown {
+  if (key !== "APP_SETTINGS" || !state.pendingRestart || state.pendingRestart === "all") return value;
+  const data = { APP_SETTINGS: value };
+  removeStoreKeys(data, state.pendingRestart);
+  return data.APP_SETTINGS;
+}
+
 function scheduleWrite(name: StoreName, state: StoreState, key: string, value: unknown): void {
   state.edits.set(key, (state.edits.get(key) ?? 0) + 1);
-  state.data = { ...state.data, [key]: value };
+  state.data = { ...state.data, [key]: unlockedValue(state, key, value) };
   state.dirty = true;
   scheduleFlush(name, state);
 }
@@ -378,12 +385,24 @@ export async function restoreStoreCheckpoint(storeName: StoreName, checkpointId:
   return true;
 }
 
+function removeStoreKeys(data: StoreData, keys: Iterable<string>): void {
+  let settings: StoreData | undefined;
+  for (const key of keys) {
+    if (!key.startsWith("APP_SETTINGS.")) {
+      delete data[key];
+    } else if (isPlainObject(data.APP_SETTINGS)) {
+      if (!settings) data.APP_SETTINGS = settings = { ...data.APP_SETTINGS };
+      delete settings[key.slice("APP_SETTINGS.".length)];
+    }
+  }
+}
+
 function replaceData(name: StoreName, replacement: StoreData | null, keys?: string[]): Promise<void> {
   const state = store(name);
   const logRevision = state.edits.get("EVENT_LOG");
   return enqueue(state, async () => {
     const data = replacement ?? (keys ? { ...state.data } : deepClone(STORE_SPECS[name]?.defaults ?? {}));
-    if (keys) for (const key of keys) delete data[key];
+    if (keys) removeStoreKeys(data, keys);
     const previousLock = state.pendingRestart;
     if (name !== "event_log" && previousLock !== "all") {
       state.pendingRestart = keys ? new Set([...(previousLock ?? []), ...keys]) : "all";
@@ -403,7 +422,7 @@ function replaceData(name: StoreName, replacement: StoreData | null, keys?: stri
       state.data = data;
       state.dirty = false;
     } else if (keys) {
-      for (const key of keys) delete state.data[key];
+      removeStoreKeys(state.data, keys);
     }
     if (name === "cache") {
       if (replacement === null) await invokeCore("store_safety_clear_history", { storeName: name, keys: [] });

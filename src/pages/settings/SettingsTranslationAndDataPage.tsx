@@ -2,12 +2,14 @@ import { computed, openUrl, resource, signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
   clearEventLog,
+  clearMqttSettingsUntilRestart,
   clearStoreData,
   createStoreCheckpoint,
   disconnectPulsoid,
   forgetAllVrchatProfiles,
   invokeCore,
   listStoreCheckpoints,
+  MQTT_SETTINGS_KEYS,
   navigateTo,
   requestRestart,
   restoreStoreCheckpoint,
@@ -15,6 +17,7 @@ import {
   SETTINGS_KEY_TELEMETRY_SETTINGS,
   SETTINGS_KEY_VRCHAT_API,
   showToast,
+  stopMqttService,
   storeRecoveryFallbacks,
   type StoreCheckpointMetadata,
 } from "../../services";
@@ -115,6 +118,24 @@ function categoryDescription(category: PersistentDataCategory): string {
   }
 }
 
+export async function clearSelectedSettings(targets: PersistentDataCategory[]): Promise<void> {
+  const keys = PERSISTENT_DATA_CATEGORIES.every((category) => targets.includes(category))
+    ? undefined
+    : targets.flatMap((category) => SETTINGS_KEYS[category] ?? []);
+  const disconnects: Promise<void>[] = [];
+  if (targets.includes("vrcData")) disconnects.push(forgetAllVrchatProfiles());
+  if (targets.includes("integrations")) {
+    keys?.push(...MQTT_SETTINGS_KEYS);
+    disconnects.push(stopMqttService(), disconnectPulsoid());
+    clearMqttSettingsUntilRestart();
+  }
+  const results = await Promise.allSettled(disconnects);
+  await clearStoreData("settings", keys);
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
+}
+
 export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
   const checkpointNonce = signal(0);
   const creatingCheckpoint = signal(false);
@@ -180,9 +201,8 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
     if (targets.length === 0 || clearingData()) return;
     clearingData.set(true);
 
-    const keys = targets.flatMap((category) => SETTINGS_KEYS[category] ?? []);
-    const needsRelaunch = keys.length > 0 || targets.includes("appCache");
-    const isAll = allSelected();
+    const clearSettings = targets.some((category) => SETTINGS_KEYS[category]);
+    const needsRelaunch = clearSettings || targets.includes("appCache");
 
     try {
       const tasks: Promise<unknown>[] = [];
@@ -190,18 +210,7 @@ export function SettingsTranslationAndDataPage(props: SettingsPageProps) {
       if (targets.includes("logs")) tasks.push(invokeCore("clear_log_files"));
       if (targets.includes("appCache")) tasks.push(clearStoreData("cache"));
       if (targets.includes("eventLog")) tasks.push(clearEventLog());
-      if (keys.length > 0) {
-        tasks.push((async () => {
-          const disconnects: Promise<void>[] = [];
-          if (targets.includes("vrcData")) disconnects.push(forgetAllVrchatProfiles());
-          if (targets.includes("integrations")) disconnects.push(disconnectPulsoid());
-          const results = await Promise.allSettled(disconnects);
-          await clearStoreData("settings", isAll ? undefined : keys);
-          for (const result of results) {
-            if (result.status === "rejected") throw result.reason;
-          }
-        })());
-      }
+      if (clearSettings) tasks.push(clearSelectedSettings(targets));
 
       const settled = await Promise.allSettled(tasks);
       const hadFailures = settled.some((result) => result.status === "rejected");

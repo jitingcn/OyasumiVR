@@ -12,7 +12,23 @@ import { getStoreKey, setStoreKey } from "./store";
 /** Reactive `AppSettings` signal synchronized with `settings.dat`. */
 export const appSettings = signal<AppSettings>(deepClone(APP_SETTINGS_DEFAULT));
 
+const mqttDefaults = Object.fromEntries(
+  Object.entries(APP_SETTINGS_DEFAULT).filter(([key]) => key.startsWith("mqtt"))
+);
+export const MQTT_SETTINGS_KEYS = Object.keys(mqttDefaults).map((key) => `APP_SETTINGS.${key}`);
+let mqttResetPending = false;
+
+function requireMqttAvailable(): void {
+  if (mqttResetPending) throw new Error("Restart required before changing this setting");
+}
+
+export function clearMqttSettingsUntilRestart(): void {
+  mqttResetPending = true;
+  appSettings.update((settings) => ({ ...settings, ...mqttDefaults }));
+}
+
 export async function resolveMqttPassword(host: string, draft?: string): Promise<string | null> {
+  requireMqttAvailable();
   if (draft !== undefined) return draft || null;
   const saved = appSettings();
   if (host !== saved.mqttHost || !saved.mqttProtectedPassword) return null;
@@ -27,6 +43,7 @@ type BrokerSettings = Pick<AppSettings,
 
 export async function saveMqttSettings(config: BrokerSettings, draft?: string): Promise<void> {
   const encrypted = draft ? await protectMqttPassword(draft) : null;
+  requireMqttAvailable();
   const previous = appSettings();
   const mqttProtectedPassword =
     draft === undefined && config.mqttHost === previous.mqttHost
@@ -35,6 +52,7 @@ export async function saveMqttSettings(config: BrokerSettings, draft?: string): 
   const broker = { ...config, mqttPassword: null, mqttProtectedPassword };
   const next = { ...previous, ...broker };
   await setStoreKey("settings", "APP_SETTINGS", next, { immediate: true });
+  requireMqttAvailable();
   const current = appSettings();
   if (current === previous) {
     appSettings.set(next);
@@ -59,6 +77,7 @@ export function updateAppSettings(patch: Partial<AppSettings>): AppSettings {
   if (patch.mqttPassword) throw new Error("Use saveMqttSettings to change the MQTT password");
   const current = appSettings();
   const next: AppSettings = { ...current, ...patch, mqttPassword: null };
+  if (mqttResetPending) Object.assign(next, mqttDefaults);
   if (next.mqttHost !== current.mqttHost || patch.mqttPassword === null) {
     next.mqttProtectedPassword = null;
   }
@@ -84,6 +103,7 @@ export function hasOneTimeFlag(flag: OneTimeFlag): boolean {
 
 /** Replaces the full `AppSettings` snapshot (used after checkpoint restore or reset). */
 export function resetAppSettings(next?: AppSettings): void {
+  mqttResetPending = false;
   const value = deepClone(next ?? APP_SETTINGS_DEFAULT);
   appSettings.set(value);
   setAppLocale(value.userLanguage);
