@@ -630,6 +630,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows 未能取消计划的关机或重启。请立即保存工作。",
             "HIBERNATE_FAILED": "关机流程中无法让 Windows 休眠",
             "LOGOUT_FAILED": "关机流程中无法退出 Windows 登录",
             "QUITTING_STEAMVR_FAILED": "关机流程中无法退出 SteamVR",
@@ -857,6 +858,8 @@
       "verifyIdAction": "验证 ID"
     },
     "main-status-bar": {
+      "showSnow": "显示飘雪",
+      "hideSnow": "隐藏飘雪",
       "active": "已开启",
       "brightness": {
         "simple": "亮度",
@@ -2181,6 +2184,12 @@
       },
       "providerLink": "提供者网站",
       "pulsoid": {
+        "tokenLabel": "访问令牌",
+        "tokenDescription": "也可以在此粘贴 Pulsoid 访问令牌。",
+        "tokenInvalid": "无法验证 Pulsoid 令牌。请检查令牌和网络连接。",
+        "saveFailed": "无法保存 Pulsoid 登录设置。",
+        "expired": "Pulsoid 令牌已过期，请重新登录。",
+        "callbackInvalid": "此登录链接无效或已过期，请重新登录 Pulsoid。",
         "description": "Pulsoid 可将你的心率数据提供给 OyasumiVR，用于触发某些自动化。<br><i>此集成需要一次性购买 Pulsoid 的 OyasumiVR 集成，或拥有有效的 Pulsoid“BRO”订阅。请务必在购买前确认你拥有兼容的设备。</i>",
         "title": "Pulsoid"
       },
@@ -3336,6 +3345,9 @@
     "sleepMode": "睡眠模式"
   },
   "toasts": {
+    "audioVolumeFailed": "无法调整 {name} 的音量。",
+    "audioMuteFailed": "无法将 {name} 静音。",
+    "audioUnmuteFailed": "无法取消 {name} 的静音。",
     "clearEventLogFailed": "无法清空事件日志。",
     "exitFailed": "退出前无法保存更改。请检查磁盘空间后重试。",
     "hotkeyUnavailable": "无法注册 {shortcut}，该快捷键可能已被占用。",

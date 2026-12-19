@@ -574,6 +574,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows kon het geplande afsluiten of opnieuw opstarten niet annuleren. Sla je werk nu op.",
             "HIBERNATE_FAILED": "Kon Windows niet in sluimerstand zetten tijdens de afsluitprocedure",
             "LOGOUT_FAILED": "Kon niet afmelden bij Windows tijdens de afsluitprocedure",
             "QUITTING_STEAMVR_FAILED": "Kon SteamVR niet afsluiten tijdens de afsluitprocedure",
@@ -851,6 +852,8 @@
       "verifyIdAction": "Verifieer ID"
     },
     "main-status-bar": {
+      "showSnow": "Sneeuw tonen",
+      "hideSnow": "Sneeuw verbergen",
       "active": "Actief",
       "brightness": {
         "simple": "Helderheid",
@@ -2166,6 +2169,12 @@
       },
       "providerLink": "Website van de Dienst",
       "pulsoid": {
+        "tokenLabel": "Toegangstoken",
+        "tokenDescription": "Je kunt hier ook je Pulsoid-toegangstoken plakken.",
+        "tokenInvalid": "Het Pulsoid-token kon niet worden geverifieerd. Controleer je token en je verbinding.",
+        "saveFailed": "De aanmeldinstellingen voor Pulsoid konden niet worden opgeslagen.",
+        "expired": "Je Pulsoid-token is verlopen. Meld je opnieuw aan.",
+        "callbackInvalid": "Deze aanmeldlink is ongeldig of verlopen. Meld je opnieuw aan bij Pulsoid.",
         "description": "Geeft je hartslaggegevens door aan OyasumiVR, zodat bepaalde automatiseringen erop kunnen reageren.<br><i>Voor deze integratie heb je een eenmalige aankoop van de OyasumiVR integratie van Pulsoid nodig, of een actief Pulsoid \"BRO\" abonnement. Controleer of je een compatibel apparaat hebt voordat je iets koopt.</i>",
         "title": "Pulsoid"
       },
@@ -3320,6 +3329,9 @@
     "sleepMode": "Slaapmodus"
   },
   "toasts": {
+    "audioVolumeFailed": "Het volume van {name} kon niet worden gewijzigd.",
+    "audioMuteFailed": "{name} kon niet worden gedempt.",
+    "audioUnmuteFailed": "Het dempen van {name} kon niet worden opgeheven.",
     "clearEventLogFailed": "Het gebeurtenislogboek kon niet worden gewist.",
     "exitFailed": "De wijzigingen konden niet worden opgeslagen voor het afsluiten. Controleer de schijfruimte en probeer het opnieuw.",
     "hotkeyUnavailable": "Kan {shortcut} niet registreren. Deze sneltoets is mogelijk al in gebruik.",

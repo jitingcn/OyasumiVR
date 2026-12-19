@@ -574,6 +574,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows 無法取消排定的關機或重新啟動。請立即儲存工作。",
             "HIBERNATE_FAILED": "關機流程中無法讓 Windows 休眠",
             "LOGOUT_FAILED": "關機流程中無法登出 Windows",
             "QUITTING_STEAMVR_FAILED": "關機流程中無法退出 SteamVR",
@@ -851,6 +852,8 @@
       "verifyIdAction": "驗證識別碼"
     },
     "main-status-bar": {
+      "showSnow": "顯示飄雪",
+      "hideSnow": "隱藏飄雪",
       "active": "已開啟",
       "brightness": {
         "simple": "亮度",
@@ -2166,6 +2169,12 @@
       },
       "providerLink": "服務供應商網站",
       "pulsoid": {
+        "tokenLabel": "存取權杖",
+        "tokenDescription": "也可以在此貼上 Pulsoid 存取權杖。",
+        "tokenInvalid": "無法驗證 Pulsoid 權杖。請檢查權杖與網路連線。",
+        "saveFailed": "無法儲存 Pulsoid 登入設定。",
+        "expired": "Pulsoid 權杖已過期，請重新登入。",
+        "callbackInvalid": "登入連結無效或已過期，請重新登入 Pulsoid。",
         "description": "提供你的心率資料給 OyasumiVR，用於觸發特定自動化。<br><i>此整合功能需要一次性購買 Pulsoid 的 OyasumiVR 整合，或擁有有效的 Pulsoid「BRO」訂閱。請在購買前確認你擁有相容的裝置。</i>",
         "title": "Pulsoid"
       },
@@ -3320,6 +3329,9 @@
     "sleepMode": "睡眠模式"
   },
   "toasts": {
+    "audioVolumeFailed": "無法調整 {name} 的音量。",
+    "audioMuteFailed": "無法將 {name} 靜音。",
+    "audioUnmuteFailed": "無法取消 {name} 的靜音。",
     "clearEventLogFailed": "無法清空事件記錄。",
     "exitFailed": "結束前無法儲存變更。請檢查磁碟空間後重試。",
     "hotkeyUnavailable": "無法註冊 {shortcut}，這個快速鍵可能已被使用。",

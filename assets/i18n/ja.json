@@ -574,6 +574,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows で予定されたシャットダウンまたは再起動を取り消せませんでした。今すぐ作業内容を保存してください。",
             "HIBERNATE_FAILED": "シャットダウン処理中にWindowsを休止状態にできませんでした",
             "LOGOUT_FAILED": "シャットダウン処理中にWindowsからログアウトできませんでした",
             "QUITTING_STEAMVR_FAILED": "シャットダウン処理中にSteamVRを終了できませんでした",
@@ -851,6 +852,8 @@
       "verifyIdAction": "IDを確認"
     },
     "main-status-bar": {
+      "showSnow": "雪を表示",
+      "hideSnow": "雪を非表示",
       "active": "有効",
       "brightness": {
         "simple": "輝度",
@@ -2166,6 +2169,12 @@
       },
       "providerLink": "公式サイト",
       "pulsoid": {
+        "tokenLabel": "アクセストークン",
+        "tokenDescription": "Pulsoid のアクセストークンをここに貼り付けることもできます。",
+        "tokenInvalid": "Pulsoid のトークンを検証できませんでした。トークンと接続を確認してください。",
+        "saveFailed": "Pulsoid のログイン設定を保存できませんでした。",
+        "expired": "Pulsoid のトークンの有効期限が切れました。もう一度ログインしてください。",
+        "callbackInvalid": "ログインリンクが無効か、有効期限が切れています。Pulsoid に再度ログインしてください。",
         "description": "心拍数データを共有し、特定の自動化を有効にできます<br><i>連携を行うには、PulsoidのOyasumiVR連携を購入するか、Pulsoidの\"BRO\"サブスクリプションを有効にする必要があります。お持ちのデバイスが対応されているか、事前にご確認ください</i>",
         "title": "Pulsoid"
       },
@@ -3320,6 +3329,9 @@
     "sleepMode": "睡眠モード"
   },
   "toasts": {
+    "audioVolumeFailed": "{name} の音量を変更できませんでした。",
+    "audioMuteFailed": "{name} をミュートできませんでした。",
+    "audioUnmuteFailed": "{name} のミュートを解除できませんでした。",
     "clearEventLogFailed": "イベントログを消去できませんでした。",
     "exitFailed": "終了前に変更を保存できませんでした。ディスクの空き容量を確認して、もう一度お試しください。",
     "hotkeyUnavailable": "{shortcut} を登録できませんでした。すでに使用されている可能性があります。",

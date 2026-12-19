@@ -501,6 +501,11 @@
           },
           "title": "Se ha cancelado la secuencia de apagado"
         },
+        "shutdownSequenceStepFailed": {
+          "title": {
+            "ABORT_FAILED": "Windows no pudo cancelar el apagado o reinicio programado. Guarda tu trabajo ahora."
+          }
+        },
         "shutdownSequenceStarted": {
           "reason": {
             "HOTKEY": "Activado por la tecla de acceso rápido",
@@ -713,6 +718,8 @@
       "verifyIdAction": "Verificar ID"
     },
     "main-status-bar": {
+      "showSnow": "Mostrar nieve",
+      "hideSnow": "Ocultar nieve",
       "active": "Activo",
       "brightness": {
         "simple": "Brillo",
@@ -1750,6 +1757,12 @@
       },
       "providerLink": "Sitio web del proveedor",
       "pulsoid": {
+        "tokenLabel": "Token de acceso",
+        "tokenDescription": "También puedes pegar aquí tu token de acceso de Pulsoid.",
+        "tokenInvalid": "No se pudo verificar el token de Pulsoid. Comprueba el token y la conexión.",
+        "saveFailed": "No se pudo guardar la configuración de acceso a Pulsoid.",
+        "expired": "Tu token de Pulsoid ha caducado. Vuelve a iniciar sesión.",
+        "callbackInvalid": "El enlace no es válido o ha caducado. Vuelve a iniciar sesión en Pulsoid.",
         "description": "Proporciona sus datos de frecuencia cardíaca a OyasumiVR, que se pueden utilizar para desencadenar ciertas automatizaciones.<br><i>Esta integración requiere una compra única de la integración OyasumiVR de Pulsoid, o para tener una suscripción activa de Pulsoid \"BRO\".Asegúrese de tener un dispositivo compatible antes de realizar una compra. </i>",
         "title": "Pulsoid"
       },
@@ -2464,6 +2477,9 @@
     "sleepMode": "Modo sueño"
   },
   "toasts": {
+    "audioVolumeFailed": "No se pudo cambiar el volumen de {name}.",
+    "audioMuteFailed": "No se pudo silenciar {name}.",
+    "audioUnmuteFailed": "No se pudo reactivar el sonido de {name}.",
     "clearEventLogFailed": "No se pudo borrar el registro de eventos.",
     "exitFailed": "No se pudieron guardar los cambios antes de salir. Comprueba el espacio en disco e inténtalo de nuevo.",
     "hotkeyUnavailable": "No se pudo registrar {shortcut}. Puede que ya esté en uso.",

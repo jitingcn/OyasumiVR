@@ -574,6 +574,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows n’a pas pu annuler l’arrêt ou le redémarrage prévu. Enregistrez votre travail maintenant.",
             "HIBERNATE_FAILED": "Impossible de mettre Windows en veille prolongée pendant la séquence d'arrêt",
             "LOGOUT_FAILED": "Impossible de fermer la session Windows pendant la séquence d'arrêt",
             "QUITTING_STEAMVR_FAILED": "Impossible de quitter SteamVR pendant la séquence d'arrêt",
@@ -851,6 +852,8 @@
       "verifyIdAction": "Vérifier l'identifiant"
     },
     "main-status-bar": {
+      "showSnow": "Afficher la neige",
+      "hideSnow": "Masquer la neige",
       "active": "Actif",
       "brightness": {
         "simple": "Luminosité",
@@ -2166,6 +2169,12 @@
       },
       "providerLink": "Site du fournisseur",
       "pulsoid": {
+        "tokenLabel": "Jeton d’accès",
+        "tokenDescription": "Vous pouvez aussi coller votre jeton d’accès Pulsoid ici.",
+        "tokenInvalid": "Impossible de vérifier votre jeton Pulsoid. Vérifiez le jeton et votre connexion.",
+        "saveFailed": "Impossible d’enregistrer les paramètres de connexion à Pulsoid.",
+        "expired": "Votre jeton Pulsoid a expiré. Reconnectez-vous.",
+        "callbackInvalid": "Ce lien de connexion est invalide ou a expiré. Reconnectez-vous à Pulsoid.",
         "description": "Fournit vos données de fréquence cardiaque à OyasumiVR, qui peut s'en servir pour déclencher certaines automatisations.<br><i>Cette intégration nécessite l'achat unique de l'intégration OyasumiVR de Pulsoid, ou un abonnement Pulsoid \"BRO\" actif. Assurez-vous d'avoir un appareil compatible avant tout achat.</i>",
         "title": "Pulsoid"
       },
@@ -3320,6 +3329,9 @@
     "sleepMode": "Mode sommeil"
   },
   "toasts": {
+    "audioVolumeFailed": "Impossible de modifier le volume de {name}.",
+    "audioMuteFailed": "Impossible de couper le son de {name}.",
+    "audioUnmuteFailed": "Impossible de réactiver le son de {name}.",
     "clearEventLogFailed": "Impossible de vider le journal des événements.",
     "exitFailed": "Impossible d’enregistrer les modifications avant de quitter. Vérifiez l’espace disque et réessayez.",
     "hotkeyUnavailable": "Impossible d’enregistrer {shortcut}. Ce raccourci est peut-être déjà utilisé.",

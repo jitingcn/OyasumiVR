@@ -574,6 +574,7 @@
         },
         "shutdownSequenceStepFailed": {
           "title": {
+            "ABORT_FAILED": "Windows could not cancel the scheduled shutdown or restart. Save your work now.",
             "HIBERNATE_FAILED": "Could not hibernate Windows during the shutdown sequence",
             "LOGOUT_FAILED": "Could not log out of Windows during the shutdown sequence",
             "QUITTING_STEAMVR_FAILED": "Could not quit SteamVR during the shutdown sequence",
@@ -857,6 +858,8 @@
       "verifyIdAction": "Verify ID"
     },
     "main-status-bar": {
+      "showSnow": "Show snowfall",
+      "hideSnow": "Hide snowfall",
       "active": "Active",
       "brightness": {
         "simple": "Brightness",
@@ -2181,6 +2184,12 @@
       },
       "providerLink": "Provider Website",
       "pulsoid": {
+        "tokenLabel": "Access token",
+        "tokenDescription": "You can also paste your Pulsoid access token here.",
+        "tokenInvalid": "Could not verify your Pulsoid token. Check the token and your connection.",
+        "saveFailed": "Could not save your Pulsoid sign-in settings.",
+        "expired": "Your Pulsoid token expired. Sign in again.",
+        "callbackInvalid": "This sign-in link is invalid or expired. Start a new Pulsoid sign-in.",
         "description": "Provides your heart rate data to OyasumiVR, which can be used to trigger certain automations.<br><i>This integration requires a one-time purchase of Pulsoid's OyasumiVR integration, or to have an active Pulsoid \"BRO\" subscription. Please ensure you have a compatible device before making a purchase.</i>",
         "title": "Pulsoid"
       },
@@ -3336,6 +3345,9 @@
     "sleepMode": "Sleep Mode"
   },
   "toasts": {
+    "audioVolumeFailed": "Could not change the volume on {name}.",
+    "audioMuteFailed": "Could not mute {name}.",
+    "audioUnmuteFailed": "Could not unmute {name}.",
     "clearEventLogFailed": "Could not clear the event log.",
     "exitFailed": "OyasumiVR could not save changes before closing. Check your disk space and try again.",
     "hotkeyUnavailable": "Could not register {shortcut}. It may already be in use.",

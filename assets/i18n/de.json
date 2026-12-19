@@ -448,6 +448,11 @@
           },
           "title": "Die Auschschaltsequenz wurde abgebrochen"
         },
+        "shutdownSequenceStepFailed": {
+          "title": {
+            "ABORT_FAILED": "Windows konnte das geplante Herunterfahren oder den Neustart nicht abbrechen. Speichere jetzt deine Arbeit."
+          }
+        },
         "shutdownSequenceStarted": {
           "reason": {
             "HOTKEY": "Durch einen Hotkey ausgelöst",
@@ -647,6 +652,8 @@
       "verifyIdAction": "ID verifizieren"
     },
     "main-status-bar": {
+      "showSnow": "Schneefall anzeigen",
+      "hideSnow": "Schneefall ausblenden",
       "active": "Aktiv",
       "brightness": {
         "simple": "Helligkeit",
@@ -1521,6 +1528,12 @@
       },
       "providerLink": "Benachrichtigungswebsite",
       "pulsoid": {
+        "tokenLabel": "Zugriffstoken",
+        "tokenDescription": "Du kannst hier auch dein Pulsoid-Zugriffstoken einfügen.",
+        "tokenInvalid": "Pulsoid-Token konnte nicht bestätigt werden. Prüfe das Token und deine Verbindung.",
+        "saveFailed": "Pulsoid-Anmeldedaten konnten nicht gespeichert werden.",
+        "expired": "Dein Pulsoid-Token ist abgelaufen. Melde dich erneut an.",
+        "callbackInvalid": "Dieser Anmeldelink ist ungültig oder abgelaufen. Melde dich erneut bei Pulsoid an.",
         "description": "Stellt OyasumiVR deine Herzfrequenz zur Verfügung, was verwendet werden kann um bestimmte Automationen zu triggern <br><i> Diese Integration benötigt den Einmaleinkauf der Pulsoid OyasumiVR Integration oder des aktiven Pulsoid Abos \"BRO\". Bitte stelle sicher, dass dein Gerät kompatibel ist bevor du den Kauf tätigst.</i>",
         "title": "Pulsoid"
       },
@@ -2196,6 +2209,9 @@
     }
   },
   "toasts": {
+    "audioVolumeFailed": "Lautstärke von {name} konnte nicht geändert werden.",
+    "audioMuteFailed": "{name} konnte nicht stummgeschaltet werden.",
+    "audioUnmuteFailed": "Stummschaltung von {name} konnte nicht aufgehoben werden.",
     "clearEventLogFailed": "Das Ereignisprotokoll konnte nicht geleert werden.",
     "exitFailed": "Änderungen konnten vor dem Beenden nicht gespeichert werden. Prüfe den freien Speicherplatz und versuche es erneut.",
     "hotkeyUnavailable": "{shortcut} konnte nicht registriert werden. Die Tastenkombination ist möglicherweise schon belegt.",

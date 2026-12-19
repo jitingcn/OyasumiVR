@@ -192,6 +192,11 @@
             "MANUAL": "Dibatalkan manual"
           }
         },
+        "shutdownSequenceStepFailed": {
+          "title": {
+            "ABORT_FAILED": "Windows tidak dapat membatalkan jadwal mati atau mulai ulang. Simpan pekerjaan Anda sekarang."
+          }
+        },
         "shutdownSequenceStarted": {
           "reason": {
             "MANUAL": "Dinyalakan manual",
@@ -294,6 +299,8 @@
       "title": "Pilih Teman"
     },
     "main-status-bar": {
+      "showSnow": "Tampilkan salju",
+      "hideSnow": "Sembunyikan salju",
       "active": "Aktif",
       "brightness": {
         "simple": "Kecerahan",
@@ -836,6 +843,12 @@
       "disconnect": "Putus",
       "providerLink": "Situs Web Penyedia",
       "pulsoid": {
+        "tokenLabel": "Token akses",
+        "tokenDescription": "Anda juga bisa menempelkan token akses Pulsoid di sini.",
+        "tokenInvalid": "Token Pulsoid tidak dapat diverifikasi. Periksa token dan koneksi Anda.",
+        "saveFailed": "Pengaturan masuk Pulsoid tidak dapat disimpan.",
+        "expired": "Token Pulsoid Anda sudah kedaluwarsa. Silakan masuk kembali.",
+        "callbackInvalid": "Tautan masuk tidak valid atau sudah kedaluwarsa. Silakan masuk kembali ke Pulsoid.",
         "title": "Pulsoid"
       },
       "reveal": "Lihat",
@@ -1321,6 +1334,9 @@
     "title": "Otomatisasi Mute Mikrofon Sistem"
   },
   "toasts": {
+    "audioVolumeFailed": "Volume {name} tidak dapat diubah.",
+    "audioMuteFailed": "{name} tidak dapat dibisukan.",
+    "audioUnmuteFailed": "Suara {name} tidak dapat diaktifkan kembali.",
     "clearEventLogFailed": "Log peristiwa tidak dapat dihapus.",
     "exitFailed": "Perubahan tidak dapat disimpan sebelum keluar. Periksa ruang penyimpanan dan coba lagi.",
     "hotkeyUnavailable": "{shortcut} tidak dapat didaftarkan. Pintasan ini mungkin sudah digunakan.",
