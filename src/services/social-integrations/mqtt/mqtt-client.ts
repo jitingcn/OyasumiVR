@@ -1,4 +1,4 @@
-import { connect as connectWebSocket, type WebSocketConnection } from "websocket";
+import { sleep } from "../../../utils/promise-utils";
 
 export interface MqttConnectOptions {
   clientId: string;
@@ -26,7 +26,7 @@ export interface MqttTransport {
   close(): void;
 }
 
-export type MqttTransportFactory = (url: string) => Promise<MqttTransport>;
+export type MqttTransportFactory = (url: string, signal?: AbortSignal) => Promise<MqttTransport>;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -210,54 +210,58 @@ export function decodeMqttPackets(buffer: Uint8Array): {
 }
 
 /** Creates a WebSocket binary transport for MQTT over WS/WSS. */
-export async function createWebSocketMqttTransport(url: string): Promise<MqttTransport> {
-  const conn: WebSocketConnection = await connectWebSocket(url, {
-    headers: { "Sec-WebSocket-Protocol": "mqtt" },
+export function createWebSocketMqttTransport(url: string, signal?: AbortSignal): Promise<MqttTransport> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const socket = new WebSocket(url, "mqtt");
+    socket.binaryType = "arraybuffer";
+    let onData: ((bytes: Uint8Array) => void) | undefined;
+    let onClose: ((reason?: string) => void) | undefined;
+
+    const cancel = () => close("MQTT connection cancelled");
+    function close(reason?: string) {
+      signal?.removeEventListener("abort", cancel);
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+      if (socket.readyState < WebSocket.CLOSING) socket.close(1000, "disconnect");
+      if (reason) {
+        if (onClose) onClose(reason);
+        else reject(new Error(reason));
+      }
+    }
+
+    signal?.addEventListener("abort", cancel);
+    socket.onerror = (event) => close(event.message || "MQTT WebSocket error");
+    socket.onclose = (event) => close(event.reason || "MQTT WebSocket closed");
+    socket.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) onData?.(new Uint8Array(event.data));
+      else close("Expected a binary MQTT frame");
+    };
+    socket.onopen = () => {
+      if (socket.protocol !== "mqtt") {
+        close("Broker did not negotiate the MQTT WebSocket protocol");
+        return;
+      }
+      signal?.removeEventListener("abort", cancel);
+      socket.onopen = null;
+      resolve({
+        async send(bytes) {
+          if (socket.readyState !== WebSocket.OPEN) throw new Error("MQTT transport closed");
+          socket.send(bytes);
+          while (socket.bufferedAmount >= 4096) {
+            await sleep(10);
+            if (socket.readyState !== WebSocket.OPEN) throw new Error("MQTT transport closed");
+          }
+        },
+        onData(handler) {
+          onData = handler;
+        },
+        onClose(handler) {
+          onClose = handler;
+        },
+        close,
+      });
+    };
   });
-  const handlers: {
-    data: ((bytes: Uint8Array) => void) | null;
-    close: ((reason?: string) => void) | null;
-  } = { data: null, close: null };
-  let closed = false;
-
-  void (async () => {
-    try {
-      while (!closed) {
-        const frame = await conn.read();
-        if (frame === null) break;
-        const bytes = typeof frame === "string" ? encoder.encode(frame) : frame;
-        handlers.data?.(bytes);
-      }
-    } catch (err) {
-      if (!closed) {
-        closed = true;
-        handlers.close?.(err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    if (!closed) {
-      closed = true;
-      handlers.close?.(conn.closeReason ?? "closed");
-    }
-  })();
-
-  return {
-    async send(bytes: Uint8Array): Promise<void> {
-      if (closed) throw new Error("MQTT transport closed");
-      await conn.write(bytes);
-    },
-    onData(handler) {
-      handlers.data = handler;
-    },
-    onClose(handler) {
-      handlers.close = handler;
-    },
-    close() {
-      if (closed) return;
-      closed = true;
-      void conn.close(1000, "disconnect").catch(() => undefined);
-    },
-  };
 }
 
 export class MqttClient {
@@ -300,7 +304,9 @@ export class MqttClient {
     factory: MqttTransportFactory,
     generation: number
   ): Promise<void> {
-    const transport = await factory(url);
+    const controller = new AbortController();
+    this.cancelHandshake = () => controller.abort();
+    const transport = await factory(url, controller.signal);
     if (this.generation !== generation) {
       transport.close();
       throw new Error("MQTT connection cancelled");
