@@ -64,7 +64,7 @@ function evaluateHeartRateSample(sample: PulsoidHeartRateSample): void {
     return;
   }
 
-  if (aboveThresholdSince === null) {
+  if (sample.gapBefore || aboveThresholdSince === null) {
     aboveThresholdSince = sample.timestamp;
   }
 
@@ -91,11 +91,8 @@ export function initNightmareDetectionAutomation(
   configuredCooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
 
   if (!unsubSleepMode) {
-    unsubSleepMode = onSleepModeChange((transition) => {
+    unsubSleepMode = onSleepModeChange(() => {
       aboveThresholdSince = null;
-      if (!transition.enabled) {
-        // Keep cooldown intact across brief disable/re-enable, but reset elevated streak.
-      }
     });
   }
 
