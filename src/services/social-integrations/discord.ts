@@ -8,79 +8,80 @@ export const discordActivityActive = signal(false);
 const discordServiceActive = signal(false);
 let discordEffectInstalled = false;
 
-/** Pushes localized Discord Rich Presence matching `appSettings().discordActivityMode`. */
+type Activity = { details: string; state: string; asset: string; assetLabel: string };
+let desired: Activity | null | undefined = null;
+let pending = Promise.resolve(false);
+
+function sendActivity(activity: Activity | null): Promise<boolean> {
+  desired = activity;
+  const request: Promise<boolean> = pending.then(async () => {
+    if (pending !== request) return false;
+    try {
+      const ok = activity
+        ? await invokeCore<boolean>("discord_update_activity", activity)
+        : await invokeCore<boolean>("discord_clear_activity");
+      if (pending === request) discordActivityActive.set(!!activity && !!ok);
+      return !!ok;
+    } catch {
+      if (pending === request) {
+        discordActivityActive.set(false);
+        desired = undefined;
+      }
+      return false;
+    }
+  });
+  pending = request;
+  return request;
+}
+
 export async function syncDiscordActivity(): Promise<boolean> {
   const settings = appSettings();
   const mode = settings.discordActivityMode;
-  const sleeping = sleepMode();
-  const vrcRunning = vrchatProcessActive();
-
-  const shouldShow =
-    mode === "ENABLED"
-      ? !settings.discordActivityOnlyWhileVRChatIsRunning || vrcRunning
-      : mode === "ONLY_ASLEEP"
-        ? sleeping && (!settings.discordActivityOnlyWhileVRChatIsRunning || vrcRunning)
-        : false;
-
-  if (!shouldShow) {
-    if (discordActivityActive()) {
-      await clearDiscordActivity();
-    }
+  if (
+    !(mode === "ENABLED" || (mode === "ONLY_ASLEEP" && sleepMode())) ||
+    (settings.discordActivityOnlyWhileVRChatIsRunning && !vrchatProcessActive())
+  ) {
+    if (desired !== null) await clearDiscordActivity();
     return false;
   }
 
+  const sleeping = sleepMode();
   const details = t("discord.details");
   const state = t(sleeping ? "discord.state.sleeping" : "discord.state.awake");
   const asset = sleeping ? "asleep2" : "awake2";
   const assetLabel = t(sleeping ? "discord.label.sleeping" : "discord.label.awake");
-
-  try {
-    const ok = await invokeCore<boolean>("discord_update_activity", {
-      details,
-      state,
-      asset,
-      assetLabel,
-    });
-    discordActivityActive.set(Boolean(ok));
-    return Boolean(ok);
-  } catch {
-    discordActivityActive.set(false);
-    return false;
+  if (
+    desired?.asset === asset &&
+    desired.details === details &&
+    desired.state === state &&
+    desired.assetLabel === assetLabel
+  ) {
+    return pending;
   }
+  return sendActivity({ details, state, asset, assetLabel });
 }
 
-/** Clears Discord Rich Presence immediately. */
-export async function clearDiscordActivity(): Promise<boolean> {
-  try {
-    const ok = await invokeCore<boolean>("discord_clear_activity");
-    discordActivityActive.set(false);
-    return Boolean(ok);
-  } catch {
-    discordActivityActive.set(false);
-    return false;
-  }
+export function clearDiscordActivity(): Promise<boolean> {
+  return sendActivity(null);
 }
 
-/** Activates reactive Discord Rich Presence syncing. */
 export function initDiscordService(): () => void {
   discordServiceActive.set(true);
   if (!discordEffectInstalled) {
     discordEffectInstalled = true;
     effect(() => {
-      if (!discordServiceActive()) return;
-      appSettings();
-      sleepMode();
-      vrchatProcessActive();
-      void syncDiscordActivity();
+      if (discordServiceActive()) void syncDiscordActivity();
     });
   }
   return () => {
     discordServiceActive.set(false);
+    if (desired !== null) void clearDiscordActivity();
   };
 }
 
-/** Resets Discord service signals between tests. */
 export function resetDiscordForTest(): void {
   discordServiceActive.set(false);
+  desired = null;
+  pending = Promise.resolve(false);
   discordActivityActive.set(false);
 }

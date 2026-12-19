@@ -91,7 +91,6 @@ pub async fn init_core_runtime() {
     drop(tokio::spawn(lighthouse::init()));
     hardware::init().await;
     elevated_sidecar::init().await;
-    discord::init().await;
 
     // Emit minute-boundary ticks for time-based sleep automations.
     tokio::spawn(async {

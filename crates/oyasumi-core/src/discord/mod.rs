@@ -7,124 +7,41 @@ mod platform {
         time::{Duration, SystemTime},
     };
 
-    pub use discord_sdk as ds;
+    use discord_sdk as ds;
     use log::error;
-    use tokio::{sync::Mutex, time::timeout};
+    use tokio::{
+        sync::{mpsc, oneshot},
+        time::{sleep, timeout},
+    };
 
     pub const APP_ID: ds::AppId = 1223302812021035169;
+    const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 
-    static DISCORD_ACTIVE: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
-    static DISCORD_CLIENT: LazyLock<Mutex<Option<Client>>> = LazyLock::new(Default::default);
-    static LAST_ACTIVITY_UPDATE: LazyLock<Mutex<Option<ActivityUpdate>>> =
-        LazyLock::new(Default::default);
-
-    pub async fn init() {
-        tokio::task::spawn(async {
-            loop {
-                {
-                    let res = is_discord_ipc_pipe_open();
-                    let mut discord_active = DISCORD_ACTIVE.lock().await;
-                    if *discord_active != res {
-                        *discord_active = res;
-                        drop(discord_active);
-                        if res {
-                            on_discord_started().await;
-                        } else {
-                            on_discord_stopped().await;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        });
-    }
-
-    /// Whether any Discord client (Stable, PTB, Canary) serves RPC, found by name in the pipe list.
-    /// Opening a pipe to check it would take one of Discord's connection slots.
-    fn is_discord_ipc_pipe_open() -> bool {
-        std::fs::read_dir(r"\\.\pipe\")
-            .map(|pipes| {
-                pipes.flatten().any(|pipe| {
-                    pipe.file_name()
-                        .to_string_lossy()
-                        .starts_with("discord-ipc-")
-                })
-            })
-            .unwrap_or(false)
-    }
-
-    pub async fn on_discord_started() {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        let client = match make_client(ds::Subscriptions::ACTIVITY).await {
-            Ok(client) => Some(client),
-            Err(err) => {
-                error!("[Core] Could not initialize Discord SDK: {err}");
-                None
-            }
-        };
-        {
-            *DISCORD_ACTIVE.lock().await = client.is_some();
-            *DISCORD_CLIENT.lock().await = client;
-        }
-        {
-            let last_activity_update = LAST_ACTIVITY_UPDATE.lock().await.clone();
-            if let Some(last_activity_update) = last_activity_update {
-                let _ = update_activity(
-                    last_activity_update.details,
-                    last_activity_update.state,
-                    last_activity_update.asset,
-                    last_activity_update.asset_label,
-                )
-                .await;
-            }
-        }
-    }
-
-    pub async fn on_discord_stopped() {
-        DISCORD_CLIENT.lock().await.take();
-        *DISCORD_ACTIVE.lock().await = false;
-    }
-
-    #[derive(Clone)]
-    struct ActivityUpdate {
+    #[derive(PartialEq)]
+    struct Activity {
         details: String,
         state: String,
         asset: String,
         asset_label: Option<String>,
     }
 
-    pub async fn clear_activity() -> bool {
-        *LAST_ACTIVITY_UPDATE.lock().await = None;
-        let client_guard = match timeout(Duration::from_secs(2), DISCORD_CLIENT.lock()).await {
-            Ok(res) => res,
-            Err(_) => return false,
-        };
-        let Some(client) = client_guard.as_ref() else {
-            return false;
-        };
+    type Request = (Option<Activity>, oneshot::Sender<bool>);
+    static REQUESTS: LazyLock<mpsc::Sender<Request>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel(1);
+        tokio::spawn(run(rx));
+        tx
+    });
 
-        match timeout(Duration::from_secs(4), client.discord.clear_activity()).await {
-            Ok(res) => {
-                if let Err(err) = res {
-                    drop(client_guard);
-                    match err {
-                        ds::Error::NoConnection
-                        | ds::Error::TimedOut
-                        | ds::Error::Close(_)
-                        | ds::Error::CorruptConnection => on_discord_stopped().await,
-                        _ => {}
-                    }
-                    false
-                } else {
-                    true
-                }
-            }
-            Err(_) => {
-                drop(client_guard);
-                on_discord_stopped().await;
-                false
-            }
+    async fn request(activity: Option<Activity>) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if REQUESTS.send((activity, tx)).await.is_err() {
+            return false;
         }
+        rx.await.unwrap_or(false)
+    }
+
+    pub async fn clear_activity() -> bool {
+        request(None).await
     }
 
     pub async fn update_activity(
@@ -133,57 +50,112 @@ mod platform {
         asset: String,
         asset_label: Option<String>,
     ) -> bool {
-        *LAST_ACTIVITY_UPDATE.lock().await = Some(ActivityUpdate {
-            details: details.clone(),
-            state: state.clone(),
-            asset: asset.clone(),
-            asset_label: asset_label.clone(),
-        });
-        let client_guard = match timeout(Duration::from_secs(2), DISCORD_CLIENT.lock()).await {
-            Ok(res) => res,
-            Err(_) => return false,
-        };
-        let Some(client) = client_guard.as_ref() else {
-            return false;
-        };
-        let rp = ds::activity::ActivityBuilder::default()
-            .details(details.as_str())
-            .state(state.as_str())
-            .assets(ds::activity::Assets::default().large(asset.as_str(), asset_label))
-            .button(ds::activity::Button {
-                label: "OyasumiVR".to_owned(),
-                url: "https://store.steampowered.com/app/2538150/OyasumiVR__VR_Sleeping_Utilities/"
-                    .to_owned(),
-            })
-            .start_timestamp(SystemTime::now());
+        request(Some(Activity {
+            details,
+            state,
+            asset,
+            asset_label,
+        }))
+        .await
+    }
 
-        match timeout(Duration::from_secs(4), client.discord.update_activity(rp)).await {
-            Ok(res) => {
-                if let Err(err) = res {
-                    drop(client_guard);
-                    match err {
-                        ds::Error::NoConnection
-                        | ds::Error::TimedOut
-                        | ds::Error::Close(_)
-                        | ds::Error::CorruptConnection => on_discord_stopped().await,
-                        _ => {}
+    async fn run(mut requests: mpsc::Receiver<Request>) {
+        while let Some((activity, reply)) = requests.recv().await {
+            let _ = reply.send(false);
+            let Some(mut desired) = activity else {
+                continue;
+            };
+            let mut started = SystemTime::now();
+            let mut connecting = std::pin::pin!(connect(false));
+            let mut client: Option<Client> = None;
+            loop {
+                tokio::select! {
+                    biased;
+                    request = requests.recv() => {
+                        let Some((activity, reply)) = request else { return };
+                        let Some(activity) = activity else {
+                            let ok = match &client {
+                                Some(client) => client.clear().await,
+                                None => false,
+                            };
+                            let _ = reply.send(ok);
+                            break;
+                        };
+                        if desired == activity {
+                            let _ = reply.send(client.is_some());
+                            continue;
+                        }
+                        if desired.asset != activity.asset {
+                            started = SystemTime::now();
+                        }
+                        desired = activity;
+                        let ok = match &client {
+                            Some(client) => client.publish(&desired, started).await,
+                            None => false,
+                        };
+                        let _ = reply.send(ok);
+                        if !ok && client.is_some() {
+                            client = None;
+                            connecting.set(connect(true));
+                        }
                     }
-                    false
-                } else {
-                    true
+                    connected = &mut connecting, if client.is_none() => {
+                        if connected.publish(&desired, started).await {
+                            client = Some(connected);
+                        } else {
+                            connecting.set(connect(true));
+                        }
+                    }
+                    () = async { client.as_mut().unwrap().disconnected().await }, if client.is_some() => {
+                        client = None;
+                        connecting.set(connect(true));
+                    }
                 }
-            }
-            Err(_) => {
-                drop(client_guard);
-                on_discord_stopped().await;
-                false
             }
         }
     }
 
     struct Client {
-        pub discord: ds::Discord,
+        discord: ds::Discord,
+        user: ds::wheel::UserSpoke,
         runtime: Option<tokio::runtime::Runtime>,
+    }
+
+    impl Client {
+        async fn disconnected(&mut self) {
+            while self.user.0.changed().await.is_ok() {
+                if matches!(*self.user.0.borrow(), ds::wheel::UserState::Disconnected(_)) {
+                    break;
+                }
+            }
+        }
+
+        async fn clear(&self) -> bool {
+            matches!(
+                timeout(RPC_TIMEOUT, self.discord.clear_activity()).await,
+                Ok(Ok(_))
+            )
+        }
+
+        async fn publish(&self, activity: &Activity, started: SystemTime) -> bool {
+            let rp = ds::activity::ActivityBuilder::default()
+                .details(activity.details.as_str())
+                .state(activity.state.as_str())
+                .assets(
+                    ds::activity::Assets::default()
+                        .large(activity.asset.as_str(), activity.asset_label.clone()),
+                )
+                .button(ds::activity::Button {
+                    label: "OyasumiVR".to_owned(),
+                    url: "https://store.steampowered.com/app/2538150/OyasumiVR__VR_Sleeping_Utilities/"
+                        .to_owned(),
+                })
+                .start_timestamp(started);
+            matches!(
+                timeout(RPC_TIMEOUT, self.discord.update_activity(rp)).await,
+                Ok(Ok(_))
+            )
+        }
     }
 
     impl Drop for Client {
@@ -194,11 +166,29 @@ mod platform {
         }
     }
 
-    async fn make_client(subs: ds::Subscriptions) -> Result<Client, String> {
+    async fn connect(retry: bool) -> Client {
+        if retry {
+            sleep(Duration::from_secs(5)).await;
+        }
+        loop {
+            match make_client() {
+                Ok(mut client) => {
+                    while client.user.0.changed().await.is_ok() {
+                        if matches!(*client.user.0.borrow(), ds::wheel::UserState::Connected(_)) {
+                            return client;
+                        }
+                    }
+                }
+                Err(err) => error!("[Core] Could not initialize Discord SDK: {err}"),
+            }
+            sleep(Duration::from_secs(5)).await;
+        }
+    }
+
+    fn make_client() -> Result<Client, String> {
         let (wheel, handler) = ds::wheel::Wheel::new(Box::new(|err| {
             error!("[Core] Could not initialize Discord SDK Client: {err}");
         }));
-
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("discord")
@@ -207,41 +197,29 @@ mod platform {
             .map_err(|err| format!("failed to create Discord runtime: {err}"))?;
         let discord = {
             let _runtime_guard = runtime.enter();
-            ds::Discord::new(ds::DiscordApp::PlainId(APP_ID), subs, Box::new(handler))
+            ds::Discord::new(
+                ds::DiscordApp::PlainId(APP_ID),
+                ds::Subscriptions::ACTIVITY,
+                Box::new(handler),
+            )
         };
-        let discord = match discord {
-            Ok(discord) => discord,
+        match discord {
+            Ok(discord) => Ok(Client {
+                discord,
+                user: wheel.user(),
+                runtime: Some(runtime),
+            }),
             Err(err) => {
                 runtime.shutdown_background();
-                return Err(format!("failed to create Discord client: {err}"));
+                Err(format!("failed to create Discord client: {err}"))
             }
-        };
-        let client = Client {
-            discord,
-            runtime: Some(runtime),
-        };
-
-        let mut user = wheel.user();
-        user.0
-            .changed()
-            .await
-            .map_err(|err| format!("failed to get user state: {err}"))?;
-        let _user = match &*user.0.borrow() {
-            ds::wheel::UserState::Connected(user) => user.clone(),
-            ds::wheel::UserState::Disconnected(err) => {
-                return Err(format!("failed to connect to Discord: {err}"));
-            }
-        };
-
-        Ok(client)
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
     pub const APP_ID: i64 = 1223302812021035169;
-
-    pub async fn init() {}
 
     pub async fn clear_activity() -> bool {
         false
@@ -257,4 +235,4 @@ mod platform {
     }
 }
 
-pub use platform::{APP_ID, clear_activity, init, update_activity};
+pub use platform::{APP_ID, clear_activity, update_activity};
