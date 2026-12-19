@@ -73,22 +73,19 @@ impl GestureDetector {
         if now.saturating_sub(self.last_detection) < 5000 || self.events.len() < 4 {
             return false;
         }
-        // The first movement starts outside the retained window.
-        let (start, dir) = if let Some(idx) = self.detect_angular_change(1, -15.0) {
-            (idx, 1.0)
-        } else if let Some(idx) = self.detect_angular_change(1, 15.0) {
-            (idx, -1.0)
-        } else {
-            return false;
-        };
-        let Some(second) = self.detect_angular_change(start, 30.0 * dir) else {
-            return false;
-        };
-        if self.detect_angular_change(second, -15.0 * dir).is_none() {
+        if !self.shake_in_direction(-1.0) && !self.shake_in_direction(1.0) {
             return false;
         }
         self.last_detection = now;
         true
+    }
+
+    fn shake_in_direction(&self, direction: f64) -> bool {
+        // The first movement starts outside the retained window.
+        self.detect_angular_change(1, 15.0 * direction)
+            .and_then(|i| self.detect_angular_change(i + 1, -30.0 * direction))
+            .and_then(|i| self.detect_angular_change(i + 1, 15.0 * direction))
+            .is_some()
     }
 
     fn detect_angular_change(&self, start: usize, mut offset: f64) -> Option<usize> {
@@ -115,6 +112,17 @@ impl GestureDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shake_requires_three_legs_in_either_direction() {
+        for offset in [-20.0, 20.0] {
+            let mut detector = GestureDetector::new();
+            assert!(!detector.record_yaw(180.0, 5000));
+            assert!(!detector.record_yaw(180.0 + offset, 5100));
+            assert!(!detector.record_yaw(180.0 - offset, 5200));
+            assert!(detector.record_yaw(180.0, 5300));
+        }
+    }
 
     #[test]
     fn shake_crosses_yaw_wrap_and_accumulates_during_cooldown() {
