@@ -26,8 +26,11 @@ test("DesktopShell supports 2-level sidebar drill-down, route navigation, and st
   await app.press("id:nav-submenu-back");
   await app.waitFor("id:nav-overview");
 
-  // Toggle Sleep Mode from bottom status bar and verify Overview hero card + event log react.
+  // Toggle Sleep Mode from bottom status bar (prefix hidden at rest, revealed on hover) and verify Overview hero card + event log react.
   await app.waitFor("id:overview-sleep-card >> text:Inactive");
+  expect(app.shows("id:status-sleep-toggle >> text:Sleep Mode:")).toBe(false);
+  await app.hover("id:status-sleep-toggle");
+  await app.waitFor("id:status-sleep-toggle >> text:Sleep Mode:");
   await app.press("id:status-sleep-toggle");
   await app.waitFor("id:overview-sleep-card >> text:Active");
   await app.waitFor("text:Sleep mode enabled");
@@ -183,6 +186,16 @@ test("OverviewPage renders 2-column layout with sleeping character illustration,
   await app.waitFor("text:SteamVR render resolution set to 150%");
   expect(app.shows("text:{appName}")).toBe(false);
   expect(app.shows("text:renderResolutionChanged")).toBe(false);
+
+  // Open Event Log filter popover, hide Frame limiting category, verify hidden bar, then restore all.
+  await app.press("id:overview-filter-log-btn");
+  await app.waitFor("id:overview-filter-popover");
+  await app.press("id:overview-filter-cat-frameLimiting");
+  await app.waitFor("id:overview-event-log-hidden-bar");
+  expect(app.shows("text:Frame limit for 'SteamVR' set to 30%")).toBe(false);
+  await app.press("id:overview-filter-show-all-btn");
+  await app.waitFor("text:Frame limit for 'SteamVR' set to 30%");
+  expect(app.shows("id:overview-event-log-hidden-bar")).toBe(false);
 });
 
 test("SleepDetectionPage Calibration Wizard disables Start without SteamVR and steps through INFO -> PREPARE -> COUNTDOWN -> CALIBRATING -> DONE", async () => {

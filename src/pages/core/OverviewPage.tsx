@@ -1,4 +1,5 @@
 import { computed, Image, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import illustrationAwakeHover from "../../../assets/images/illustration_awake-hover.png";
 import illustrationAwake from "../../../assets/images/illustration_awake.png";
 import illustrationPeek from "../../../assets/images/illustration_peek.png";
@@ -8,6 +9,7 @@ import { hasTranslation, t } from "../../i18n";
 import {
   UserStatus,
   type EventLogEntry,
+  type EventLogType,
   type LighthouseDevice,
   type OVRDevice,
   type OVRDeviceClass,
@@ -20,10 +22,10 @@ import {
   computeSleepPreparationAvailable,
   deviceNeedsIdentifier,
   enabledLighthouseDevices,
+  eventLog,
   getIdForLighthouseDevice,
   getIdForOpenVRDevice,
   getKnownDeviceById,
-  lastSleepModeTransition,
   logTurnedOffOpenVRDevices,
   navigateTo,
   openvrDevices,
@@ -35,17 +37,19 @@ import {
   toggleSleepMode,
   turnOffOvrDeviceForUser,
   turnOffOvrDevices,
+  updateAppSettings,
   visibleEventLogEntries,
 } from "../../services";
 import {
-  Badge,
-  Button,
   Icon,
   IconButton,
+  Popover,
+  Spinner,
   StatusDot,
   Tooltip,
+  controlMotion,
+  focusRing,
   type IconName,
-  type IconTone,
   type StatusDotKind,
 } from "../../ui";
 
@@ -54,6 +58,142 @@ export interface OverviewPageProps {
 }
 
 const OVR_CATEGORY_ORDER: readonly OVRDeviceClass[] = ["HMD", "Controller", "GenericTracker"];
+const LOW_BATTERY_PERCENTAGE = 15;
+
+interface EventFilterCategory {
+  readonly id: string;
+  readonly group: "" | "vrchat" | "hardware" | "general";
+  readonly icon: IconName;
+  readonly types: readonly EventLogType[];
+}
+
+const FILTER_CATEGORIES: readonly EventFilterCategory[] = [
+  {
+    id: "sleepMode",
+    group: "",
+    icon: "sleep",
+    types: ["sleepModeEnabled", "sleepModeDisabled", "sleepDetectorEnableCancelled"],
+  },
+  {
+    id: "vrchatStatus",
+    group: "vrchat",
+    icon: "status",
+    types: ["statusChangedOnPlayerCountChange", "statusChangedOnGeneralEvent"],
+  },
+  {
+    id: "vrchatInvites",
+    group: "vrchat",
+    icon: "invite",
+    types: ["acceptedInviteRequest", "declinedInviteRequest", "failedInviteRequest", "declinedInvite"],
+  },
+  {
+    id: "vrchatMicMute",
+    group: "vrchat",
+    icon: "mic-off",
+    types: ["changedVRChatMicMuteState"],
+  },
+  {
+    id: "vrchatAvatar",
+    group: "vrchat",
+    icon: "avatar",
+    types: ["vrchatAvatarChanged"],
+  },
+  {
+    id: "vrchatGroup",
+    group: "vrchat",
+    icon: "group",
+    types: ["vrchatGroupChanged"],
+  },
+  {
+    id: "devicePower",
+    group: "hardware",
+    icon: "base-station",
+    types: ["turnedOffOpenVRDevices", "lighthouseSetPowerState"],
+  },
+  {
+    id: "windowsPowerPolicy",
+    group: "hardware",
+    icon: "battery-settings",
+    types: ["windowsPowerPolicySet"],
+  },
+  {
+    id: "gpu",
+    group: "hardware",
+    icon: "gpu",
+    types: ["gpuPowerLimitChanged", "msiAfterburnerProfileSet"],
+  },
+  {
+    id: "brightnessCct",
+    group: "hardware",
+    icon: "brightness-cct",
+    types: [
+      "simpleBrightnessChanged",
+      "hardwareBrightnessChanged",
+      "softwareBrightnessChanged",
+      "cctChanged",
+    ],
+  },
+  {
+    id: "bigscreenBeyond",
+    group: "hardware",
+    icon: "fan",
+    types: ["bsbFanSpeedChanged", "bsbLedChanged"],
+  },
+  {
+    id: "volume",
+    group: "hardware",
+    icon: "volume",
+    types: ["changedAudioDeviceVolume", "mutedAudioDevice", "unmutedAudioDevice"],
+  },
+  {
+    id: "systemMic",
+    group: "hardware",
+    icon: "mic",
+    types: ["changedSystemMicMuteState", "changedSystemMicControllerButtonBehavior"],
+  },
+  {
+    id: "resolution",
+    group: "hardware",
+    icon: "resolution",
+    types: ["renderResolutionChanged"],
+  },
+  {
+    id: "shutdownSequence",
+    group: "general",
+    icon: "shutdown",
+    types: ["shutdownSequenceStarted", "shutdownSequenceCancelled", "shutdownSequenceStepFailed"],
+  },
+  {
+    id: "fadeDistance",
+    group: "general",
+    icon: "chaperone",
+    types: ["chaperoneFadeDistanceChanged"],
+  },
+  {
+    id: "frameLimiting",
+    group: "general",
+    icon: "monitor-gauge",
+    types: ["frameLimitChanged"],
+  },
+  {
+    id: "runCommands",
+    group: "general",
+    icon: "run",
+    types: ["runAutomationExecuted"],
+  },
+];
+
+const FILTER_GROUP_ICONS: Record<"vrchat" | "hardware" | "general", IconName> = {
+  vrchat: "vrchat",
+  hardware: "headset",
+  general: "automations",
+};
+
+const FILTER_GROUPS = (["", "vrchat", "hardware", "general"] as const).map((id) => ({
+  id,
+  icon: id === "" ? undefined : FILTER_GROUP_ICONS[id],
+  categories: FILTER_CATEGORIES.filter((cat) => cat.group === id),
+}));
 
 function stripMarkup(text: string): string {
   return text.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "");
@@ -65,6 +205,83 @@ function formatClockTimestamp(timestamp: number): string {
   const mm = String(date.getMinutes()).padStart(2, "0");
   const ss = String(date.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
+}
+
+function formatDateTimestamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${month}/${day}`;
+}
+
+function eventLogEntryIcon(entry: EventLogEntry): IconName {
+  switch (entry.type) {
+    case "sleepModeEnabled":
+      return "sleep";
+    case "sleepModeDisabled":
+      return "sleep-off";
+    case "sleepDetectorEnableCancelled":
+      return "sleep-cancelled";
+    case "simpleBrightnessChanged":
+    case "hardwareBrightnessChanged":
+    case "softwareBrightnessChanged":
+      return "brightness";
+    case "cctChanged":
+      return "brightness-cct";
+    case "turnedOffOpenVRDevices":
+      if (entry.devices === "CONTROLLER" || entry.devices === "CONTROLLERS") return "controller";
+      if (entry.devices === "TRACKER" || entry.devices === "TRACKERS") return "tracker";
+      return "power";
+    case "lighthouseSetPowerState":
+      return "base-station";
+    case "shutdownSequenceStarted":
+    case "shutdownSequenceStepFailed":
+      return "shutdown";
+    case "shutdownSequenceCancelled":
+      return "shutdown-cancelled";
+    case "frameLimitChanged":
+      return "monitor-gauge";
+    case "renderResolutionChanged":
+      return "resolution";
+    case "chaperoneFadeDistanceChanged":
+      return "chaperone";
+    case "gpuPowerLimitChanged":
+    case "msiAfterburnerProfileSet":
+      return "gpu";
+    case "windowsPowerPolicySet":
+      return "battery-settings";
+    case "changedVRChatMicMuteState":
+    case "changedSystemMicMuteState":
+      return entry.muted ? "mic-off" : "mic";
+    case "changedSystemMicControllerButtonBehavior":
+      return "mic-button";
+    case "changedAudioDeviceVolume":
+    case "unmutedAudioDevice":
+      return "volume";
+    case "mutedAudioDevice":
+      return "volume-off";
+    case "bsbFanSpeedChanged":
+      return "fan";
+    case "bsbLedChanged":
+      return "light-bulb";
+    case "vrchatAvatarChanged":
+      return "avatar";
+    case "vrchatGroupChanged":
+      return "group";
+    case "acceptedInviteRequest":
+      return "invite";
+    case "declinedInviteRequest":
+    case "failedInviteRequest":
+    case "declinedInvite":
+      return "invite-declined";
+    case "statusChangedOnGeneralEvent":
+    case "statusChangedOnPlayerCountChange":
+      return "status";
+    case "runAutomationExecuted":
+      return "run";
+    default:
+      return "info";
+  }
 }
 
 function formatSleepReason(
@@ -537,19 +754,14 @@ function lighthouseDotStatus(state: LighthouseDevice["powerState"]): StatusDotKi
   }
 }
 
-function batteryTone(battery: number, isCharging?: boolean): IconTone {
-  if (isCharging) return "success";
-  const pct = toBatteryPercent(battery);
-  if (pct <= 20) return "destructive";
-  if (pct <= 40) return "warning";
-  return "foreground";
-}
-
 /** Overview dashboard with 2-column full-height layout: Sleep Mode hero + Event Log on the left, fixed 225px DeviceList on the right. */
 export function OverviewPage(props: OverviewPageProps) {
   const visibleLogCount = signal(15);
   const illustrationHovered = signal(false);
   const bulkPoweringOff = signal(false);
+  const filterPopoverOpen = signal(false);
+  const filterHover = signal(false);
+  const clearHover = signal(false);
 
   const navigate = (id: RouteId, deviceId?: string) => {
     if (props.onNavigate) {
@@ -570,14 +782,58 @@ export function OverviewPage(props: OverviewPageProps) {
     return illustrationHovered() ? illustrationAwakeHover : illustrationAwake;
   });
 
-  const lastSleepSubtitle = computed<string | null>(() => {
-    const transition = lastSleepModeTransition();
-    if (!transition) return null;
-    return formatSleepReason(
-      transition.enabled ? "sleepModeEnabled" : "sleepModeDisabled",
-      transition.reason
-    );
+  const hiddenEventTypes = computed(() => new Set(appSettings().eventLogTypesHidden));
+
+  const isCategoryHidden = (category: EventFilterCategory): boolean => {
+    const hidden = hiddenEventTypes();
+    return category.types.every((type) => hidden.has(type));
+  };
+
+  const hiddenFilterCategories = computed(() =>
+    FILTER_CATEGORIES.filter((cat) => isCategoryHidden(cat))
+  );
+
+  const categoryEventCounts = computed<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    const typeCounts = new Map<EventLogType, number>();
+    for (const entry of eventLog().logs) {
+      typeCounts.set(entry.type, (typeCounts.get(entry.type) ?? 0) + 1);
+    }
+    for (const cat of FILTER_CATEGORIES) {
+      let total = 0;
+      for (const type of cat.types) {
+        total += typeCounts.get(type) ?? 0;
+      }
+      counts[cat.id] = total;
+    }
+    return counts;
   });
+
+  const toggleFilterCategory = (category: EventFilterCategory) => {
+    const next = new Set(appSettings().eventLogTypesHidden);
+    const hide = !isCategoryHidden(category);
+    for (const type of category.types) {
+      if (hide) next.add(type);
+      else next.delete(type);
+    }
+    updateAppSettings({ eventLogTypesHidden: Array.from(next) });
+  };
+
+  const toggleFilterGroup = (categories: readonly EventFilterCategory[]) => {
+    const allShown = categories.every((cat) => !isCategoryHidden(cat));
+    const next = new Set(appSettings().eventLogTypesHidden);
+    for (const cat of categories) {
+      for (const type of cat.types) {
+        if (allShown) next.add(type);
+        else next.delete(type);
+      }
+    }
+    updateAppSettings({ eventLogTypesHidden: Array.from(next) });
+  };
+
+  const showAllEventCategories = () => {
+    updateAppSettings({ eventLogTypesHidden: [] });
+  };
 
   const connectedOvrDevices = computed<OVRDevice[]>(() =>
     openvrDevices().filter((device) => {
@@ -645,98 +901,97 @@ export function OverviewPage(props: OverviewPageProps) {
         {/* Top .sleep-mode hero card */}
         <View
           testID="overview-sleep-card"
-          class="shrink-0 rounded-(--radius) overflow-hidden bg-surface-1 flex-col"
+          class="shrink-0 rounded-(--radius) overflow-hidden bg-surface-1 border-[3px] border-surface-1 flex-col relative"
         >
-          <View class="px-6 py-5 flex-row items-center justify-between gap-4 min-h-[144px]">
-            <View class="min-w-0 flex-1 gap-1">
-              <Text class="text-sm font-light text-text-3">
-                {t("overview.sleep-mode.label")}
-              </Text>
-              <Text
-                testID="overview-sleep-status"
-                class="text-2xl font-normal text-foreground"
-              >
-                {sleepMode()
-                  ? t("overview.sleep-mode.active")
-                  : t("overview.sleep-mode.inactive")}
-              </Text>
-              <If when={lastSleepSubtitle() !== null}>
-                <Text
-                  testID="overview-sleep-reason"
-                  class="text-(length:--type-xs) text-text-3"
-                >
-                  {lastSleepSubtitle()!}
-                </Text>
-              </If>
-            </View>
+          <View class="pt-6 px-6 pb-4 pr-[185px] flex-col gap-0.5">
+            <Text class="text-[15px] font-light text-foreground/75">
+              {t("overview.sleep-mode.label")}
+            </Text>
+            <Text
+              testID="overview-sleep-status"
+              class="text-[30px] leading-tight font-normal text-foreground"
+            >
+              {sleepMode()
+                ? t("overview.sleep-mode.active")
+                : t("overview.sleep-mode.inactive")}
+            </Text>
+          </View>
 
-            <View
-              testID="overview-sleep-illustration"
-              role="button"
-              accessible
+          <View
+            testID="overview-sleep-actions"
+            class={`rounded-(--radius) px-3 py-3 pr-[185px] flex-row items-center gap-3 ${
+              sleepMode() ? "bg-primary/60" : "bg-surface-0"
+            }`}
+          >
+            <BaseButton
+              testID="overview-sleep-toggle"
+              class={`h-9 px-4 rounded-(--radius) items-center justify-center ${
+                sleepMode()
+                  ? "bg-surface-0 hover:bg-surface-1"
+                  : "bg-primary hover:bg-primary/90"
+              } active:opacity-80 ${focusRing} ${controlMotion}`}
               accessibilityLabel={
                 sleepMode()
                   ? t("overview.sleep-mode.deactivate")
                   : t("overview.sleep-mode.activate")
               }
-              class="shrink-0 cursor-pointer items-center justify-center rounded-(--radius) active:opacity-80"
-              onMouseEnter={() => illustrationHovered.set(true)}
-              onMouseLeave={() => illustrationHovered.set(false)}
               onPress={() => toggleSleepMode({ type: "MANUAL" })}
             >
-              <Image
-                testID="overview-sleep-illustration-img"
-                src={illustrationSrc()}
-                class="w-[160px] h-[124px]"
-                style={{ objectFit: "contain" }}
-              />
-            </View>
+              <Text
+                class={`text-(length:--type-sm) font-medium ${
+                  sleepMode() ? "text-foreground" : "text-primary-foreground"
+                }`}
+              >
+                {sleepMode()
+                  ? t("overview.sleep-mode.deactivate")
+                  : t("overview.sleep-mode.activate")}
+              </Text>
+            </BaseButton>
+
+            <If when={!sleepMode()}>
+              <BaseButton
+                testID="overview-sleep-prep-btn"
+                disabled={!sleepPrepAvailable() || sleepPreparationTimedOut()}
+                class={`h-9 px-4 rounded-(--radius) bg-surface-0 hover:bg-surface-1 active:opacity-80 disabled:opacity-50 flex-row items-center justify-center gap-2 ${focusRing} ${controlMotion}`}
+                accessibilityLabel={t("overview.sleep-preparation.activate")}
+                tooltip={
+                  !sleepPrepAvailable() ? (
+                    <Tooltip label={t("overview.sleep-preparation.disabledTooltip")} />
+                  ) : undefined
+                }
+                onPress={() => {
+                  prepareForSleep();
+                }}
+              >
+                <If when={sleepPreparationTimedOut()}>
+                  <Spinner size={14} />
+                </If>
+                <Text class="text-(length:--type-sm) font-normal text-foreground">
+                  {t("overview.sleep-preparation.activate")}
+                </Text>
+              </BaseButton>
+            </If>
           </View>
 
           <View
-            testID="overview-sleep-actions"
-            class={`px-5 py-2.5 flex-row items-center justify-between gap-3 ${
-              sleepMode() ? "bg-primary" : "bg-surface-0"
-            }`}
+            testID="overview-sleep-illustration"
+            role="button"
+            accessible
+            accessibilityLabel={
+              sleepMode()
+                ? t("overview.sleep-mode.deactivate")
+                : t("overview.sleep-mode.activate")
+            }
+            class="absolute inset-y-0 right-0 py-1.5 px-3 items-center justify-center cursor-pointer active:opacity-80"
+            onMouseEnter={() => illustrationHovered.set(true)}
+            onMouseLeave={() => illustrationHovered.set(false)}
+            onPress={() => toggleSleepMode({ type: "MANUAL" })}
           >
-            <View class="flex-row flex-wrap items-center gap-2">
-              <Button
-                testID="overview-sleep-toggle"
-                variant={sleepMode() ? "secondary" : "primary"}
-                icon={sleepMode() ? "brightness" : "sleep"}
-                label={
-                  sleepMode()
-                    ? t("overview.sleep-mode.deactivate")
-                    : t("overview.sleep-mode.activate")
-                }
-                onPress={() => toggleSleepMode({ type: "MANUAL" })}
-              />
-
-              <If when={!sleepMode()}>
-                <Button
-                  testID="overview-sleep-prep-btn"
-                  variant="outline"
-                  icon="sparkle"
-                  loading={sleepPreparationTimedOut()}
-                  disabled={!sleepPrepAvailable() || sleepPreparationTimedOut()}
-                  tooltip={
-                    !sleepPrepAvailable() ? (
-                      <Tooltip label={t("overview.sleep-preparation.disabledTooltip")} />
-                    ) : undefined
-                  }
-                  label={t("overview.sleep-preparation.activate")}
-                  onPress={() => {
-                    prepareForSleep();
-                  }}
-                />
-              </If>
-            </View>
-
-            <StatusDot
-              testID="overview-sleep-status-dot"
-              status={sleepMode() ? "sleeping" : "offline"}
-              size="sm"
-              pulse={sleepMode()}
+            <Image
+              testID="overview-sleep-illustration-img"
+              src={illustrationSrc()}
+              class="w-[162px] h-[148px]"
+              style={{ objectFit: "contain" }}
             />
           </View>
         </View>
@@ -744,38 +999,209 @@ export function OverviewPage(props: OverviewPageProps) {
         {/* Bottom Event Log pane */}
         <View
           testID="overview-event-log-card"
-          class="flex-1 min-h-0 bg-surface-2 rounded-(--radius) overflow-hidden flex-col"
+          class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) overflow-hidden flex-col"
         >
-          <View class="shrink-0 px-5 py-3 border-b border-surface-3 flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-2 min-w-0">
-              <Text
-                role="header"
-                class="truncate text-(length:--type-lg) font-medium text-foreground"
+          <View class="shrink-0 min-h-[42px] px-4 py-2 bg-surface-2 border-b border-surface-3 flex-row items-center justify-between gap-2">
+            <Text
+              role="header"
+              class="min-w-0 flex-1 truncate text-[18px] font-medium text-foreground"
+            >
+              {t("comp.event-log.title")}
+            </Text>
+
+            <View class="flex-row items-center gap-2 shrink-0">
+              <Popover
+                open={filterPopoverOpen()}
+                onOpenChange={(event) => filterPopoverOpen.set(event.open)}
+                placement="bottom"
+                align="end"
+                offset={6}
+                popupClass="w-[290px] p-0 gap-0 overflow-hidden"
+                trigger={
+                  <BaseButton
+                    testID="overview-filter-log-btn"
+                    class={`h-7 px-2.5 rounded-(--radius) bg-surface-0 hover:bg-surface-1 active:opacity-80 border ${
+                      hiddenFilterCategories().length > 0
+                        ? "border-primary"
+                        : "border-transparent"
+                    } flex-row items-center justify-center gap-1.5 ${focusRing} ${controlMotion}`}
+                    accessibilityLabel={t("comp.event-log.openFilters")}
+                    onMouseEnter={() => filterHover.set(true)}
+                    onMouseLeave={() => filterHover.set(false)}
+                  >
+                    <Icon name="filter" size={13} />
+                    <If
+                      when={hiddenFilterCategories().length > 0}
+                      else={
+                        <If when={filterHover()}>
+                          <Text class="text-xs text-text-2">
+                            {t("comp.event-log.openFilters")}
+                          </Text>
+                        </If>
+                      }
+                    >
+                      <Text class="text-xs text-text-2">
+                        {t("comp.event-log.filters.hiddenCount", {
+                          count: hiddenFilterCategories().length,
+                        })}
+                      </Text>
+                    </If>
+                  </BaseButton>
+                }
               >
-                {t("comp.event-log.title")}
-              </Text>
-              <Badge
-                testID="overview-event-log-count"
-                size="sm"
-                tone="secondary"
-                label={String(visibleEventLogEntries().length)}
-              />
+                <View testID="overview-filter-popover" class="flex-col">
+                  <View class="px-3.5 py-2.5 border-b border-surface-3 bg-surface-2">
+                    <Text class="text-(length:--type-sm) font-medium text-foreground">
+                      {t("comp.event-log.filters.title")}
+                    </Text>
+                  </View>
+
+                  <Scroll class="max-h-[340px]" contentClass="py-1.5">
+                    <Each of={FILTER_GROUPS} key={(group) => group.id || "root"}>
+                      {(group) => (
+                        <View class="flex-col">
+                          <If when={group().id !== ""}>
+                            <View class="px-3.5 pt-2.5 pb-1 flex-row items-center justify-between gap-2">
+                              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                                <If when={group().icon !== undefined}>
+                                  <Icon name={group().icon!} size={13} />
+                                </If>
+                                <Text class="truncate text-xs font-medium text-text-3">
+                                  {t(`comp.event-log.filters.groups.${group().id}`)}
+                                </Text>
+                              </View>
+                              <BaseButton
+                                testID={`overview-filter-group-${group().id}`}
+                                class={`px-1 py-0.5 rounded-sm hover:bg-surface-3 active:opacity-80 ${focusRing} ${controlMotion}`}
+                                onPress={() => toggleFilterGroup(group().categories)}
+                              >
+                                <Text class="text-xs text-primary">
+                                  {group().categories.every((cat) => !isCategoryHidden(cat))
+                                    ? t("comp.event-log.filters.hideAll")
+                                    : t("comp.event-log.filters.showAll")}
+                                </Text>
+                              </BaseButton>
+                            </View>
+                          </If>
+
+                          <Each of={group().categories} key={(cat) => cat.id}>
+                            {(cat) => {
+                              const hidden = () => isCategoryHidden(cat());
+                              const count = () => categoryEventCounts()[cat().id] ?? 0;
+                              return (
+                                <BaseButton
+                                  testID={`overview-filter-cat-${cat().id}`}
+                                  class={`w-full px-3.5 py-1.5 hover:bg-surface-2 active:opacity-80 flex-row items-center justify-between gap-2 ${focusRing} ${controlMotion}`}
+                                  onPress={() => toggleFilterCategory(cat())}
+                                >
+                                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                                    <Icon
+                                      name={cat().icon}
+                                      size={14}
+                                      class={hidden() ? "opacity-40" : ""}
+                                    />
+                                    <Text
+                                      class={`truncate text-(length:--type-sm) ${
+                                        hidden() ? "text-text-4" : "text-foreground"
+                                      }`}
+                                    >
+                                      {t(`comp.event-log.filters.categories.${cat().id}`)}
+                                    </Text>
+                                  </View>
+                                  <View class="flex-row items-center gap-2 shrink-0">
+                                    <If when={count() > 0}>
+                                      <Text class="font-mono text-xs tabular-nums text-text-4">
+                                        {String(count())}
+                                      </Text>
+                                    </If>
+                                    <View
+                                      class={`w-7 h-4 rounded-full p-0.5 flex-row items-center ${
+                                        hidden()
+                                          ? "bg-surface-4 justify-start"
+                                          : "bg-primary justify-end"
+                                      }`}
+                                    >
+                                      <View class="size-3 rounded-full bg-primary-foreground" />
+                                    </View>
+                                  </View>
+                                </BaseButton>
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      )}
+                    </Each>
+                  </Scroll>
+
+                  <View class="px-3.5 py-2 border-t border-surface-3 bg-surface-2 flex-row items-center justify-between gap-2">
+                    <Text class="text-xs text-text-3">
+                      {t("comp.event-log.filters.shownCount", {
+                        shown: FILTER_CATEGORIES.length - hiddenFilterCategories().length,
+                        total: FILTER_CATEGORIES.length,
+                      })}
+                    </Text>
+                    <BaseButton
+                      testID="overview-filter-show-all-btn"
+                      class={`px-1 py-0.5 rounded-sm hover:bg-surface-3 active:opacity-80 ${focusRing} ${controlMotion}`}
+                      onPress={showAllEventCategories}
+                    >
+                      <Text class="text-xs text-primary">
+                        {t("comp.event-log.filters.showEverything")}
+                      </Text>
+                    </BaseButton>
+                  </View>
+                </View>
+              </Popover>
+
+              <BaseButton
+                testID="overview-clear-log-btn"
+                disabled={visibleEventLogEntries().length === 0}
+                class={`h-7 px-2.5 rounded-(--radius) bg-surface-0 hover:bg-surface-1 active:opacity-80 disabled:opacity-40 border border-transparent flex-row items-center justify-center gap-1.5 ${focusRing} ${controlMotion}`}
+                accessibilityLabel={t("comp.event-log.clearLog")}
+                onMouseEnter={() => clearHover.set(true)}
+                onMouseLeave={() => clearHover.set(false)}
+                onPress={() => clearEventLog()}
+              >
+                <Icon name="close" size={12} />
+                <If when={clearHover()}>
+                  <Text class="text-xs text-text-2">{t("comp.event-log.clearLog")}</Text>
+                </If>
+              </BaseButton>
             </View>
-            <Button
-              testID="overview-clear-log-btn"
-              variant="ghost"
-              size="sm"
-              icon="delete"
-              disabled={visibleEventLogEntries().length === 0}
-              label={t("comp.event-log.clearLog")}
-              onPress={() => clearEventLog()}
-            />
           </View>
+
+          <If when={hiddenFilterCategories().length > 0}>
+            <View
+              testID="overview-event-log-hidden-bar"
+              class="shrink-0 px-4 py-1.5 bg-surface-1 border-b border-surface-3 flex-row items-center justify-between gap-2"
+            >
+              <View class="flex-row items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                <Text class="text-xs text-text-3">{t("comp.event-log.filters.hiding")}</Text>
+                <Each of={hiddenFilterCategories()} key={(cat) => cat.id}>
+                  {(cat) => (
+                    <Icon
+                      name={cat().icon}
+                      size={13}
+                      class="opacity-50"
+                      accessibilityLabel={t(`comp.event-log.filters.categories.${cat().id}`)}
+                    />
+                  )}
+                </Each>
+              </View>
+              <BaseButton
+                testID="overview-event-log-unhide-btn"
+                class={`px-1 py-0.5 rounded-sm hover:bg-surface-2 active:opacity-80 shrink-0 ${focusRing} ${controlMotion}`}
+                onPress={showAllEventCategories}
+              >
+                <Text class="text-xs text-primary">{t("comp.event-log.filters.showAll")}</Text>
+              </BaseButton>
+            </View>
+          </If>
 
           <Scroll
             testID="overview-event-log-scroll"
-            class="flex-1 min-h-0"
-            contentClass="px-4 pt-3 pb-4 gap-2 grow"
+            class="flex-1 min-h-0 bg-surface-1"
+            contentClass="grow"
           >
             <If
               when={shownLogEntries().length > 0}
@@ -784,8 +1210,8 @@ export function OverviewPage(props: OverviewPageProps) {
                   testID="overview-event-log-empty"
                   class="flex-1 items-center justify-center gap-2 py-8 px-4"
                 >
-                  <Icon name="info" size={22} tone="muted-foreground" />
-                  <Text class="text-center text-(length:--type-sm) text-text-3">
+                  <Icon name="info" size={28} />
+                  <Text class="text-center text-(length:--type-sm) text-text-2">
                     {t("comp.event-log.no-logs")}
                   </Text>
                 </View>
@@ -797,17 +1223,20 @@ export function OverviewPage(props: OverviewPageProps) {
                   return (
                     <View
                       testID={`overview-event-entry-${entry().id}`}
-                      class="flex-row items-start justify-between gap-3 rounded-(--radius) bg-surface-1 px-3 py-2"
+                      class="px-4 py-2.5 border-b border-surface-3 flex-row items-center gap-3"
                     >
+                      <View class="relative size-8 shrink-0 rounded-full bg-surface-3 items-center justify-center">
+                        <Icon name={eventLogEntryIcon(entry())} size={16} />
+                        <If when={entry().failure !== undefined}>
+                          <View class="absolute -right-0.5 -bottom-0.5">
+                            <Icon name="warning" size={12} mono tone="warning" />
+                          </View>
+                        </If>
+                      </View>
                       <View class="min-w-0 flex-1 gap-0.5">
-                        <View class="flex-row items-center gap-2">
-                          <Text class="min-w-0 flex-1 text-(length:--type-sm) font-normal text-foreground">
-                            {summary().title}
-                          </Text>
-                          <If when={entry().failure !== undefined}>
-                            <Icon name="warning" size={13} tone="destructive" />
-                          </If>
-                        </View>
+                        <Text class="text-(length:--type-sm) font-normal text-foreground leading-snug">
+                          {summary().title}
+                        </Text>
                         <If when={summary().subtitle !== undefined}>
                           <Text class="text-(length:--type-xs) text-text-3">
                             {summary().subtitle}
@@ -819,23 +1248,31 @@ export function OverviewPage(props: OverviewPageProps) {
                           </Text>
                         </If>
                       </View>
-                      <Text class="shrink-0 font-mono text-(length:--type-xs) tabular-nums text-text-4">
-                        {formatClockTimestamp(entry().time)}
-                      </Text>
+                      <View class="shrink-0 items-end gap-0.5">
+                        <Text class="font-mono text-(length:--type-xs) tabular-nums text-text-3">
+                          {formatClockTimestamp(entry().time)}
+                        </Text>
+                        <Text class="font-mono text-[11px] tabular-nums text-text-4">
+                          {formatDateTimestamp(entry().time)}
+                        </Text>
+                      </View>
                     </View>
                   );
                 }}
               </Each>
 
               <If when={visibleEventLogEntries().length > visibleLogCount()}>
-                <Button
-                  testID="overview-event-log-more-btn"
-                  variant="secondary"
-                  size="sm"
-                  fullWidth
-                  label={t("comp.event-log.show-more")}
-                  onPress={() => visibleLogCount.update((n) => n + 15)}
-                />
+                <View class="py-3 items-center justify-center">
+                  <BaseButton
+                    testID="overview-event-log-more-btn"
+                    class={`rounded-full bg-surface-3 hover:bg-surface-4 active:bg-surface-2 px-4 py-1.5 ${focusRing} ${controlMotion}`}
+                    onPress={() => visibleLogCount.update((n) => n + 15)}
+                  >
+                    <Text class="text-(length:--type-sm) text-foreground">
+                      {t("comp.event-log.show-more")}
+                    </Text>
+                  </BaseButton>
+                </View>
               </If>
             </If>
           </Scroll>
@@ -845,44 +1282,52 @@ export function OverviewPage(props: OverviewPageProps) {
       {/* Right column: 225px DeviceList pane */}
       <View
         testID="overview-device-list"
-        class="w-[225px] shrink-0 min-h-0 bg-surface-2 rounded-(--radius) overflow-hidden flex-col"
+        class="w-[225px] shrink-0 min-h-0 bg-surface-1 rounded-(--radius) overflow-hidden flex-col"
       >
-        <View class="shrink-0 px-4 py-3 border-b border-surface-3 flex-row items-center justify-between gap-2">
+        <View class="shrink-0 min-h-[42px] px-4 py-2 bg-surface-2 border-b border-surface-3 flex-row items-center justify-between gap-2">
           <Text
             role="header"
-            class="min-w-0 flex-1 truncate text-(length:--type-lg) font-medium text-foreground"
+            class="min-w-0 flex-1 truncate text-[18px] font-medium text-foreground"
           >
             {t("comp.device-list.title")}
           </Text>
           <If when={powerableOvrDevices().length > 0}>
-            <IconButton
+            <BaseButton
               testID="overview-devices-poweroff-all-btn"
-              icon="power"
-              size="sm"
-              variant="destructive"
-              loading={bulkPoweringOff()}
-              disabled={powerableOvrDevices().every((d) => d.isTurningOff)}
+              disabled={bulkPoweringOff() || powerableOvrDevices().every((d) => d.isTurningOff)}
+              class={`h-7 pl-1.5 pr-1 rounded-sm bg-surface-1 hover:bg-surface-3 active:opacity-80 disabled:opacity-50 border border-surface-3 flex-row items-center gap-1 ${focusRing} ${controlMotion}`}
               accessibilityLabel={t("device-manager.actions.powerOff")}
               tooltip={<Tooltip label={t("device-manager.actions.powerOff")} />}
               onPress={() => void handleTurnOffAllOvrDevices()}
-            />
+            >
+              <Icon name="controller" size={14} />
+              <Icon name="tracker" size={14} />
+              <View class="size-5 rounded-sm bg-destructive/20 items-center justify-center">
+                <If
+                  when={bulkPoweringOff()}
+                  else={<Icon name="power" size={12} mono tone="destructive" />}
+                >
+                  <Spinner size={11} />
+                </If>
+              </View>
+            </BaseButton>
           </If>
         </View>
 
         <Scroll
           testID="overview-device-list-scroll"
-          class="flex-1 min-h-0"
-          contentClass="p-3 gap-3 grow"
+          class="flex-1 min-h-0 bg-surface-1"
+          contentClass="pb-2 grow"
         >
           <If
             when={totalConnectedDevices() > 0}
             else={
               <View
                 testID="overview-devices-empty"
-                class="flex-1 items-center justify-center gap-2 py-8 px-3"
+                class="flex-1 items-center justify-center gap-2 py-8 px-4"
               >
-                <Icon name="info" size={22} tone="muted-foreground" />
-                <Text class="text-center text-(length:--type-sm) text-text-3">
+                <Icon name="info" size={28} />
+                <Text class="text-center text-(length:--type-sm) text-text-2">
                   {t("comp.device-list.noDevices")}
                 </Text>
               </View>
@@ -890,10 +1335,12 @@ export function OverviewPage(props: OverviewPageProps) {
           >
             <Each of={ovrCategories()} key={(group) => group.deviceClass}>
               {(group) => (
-                <View class="gap-1.5">
-                  <Text class="px-1 text-(length:--type-xs) font-medium text-text-3">
-                    {ovrDeviceCategoryLabel(group().deviceClass)}
-                  </Text>
+                <View class="flex-col">
+                  <View class="min-h-[34px] px-4 py-1.5 flex-row items-center">
+                    <Text class="text-(length:--type-sm) font-normal text-text-2">
+                      {ovrDeviceCategoryLabel(group().deviceClass)}
+                    </Text>
+                  </View>
                   <Each
                     of={group().devices}
                     key={(device) => `ovr-${device.index}-${device.serialNumber ?? ""}`}
@@ -904,34 +1351,36 @@ export function OverviewPage(props: OverviewPageProps) {
                       const hasBattery = () =>
                         Boolean(device().providesBatteryStatus) && device().battery >= 0;
                       const pct = () => toBatteryPercent(device().battery);
-                      const isLow = () => !device().isCharging && pct() <= 20;
+                      const isLow = () => !device().isCharging && pct() < LOW_BATTERY_PERCENTAGE;
 
                       return (
                         <View
                           testID={`overview-ovr-device-${device().index}`}
-                          class="rounded-(--radius) bg-surface-1 overflow-hidden"
+                          class="bg-surface-2 mb-1.5 overflow-hidden"
                         >
-                          <View class="px-2.5 py-2 flex-row items-center justify-between gap-2">
+                          <View class="px-3 py-2.5 flex-row items-center justify-between gap-2">
                             <View
                               role="button"
                               accessible
                               accessibilityLabel={displayName()}
-                              class="min-w-0 flex-1 flex-row items-center gap-2 cursor-pointer"
+                              class="min-w-0 flex-1 flex-row items-center gap-2.5 cursor-pointer"
                               onPress={() =>
                                 navigate("deviceDetail", getIdForOpenVRDevice(device()))
                               }
                             >
                               <Icon
                                 name={ovrDeviceIcon(device().class)}
-                                size={16}
-                                tone="primary"
+                                size={18}
+                                mirrored={
+                                  device().class === "Controller" && device().role === "RightHand"
+                                }
                               />
                               <View class="min-w-0 flex-1">
                                 <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
                                   {displayName()}
                                 </Text>
                                 <If when={subtitle() !== null}>
-                                  <Text class="truncate text-(length:--type-xs) text-text-4">
+                                  <Text class="truncate text-(length:--type-xs) text-text-3">
                                     {subtitle()!}
                                   </Text>
                                 </If>
@@ -955,21 +1404,27 @@ export function OverviewPage(props: OverviewPageProps) {
                           </View>
 
                           <If when={hasBattery()}>
-                            <View class="bg-surface-3/70">
-                              <View class="h-1 w-full bg-surface-0 overflow-hidden">
+                            <View class="bg-surface-3">
+                              <View class="h-[3px] w-full bg-surface-1 overflow-hidden">
                                 <View
                                   class={`h-full ${isLow() ? "bg-destructive" : "bg-primary"}`}
                                   style={{ width: `${pct()}%` }}
                                 />
                               </View>
-                              <View class="px-2.5 py-1 flex-row items-center justify-end gap-1.5">
+                              <View class="px-3 py-1 flex-row items-center justify-end gap-1.5">
                                 <Text class="font-mono text-(length:--type-xs) tabular-nums text-text-2">
                                   {`${pct()}%`}
                                 </Text>
                                 <Icon
                                   name={device().isCharging ? "battery" : "battery-level"}
-                                  size={12}
-                                  tone={batteryTone(device().battery, device().isCharging)}
+                                  size={13}
+                                  tone={
+                                    device().isCharging
+                                      ? "success"
+                                      : isLow()
+                                        ? "destructive"
+                                        : undefined
+                                  }
                                 />
                               </View>
                             </View>
@@ -983,10 +1438,12 @@ export function OverviewPage(props: OverviewPageProps) {
             </Each>
 
             <If when={activeLighthouses().length > 0}>
-              <View class="gap-1.5">
-                <Text class="px-1 text-(length:--type-xs) font-medium text-text-3">
-                  {t("comp.device-list.category.Lighthouse")}
-                </Text>
+              <View class="flex-col">
+                <View class="min-h-[34px] px-4 py-1.5 flex-row items-center">
+                  <Text class="text-(length:--type-sm) font-normal text-text-2">
+                    {t("comp.device-list.category.Lighthouse")}
+                  </Text>
+                </View>
                 <Each of={activeLighthouses()} key={(device) => `lh-${device.id}`}>
                   {(device) => {
                     const displayName = () => lighthouseDisplayName(device());
@@ -998,25 +1455,25 @@ export function OverviewPage(props: OverviewPageProps) {
                     return (
                       <View
                         testID={`overview-lh-device-${device().id}`}
-                        class="rounded-(--radius) bg-surface-1 overflow-hidden"
+                        class="bg-surface-2 mb-1.5 overflow-hidden"
                       >
-                        <View class="px-2.5 py-2 flex-row items-center justify-between gap-2">
+                        <View class="px-3 py-2.5 flex-row items-center justify-between gap-2">
                           <View
                             role="button"
                             accessible
                             accessibilityLabel={displayName()}
-                            class="min-w-0 flex-1 flex-row items-center gap-2 cursor-pointer"
+                            class="min-w-0 flex-1 flex-row items-center gap-2.5 cursor-pointer"
                             onPress={() =>
                               navigate("deviceDetail", getIdForLighthouseDevice(device()))
                             }
                           >
-                            <Icon name="base-station" size={16} tone="primary" />
+                            <Icon name="base-station" size={18} />
                             <View class="min-w-0 flex-1">
                               <Text class="truncate text-(length:--type-sm) font-medium text-foreground">
                                 {displayName()}
                               </Text>
                               <If when={displayName() !== device().deviceName}>
-                                <Text class="truncate text-(length:--type-xs) text-text-4">
+                                <Text class="truncate text-(length:--type-xs) text-text-3">
                                   {device().deviceName}
                                 </Text>
                               </If>
@@ -1049,7 +1506,7 @@ export function OverviewPage(props: OverviewPageProps) {
                           </If>
                         </View>
 
-                        <View class="px-2.5 py-1 bg-surface-3/70 flex-row items-center justify-between gap-2">
+                        <View class="px-3 py-1 bg-surface-3 flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-1.5 min-w-0">
                             <StatusDot
                               status={lighthouseDotStatus(device().powerState)}
@@ -1069,17 +1526,21 @@ export function OverviewPage(props: OverviewPageProps) {
           </If>
         </Scroll>
 
-        <View class="shrink-0 p-2.5 border-t border-surface-3">
-          <Button
+        <View class="shrink-0 bg-surface-1 border-t border-surface-3 p-2.5">
+          <BaseButton
             testID="overview-manage-devices-btn"
-            variant="secondary"
-            size="sm"
-            fullWidth
-            icon="controller"
-            trailingIcon="chevron-right"
-            label={t("comp.dashboard-navbar.deviceManager")}
+            class={`w-full rounded-(--radius) bg-surface-2 hover:bg-surface-3 active:opacity-80 border border-surface-3 px-3.5 py-2.5 flex-row items-center justify-between gap-2.5 ${focusRing} ${controlMotion}`}
+            accessibilityLabel={t("comp.dashboard-navbar.deviceManager")}
             onPress={() => navigate("deviceManager")}
-          />
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+              <Icon name="controller" size={16} />
+              <Text class="truncate text-(length:--type-sm) font-normal text-text-2">
+                {t("comp.dashboard-navbar.deviceManager")}
+              </Text>
+            </View>
+            <Icon name="chevron-right" size={12} mono tone="muted-foreground" class="opacity-70" />
+          </BaseButton>
         </View>
       </View>
     </View>

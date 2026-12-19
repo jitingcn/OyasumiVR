@@ -123,15 +123,16 @@ export interface IconProps {
   size?: number;
   tone?: IconTone;
   mono?: boolean;
+  mirrored?: boolean;
   accessibilityLabel?: string;
   testID?: string;
   class?: string;
 }
 
-// OKLCH lightness ratios matching develop:src-ui/styles.scss:79-83 for #FF5370 primary accent.
-const DUOTONE_BODY = "#EBE3E5";
-const DUOTONE_INNER = "#9E1F3B";
-const DUOTONE_SHADE = "#631123";
+// OKLCH tones matching develop:src-ui/styles.scss:641-645 for #FF5370 primary accent.
+const DUOTONE_BODY = "#FFD4D6";
+const DUOTONE_INNER = "#B10033";
+const DUOTONE_SHADE = "#6E0D24";
 
 const DIRECTIONAL_ICONS = new Set<IconName>([
   "arrow-left",
@@ -280,7 +281,13 @@ export function Icon(props: IconProps) {
     <Image
       testID={props.testID}
       src={resolveIconUri(props.name, props.size ?? 16, props.tone, props.mono)}
-      class={`shrink-0 ${DIRECTIONAL_ICONS.has(props.name) ? "rtl:-scale-x-100" : ""} ${props.class ?? ""}`}
+      class={`shrink-0 ${
+        props.mirrored
+          ? "-scale-x-100"
+          : DIRECTIONAL_ICONS.has(props.name)
+            ? "rtl:-scale-x-100"
+            : ""
+      } ${props.class ?? ""}`}
       style={{
         width: props.size ?? 16,
         height: props.size ?? 16,

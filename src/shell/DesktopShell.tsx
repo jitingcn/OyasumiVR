@@ -372,6 +372,13 @@ export function DesktopShell(props: DesktopShellProps) {
   const activeSubMenu = linkedSignal<SubMenuId>(() => submenuForRoute(props.route.id));
   const brightnessPopoverOpen = signal(false);
   const cctPopoverOpen = signal(false);
+  const sleepPillHovered = signal(false);
+  const micPillHovered = signal(false);
+  const heartPillHovered = signal(false);
+  const cctPillHovered = signal(false);
+  const brightnessPillHovered = signal(false);
+  const steamvrPillHovered = signal(false);
+  const vrchatPillHovered = signal(false);
 
   const activeSubMenuItems = computed<readonly SubMenuNavItem[]>(() => {
     const sub = activeSubMenu();
@@ -457,13 +464,13 @@ export function DesktopShell(props: DesktopShellProps) {
           <BaseButton
             testID="shell-version-btn"
             desktop={{ windowDrag: false }}
-            class={`group rounded-sm px-1 py-0.5 text-xs text-surface-5 hover:text-text-3 active:opacity-70 ${focusRing} ${controlMotion}`}
+            class={`group rounded-sm px-1 py-0.5 text-xs text-surface-4 hover:text-surface-5 active:opacity-70 ${focusRing} ${controlMotion}`}
             accessibilityLabel={`v${info.version}-${info.flavour}`}
             onPress={() => {
               void handleCopyVersion();
             }}
           >
-            <Text class="text-xs text-surface-5 group-hover:text-text-3">{`v${info.version}`}</Text>
+            <Text class="text-xs text-surface-4 group-hover:text-surface-5">{`v${info.version}`}</Text>
           </BaseButton>
         </View>
 
@@ -491,7 +498,9 @@ export function DesktopShell(props: DesktopShellProps) {
             </If>
           </BaseButton>
 
-          <View class="w-px h-3.5 bg-surface-3 self-center mx-1" />
+          <View class="w-3 h-full items-center justify-center">
+            <Text class="text-xs text-text-4">|</Text>
+          </View>
 
           <BaseButton
             testID="shell-window-minimize"
@@ -530,7 +539,7 @@ export function DesktopShell(props: DesktopShellProps) {
         {/* Left Sidebar */}
         <View testID="shell-sidebar" class="w-[225px] shrink-0 min-h-0 flex-col">
           {/* Logo header */}
-          <View testID="shell-logo" class="py-5 px-3 flex-row items-center gap-3 shrink-0">
+          <View testID="shell-logo" class="py-6 px-3 flex-row items-center gap-3 shrink-0">
             <Image src={icon150} class="size-[42px] shrink-0" />
             <View class="min-w-0 flex-1 flex-col">
               <View class="flex-row items-baseline">
@@ -542,7 +551,7 @@ export function DesktopShell(props: DesktopShellProps) {
           </View>
 
           {/* Rounded menu container with 2-level drill-down */}
-          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2 flex-col">
+          <View class="flex-1 min-h-0 bg-surface-1 rounded-(--radius) p-2.5 flex-col">
             <If
               when={activeSubMenu() === "GENERAL"}
               else={
@@ -553,7 +562,7 @@ export function DesktopShell(props: DesktopShellProps) {
                     accessibilityLabel={t(submenuTitleKey(activeSubMenu()))}
                     onPress={() => activeSubMenu.set("GENERAL")}
                   >
-                    <Icon name="chevron-left" size={14} mono tone="muted-foreground" />
+                    <Icon name="chevron-left" size={13} mono tone="muted-foreground" class="opacity-70" />
                     <Text
                       style={{ numberOfLines: 1, textAlignVertical: "center" }}
                       class="min-w-0 flex-1 truncate text-(length:--type-sm) font-medium text-text-2"
@@ -576,7 +585,9 @@ export function DesktopShell(props: DesktopShellProps) {
                           accessibilityLabel={label()}
                           onPress={() => props.onNavigate(item().id)}
                         >
-                          <Icon name={item().icon} size={20} />
+                          <View class="w-6 shrink-0 items-center justify-center">
+                            <Icon name={item().icon} size={21} />
+                          </View>
                           <Text
                             style={{ numberOfLines: 2, textAlignVertical: "center" }}
                             class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
@@ -626,7 +637,9 @@ export function DesktopShell(props: DesktopShellProps) {
                           }
                         }}
                       >
-                        <Icon name={entry().icon} size={20} />
+                        <View class="w-6 shrink-0 items-center justify-center">
+                          <Icon name={entry().icon} size={21} />
+                        </View>
                         <Text
                           style={{ numberOfLines: 2, textAlignVertical: "center" }}
                           class={`min-w-0 flex-1 text-(length:--type-sm) leading-snug ${
@@ -646,7 +659,13 @@ export function DesktopShell(props: DesktopShellProps) {
                           <Icon name="warning" size={16} tone="warning" />
                         </If>
                         <If when={entry().kind === "submenu"}>
-                          <Icon name="chevron-right" size={14} mono tone="muted-foreground" />
+                          <Icon
+                            name="chevron-right"
+                            size={12}
+                            mono
+                            tone="muted-foreground"
+                            class="opacity-65"
+                          />
                         </If>
                       </BaseButton>
                     );
@@ -666,25 +685,32 @@ export function DesktopShell(props: DesktopShellProps) {
       {/* Bottom main-status-bar */}
       <View
         testID="shell-status-bar"
-        class="h-8 shrink-0 bg-surface-2 px-2 flex-row items-center justify-between gap-2"
+        class="h-8 shrink-0 bg-surface-2 px-1.5 flex-row items-center justify-between gap-2"
       >
         {/* Left: Sleep Mode toggle pill */}
         <View class="flex-row items-center gap-1.5">
           <BaseButton
             testID="status-sleep-toggle"
-            class={`h-6 px-2.5 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+            class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 border ${
               sleepMode() ? "border-primary" : "border-transparent"
             } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("comp.main-status-bar.sleepMode.tooltip")}
             accessibilityState={{ pressed: sleepMode() }}
             tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.sleepMode.tooltip")} />}
+            onMouseEnter={() => sleepPillHovered.set(true)}
+            onMouseLeave={() => sleepPillHovered.set(false)}
             onPress={() => toggleSleepMode({ type: "MANUAL" })}
           >
-            <Icon name="sleep" size={14} />
+            <Icon name="sleep" size={15} />
+            <If when={sleepPillHovered()}>
+              <Text class="text-xs text-foreground/50">
+                {`${t("comp.main-status-bar.sleepMode.label")}:`}
+              </Text>
+            </If>
             <Text class="text-xs text-foreground">
-              {`${t("comp.main-status-bar.sleepMode.label")}: ${
-                sleepMode() ? t("comp.main-status-bar.active") : t("comp.main-status-bar.inactive")
-              }`}
+              {sleepMode()
+                ? t("comp.main-status-bar.active")
+                : t("comp.main-status-bar.inactive")}
             </Text>
           </BaseButton>
         </View>
@@ -694,7 +720,7 @@ export function DesktopShell(props: DesktopShellProps) {
           <If when={systemMicMuted() === true}>
             <BaseButton
               testID="status-pill-mic-muted"
-              class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+              class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
               accessibilityLabel={t("comp.main-status-bar.systemMicMuted.label")}
               tooltip={
                 <Tooltip
@@ -702,24 +728,35 @@ export function DesktopShell(props: DesktopShellProps) {
                   label={t("comp.main-status-bar.systemMicMuted.tooltip.TOGGLE_MUTE")}
                 />
               }
+              onMouseEnter={() => micPillHovered.set(true)}
+              onMouseLeave={() => micPillHovered.set(false)}
               onPress={() => {
                 void toggleSystemMicMute();
               }}
             >
-              <Icon name="mic-off" size={14} mono tone="destructive" />
-              <Text class="text-xs text-foreground">
-                {t("comp.main-status-bar.systemMicMuted.label")}
-              </Text>
+              <Icon name="mic-off" size={15} mono tone="destructive" />
+              <If when={micPillHovered()}>
+                <Text class="text-xs text-foreground">
+                  {t("comp.main-status-bar.systemMicMuted.label")}
+                </Text>
+              </If>
             </BaseButton>
           </If>
 
           <If when={pulsoidConnected() && (pulsoidHeartRate() ?? 0) > 0}>
             <View
               testID="status-pill-heartrate"
-              class="h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5"
+              class="h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5"
               tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.heartrate")} />}
+              onMouseEnter={() => heartPillHovered.set(true)}
+              onMouseLeave={() => heartPillHovered.set(false)}
             >
-              <Icon name="heart-pulse" size={14} mono tone="heart" />
+              <Icon name="heart-pulse" size={15} mono tone="heart" />
+              <If when={heartPillHovered()}>
+                <Text class="text-xs text-foreground/50">
+                  {`${t("comp.main-status-bar.heartrate")}:`}
+                </Text>
+              </If>
               <Text class="font-mono text-xs tabular-nums text-foreground">
                 {`${pulsoidHeartRate() ?? 0} BPM`}
               </Text>
@@ -737,22 +774,29 @@ export function DesktopShell(props: DesktopShellProps) {
               trigger={
                 <BaseButton
                   testID="status-pill-cct"
-                  class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+                  class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 border ${
                     anyCctTransitionActive() ? "border-attention" : "border-transparent"
                   } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
                   accessibilityLabel={t("comp.main-status-bar.cctControl.tooltip")}
                   tooltip={
                     <Tooltip placement="top" label={t("comp.main-status-bar.cctControl.tooltip")} />
                   }
+                  onMouseEnter={() => cctPillHovered.set(true)}
+                  onMouseLeave={() => cctPillHovered.set(false)}
                 >
                   <Icon
                     name="brightness-cct"
-                    size={14}
+                    size={15}
                     mono
                     tone={
                       cctValue() <= 4000 ? "warning" : cctValue() >= 7000 ? "info" : "foreground"
                     }
                   />
+                  <If when={cctPillHovered()}>
+                    <Text class="text-xs text-foreground/50">
+                      {`${t("comp.main-status-bar.cctControl.label")}:`}
+                    </Text>
+                  </If>
                   <Text class="font-mono text-xs tabular-nums text-foreground">
                     {`${Math.round(cctValue())}K`}
                   </Text>
@@ -799,13 +843,15 @@ export function DesktopShell(props: DesktopShellProps) {
             trigger={
               <BaseButton
                 testID="status-pill-brightness"
-                class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 border ${
+                class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 border ${
                   anyBrightnessTransitionActive() ? "border-attention" : "border-transparent"
                 } hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
                 accessibilityLabel={t("comp.main-status-bar.brightness.tooltip")}
                 tooltip={
                   <Tooltip placement="top" label={t("comp.main-status-bar.brightness.tooltip")} />
                 }
+                onMouseEnter={() => brightnessPillHovered.set(true)}
+                onMouseLeave={() => brightnessPillHovered.set(false)}
               >
                 <If
                   when={!brightnessAdvancedMode()}
@@ -813,7 +859,7 @@ export function DesktopShell(props: DesktopShellProps) {
                     <View class="flex-row items-center gap-1">
                       <Icon
                         name="monitor"
-                        size={13}
+                        size={14}
                         mono
                         tone={hardwareBrightnessAvailable() ? "foreground" : "muted-foreground"}
                       />
@@ -830,11 +876,16 @@ export function DesktopShell(props: DesktopShellProps) {
                       <Text class="font-mono text-xs tabular-nums text-foreground">
                         {`${Math.round(softwareBrightness())}%`}
                       </Text>
-                      <Icon name="image" size={13} mono tone="foreground" />
+                      <Icon name="image" size={14} mono tone="foreground" />
                     </View>
                   }
                 >
-                  <Icon name="brightness" size={14} mono tone="foreground" />
+                  <Icon name="brightness" size={15} mono tone="foreground" />
+                  <If when={brightnessPillHovered()}>
+                    <Text class="text-xs text-foreground/50">
+                      {`${t("comp.main-status-bar.brightness.simple")}:`}
+                    </Text>
+                  </If>
                   <Text class="font-mono text-xs tabular-nums text-foreground">
                     {`${Math.round(simpleBrightness())}%`}
                   </Text>
@@ -904,19 +955,24 @@ export function DesktopShell(props: DesktopShellProps) {
 
           <View
             testID="status-pill-steamvr"
-            class="h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5"
+            class="h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5"
             tooltip={
               <Tooltip
                 placement="top"
                 label={`SteamVR: ${t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}`}
               />
             }
+            onMouseEnter={() => steamvrPillHovered.set(true)}
+            onMouseLeave={() => steamvrPillHovered.set(false)}
           >
             <If
               when={openvrStatus() === "INITIALIZING"}
-              else={<Icon name="headset" size={14} />}
+              else={<Icon name="headset" size={15} />}
             >
               <Spinner size={12} />
+            </If>
+            <If when={steamvrPillHovered()}>
+              <Text class="text-xs text-foreground/50">SteamVR:</Text>
             </If>
             <Text class="text-xs text-foreground">
               {t(`comp.main-status-bar.steamvr.${openvrStatus()}`)}
@@ -925,9 +981,11 @@ export function DesktopShell(props: DesktopShellProps) {
 
           <BaseButton
             testID="status-pill-vrchat"
-            class={`h-6 px-2 rounded-sm bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
+            class={`h-6 px-2 rounded-[3px] bg-surface-0 flex-row items-center gap-1.5 hover:bg-surface-1 active:opacity-80 ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("comp.main-status-bar.vrchat.tooltip")}
             tooltip={<Tooltip placement="top" label={t("comp.main-status-bar.vrchat.tooltip")} />}
+            onMouseEnter={() => vrchatPillHovered.set(true)}
+            onMouseLeave={() => vrchatPillHovered.set(false)}
             onPress={() => {
               activeSubMenu.set("SETTINGS");
               props.onNavigate("settingsIntegrations");
@@ -939,9 +997,12 @@ export function DesktopShell(props: DesktopShellProps) {
                 vrchatUser() !== null &&
                 vrchatUser()!.status !== UserStatus.Offline
               }
-              else={<Icon name="vrchat" size={14} />}
+              else={<Icon name="vrchat" size={15} />}
             >
               <StatusDot status={vrchatDotKind()} size="sm" />
+            </If>
+            <If when={vrchatPillHovered()}>
+              <Text class="text-xs text-foreground/50">VRChat:</Text>
             </If>
             <Text class="text-xs text-foreground">
               {vrchatStatus() === "LOGGED_IN" && vrchatUser()
