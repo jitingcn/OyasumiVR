@@ -4,6 +4,7 @@ import type {
   EventLogFailure,
   EventLogShutdownSequenceStartedReason,
   EventLogShutdownSequenceStepFailed,
+  Output,
   OVRDevice,
   PowerDownWindowsMode,
   ShutdownAutomationsConfig,
@@ -14,10 +15,12 @@ import { vrchatProcessActive, vrchatWorld } from "../social-integrations/vrchat-
 import {
   appSettings,
   automationConfigs,
+  dismissToast,
   invokeCore,
   logEvent,
   onCoreEvent,
   onSleepModeChange,
+  showToast,
   sleepMode,
 } from "../foundation";
 import {
@@ -89,7 +92,8 @@ let occupiedWorld: string | undefined;
 let aloneSince = 0;
 let lastAloneTriggerAt = 0;
 let previousConfig: ShutdownAutomationsConfig | undefined;
-let windowsPowerScheduled = false;
+let windowsSchedule: Promise<boolean> | undefined;
+let windowsAbort: Promise<void> | undefined;
 let triggerEffectRegistered = false;
 let triggerInterval: number | undefined;
 const triggerTracking = signal<"off" | "manual" | "auto">("off");
@@ -352,12 +356,8 @@ async function runPowerDownWindowsStage(stepTimings: ShutdownSequenceTimings): P
         })
       );
       if (windows) {
-        windowsPowerScheduled = await dispatch();
-        if (!windowsPowerScheduled) return !cancelFlag;
-        if (cancelFlag) {
-          await abortWindowsPower();
-          return false;
-        }
+        windowsSchedule = dispatch();
+        if (!(await windowsSchedule)) return false;
       }
       for (let remaining = timeoutSec; remaining > 0; remaining -= 1) {
         shutdownSequenceCountdown.set(remaining);
@@ -385,16 +385,38 @@ async function runPowerDownWindowsStage(stepTimings: ShutdownSequenceTimings): P
   }
 }
 
-async function abortWindowsPower(): Promise<void> {
-  windowsPowerScheduled = false;
-  await invokeCore("run_command", {
+async function abortWindowsPower(schedule: Promise<boolean>, reason: "MANUAL"): Promise<void> {
+  if (!(await schedule)) return;
+  const output = await invokeCore<Output>("run_command", {
     command: "shutdown",
     args: ["/a"],
-  }).catch(() => {});
+  }).catch(() => null);
+  if (output?.status !== 0) {
+    logStepFailed("ABORT", "UNKNOWN");
+    showToast(t("comp.event-log-entry.type.shutdownSequenceStepFailed.title.ABORT_FAILED"), {
+      id: "shutdown-abort-failed",
+      tone: "destructive",
+      timeout: null,
+    });
+    return;
+  }
+  dismissToast("shutdown-abort-failed");
+  finishCancellation(reason);
 }
 
 export async function cancelShutdownSequence(reason: "MANUAL" = "MANUAL"): Promise<void> {
   if (!shutdownSequenceRunning() || cancelFlag) return;
+  if (!windowsSchedule) {
+    finishCancellation(reason);
+    return;
+  }
+  windowsAbort ??= abortWindowsPower(windowsSchedule, reason).finally(() => {
+    windowsAbort = undefined;
+  });
+  await windowsAbort;
+}
+
+function finishCancellation(reason: "MANUAL"): void {
   cancelFlag = true;
   shutdownSequenceCountdown.set(null);
 
@@ -415,8 +437,6 @@ export async function cancelShutdownSequence(reason: "MANUAL" = "MANUAL"): Promi
     type: "shutdownSequenceCancelled",
     reason,
   });
-
-  if (windowsPowerScheduled) await abortWindowsPower();
 }
 
 export async function runShutdownSequence(
@@ -441,10 +461,11 @@ export async function runShutdownSequence(
   try {
     if (!(await runTurnOffDevicesStage(stepTimings))) return false;
     if (!(await runQuitSteamvrStage(stepTimings))) return false;
-    if (!(await runPowerDownWindowsStage(stepTimings))) return false;
-    return !cancelFlag;
+    const completed = await runPowerDownWindowsStage(stepTimings);
+    if (windowsAbort) await windowsAbort;
+    return completed && !cancelFlag;
   } finally {
-    windowsPowerScheduled = false;
+    windowsSchedule = undefined;
     shutdownSequenceStage.set("IDLE");
     shutdownSequenceRunning.set(false);
     shutdownSequenceReason.set(null);
@@ -546,7 +567,8 @@ export function resetShutdownAutomationsForTest(): void {
   clearInterval(triggerInterval);
   triggerInterval = undefined;
   previousConfig = undefined;
-  windowsPowerScheduled = false;
+  windowsSchedule = undefined;
+  windowsAbort = undefined;
   for (const resolver of Array.from(activeCancelResolvers)) {
     resolver();
   }

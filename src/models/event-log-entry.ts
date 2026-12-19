@@ -135,7 +135,7 @@ export interface EventLogShutdownSequenceCancelled extends EventLogBase {
 
 export interface EventLogShutdownSequenceStepFailed extends EventLogBase {
   type: 'shutdownSequenceStepFailed';
-  step: 'TURNING_OFF_DEVICES' | 'QUITTING_STEAMVR' | PowerDownWindowsMode;
+  step: 'TURNING_OFF_DEVICES' | 'QUITTING_STEAMVR' | 'ABORT' | PowerDownWindowsMode;
 }
 
 export interface EventLogSleepModeEnabled extends EventLogBase {

@@ -671,7 +671,10 @@ describe("Shutdown Sequence", () => {
     const commands: string[] = [];
     setTestCommandHandler((command, args) => {
       if (command === "windows_shutdown") commands.push(command);
-      if (command === "run_command" && args?.command === "shutdown") commands.push("abort");
+      if (command === "run_command" && args?.command === "shutdown") {
+        commands.push("abort");
+        return { status: 0, stdout: "", stderr: "" };
+      }
       return null;
     });
     updateAutomationConfig("SHUTDOWN_AUTOMATIONS", {
