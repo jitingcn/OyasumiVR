@@ -87,10 +87,10 @@ export async function setSystemMicMute(
 }
 
 export async function toggleSystemMicMute(): Promise<boolean | null> {
-  const current = systemMicMuted();
-  if (current === null) return null;
-  const result = await setSystemMicMute(!current);
-  return result ? result.muted : null;
+  const device = systemMicDevice();
+  if (!device) return null;
+  const result = await setAudioDeviceMute(device.id, "toggle");
+  return result?.muted ?? null;
 }
 
 function syncPushToTalk(): void {
@@ -142,27 +142,15 @@ async function handleControllerMuteButton(pressed: boolean): Promise<void> {
   const behavior = effectiveMicControllerBehavior();
   const volume = cfg.muteSoundVolume / 100;
 
-  if (behavior === "TOGGLE") {
-    const current = systemMicMuted();
-    if (current === null || !pressed) return;
-    if (volume > 0) {
-      void invokeCore("play_sound", {
-        name: current ? "mic_unmute" : "mic_mute",
-        volume,
-      }).catch(() => {});
-    }
-    await setSystemMicMute(!current);
-    return;
-  }
-
-  if (behavior === "PUSH_TO_TALK") {
-    if (volume > 0) {
-      void invokeCore("play_sound", {
-        name: pressed ? "mic_unmute" : "mic_mute",
-        volume,
-      }).catch(() => {});
-    }
-    await setSystemMicMute(!pressed);
+  if (behavior === "TOGGLE" && !pressed) return;
+  const muted = behavior === "TOGGLE"
+    ? await toggleSystemMicMute()
+    : (await setSystemMicMute(!pressed))?.muted;
+  if (muted != null && volume > 0) {
+    void invokeCore("play_sound", {
+      name: muted ? "mic_mute" : "mic_unmute",
+      volume,
+    }).catch(() => {});
   }
 }
 

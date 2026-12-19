@@ -228,29 +228,29 @@ impl AudioDevice {
     }
 
     pub async fn set_volume(&self, value: f32) -> windows::core::Result<()> {
-        let result = {
+        {
             let endpoint_volume = self.state.endpoint_volume.lock().await;
             // SAFETY: Valid COM `IAudioEndpointVolume` pointer guarded by mutex.
             unsafe {
                 endpoint_volume
                     .0
-                    .SetMasterVolumeLevelScalar(value, null_mut())
+                    .SetMasterVolumeLevelScalar(value, null_mut())?;
             }
-        };
-        *self.state.volume.lock().await = value;
+            *self.state.volume.lock().await = value;
+        }
         self.state.notify_device_changed().await;
-        result
+        Ok(())
     }
 
     pub async fn set_mute(&self, mute: bool) -> windows::core::Result<()> {
-        let result = {
+        {
             let endpoint_volume = self.state.endpoint_volume.lock().await;
             // SAFETY: Valid COM `IAudioEndpointVolume` pointer guarded by mutex.
-            unsafe { endpoint_volume.0.SetMute(mute, null_mut()) }
-        };
-        *self.state.mute.lock().await = mute;
+            unsafe { endpoint_volume.0.SetMute(mute, null_mut())? };
+            *self.state.mute.lock().await = mute;
+        }
         self.state.notify_device_changed().await;
-        result
+        Ok(())
     }
 
     async fn fetch_volume(

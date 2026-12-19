@@ -1100,8 +1100,8 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
     initOpenvrInputService();
     applyOpenvrStatusUpdate("INITIALIZED");
     initSystemMicMuteAutomationService();
-    expect(systemMicMuted()).toBe(true);
     await flushMicrotasks();
+    expect(systemMicMuted()).toBe(true);
     vrchatWorld.set({ instanceId: "first", loaded: false, players: [] });
     await flushMicrotasks();
     expect(systemMicMuted()).toBe(false);
@@ -1110,6 +1110,7 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
     expect(mutes).toEqual([true, false]);
     setDefaultMicControllerBehavior("TOGGLE");
     setDefaultMicControllerBehavior("PUSH_TO_TALK");
+    await flushMicrotasks();
     expect(systemMicMuted()).toBe(true);
     emitTestCoreEvent("open-vr-input-event", {
       action: OVRInputEventAction.MuteMicrophone,
@@ -1117,8 +1118,10 @@ describe("Audio, System Mic Mute, Bigscreen Beyond, and SteamVR Automations", ()
       timeAgo: 0,
       device: makeController(),
     });
+    await flushMicrotasks();
     expect(systemMicMuted()).toBe(false);
     applyOpenvrStatusUpdate("INACTIVE");
+    await flushMicrotasks();
     expect(systemMicMuted()).toBe(true);
     await toggleSystemMicMute();
     updateAutomationConfig("SYSTEM_MIC_MUTE_AUTOMATIONS", { vrchatWorldJoinBehaviour: "MUTE" });

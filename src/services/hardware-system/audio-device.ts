@@ -1,11 +1,13 @@
 import { computed, signal } from "nsh";
+import { t } from "../../i18n";
 import type {
   AudioDevice,
   AudioDeviceDto,
   AudioDeviceParsedName,
 } from "../../models";
 import { clamp } from "../../utils/number-utils";
-import { invokeCore, onCoreEvent } from "../foundation";
+import { AsyncQueue } from "../../utils/promise-utils";
+import { invokeCore, onCoreEvent, showToast } from "../foundation";
 
 const PERSISTENT_ID_LEAD = "AUDIO_DEVICE_[";
 const PERSISTENT_ID_TRAIL = "]";
@@ -58,12 +60,24 @@ function setDevices(next: AudioDevice[]): void {
   notifyDevices(next);
 }
 
-function patchDevice(deviceId: string, patch: Partial<AudioDevice>): void {
+const volumeWrites = new AsyncQueue();
+const muteWrites = new AsyncQueue();
+
+function confirmWrite<K extends "volume" | "mute">(
+  device: AudioDevice,
+  key: K,
+  value: AudioDevice[K]
+): AudioDevice | null {
   const current = audioDevices();
-  const idx = current.findIndex((d) => d.id === deviceId);
-  if (idx === -1) return;
-  const next = current.map((d, i) => (i === idx ? { ...d, ...patch } : d));
+  const idx = current.findIndex((d) => d.id === device.id);
+  if (idx === -1) return null;
+  const latest = current[idx];
+  if (latest[key] !== device[key] || latest[key] === value) return latest;
+  const updated = { ...latest, [key]: value };
+  const next = current.slice();
+  next[idx] = updated;
   setDevices(next);
+  return updated;
 }
 
 export function onAudioDevicesChange(listener: (devices: AudioDevice[]) => void): () => void {
@@ -121,32 +135,42 @@ export async function refreshAudioDevices(refresh = false): Promise<AudioDevice[
   return audioDevices();
 }
 
-export async function setAudioDeviceVolume(id: string, volume: number): Promise<boolean> {
-  if (!isActiveAudioDevice(id)) return false;
-  const clamped = clamp(volume, 0, 1);
-  patchDevice(id, { volume: clamped });
-  try {
-    await invokeCore("set_audio_device_volume", { deviceId: id, volume: clamped });
-    return true;
-  } catch {
-    return false;
-  }
+export function setAudioDeviceVolume(id: string, volume: number): Promise<boolean> {
+  return volumeWrites.enqueue(async () => {
+    const device = audioDevices().find((d) => d.id === id);
+    if (!device) return false;
+    const clamped = clamp(volume, 0, 1);
+    try {
+      await invokeCore("set_audio_device_volume", { deviceId: id, volume: clamped });
+    } catch {
+      showToast(t("toasts.audioVolumeFailed", { name: device.name }), {
+        id: `audio-volume-${id}`,
+        tone: "destructive",
+      });
+      return false;
+    }
+    return confirmWrite(device, "volume", clamped) !== null;
+  });
 }
 
-export async function setAudioDeviceMute(
+export function setAudioDeviceMute(
   id: string,
-  muted: boolean
+  target: boolean | "toggle"
 ): Promise<{ muted: boolean; device: AudioDevice } | null> {
-  const existing = audioDevices().find((d) => d.id === id);
-  if (!existing) return null;
-  const updated: AudioDevice = { ...existing, mute: muted };
-  patchDevice(id, { mute: muted });
-  try {
-    await invokeCore("set_audio_device_mute", { deviceId: id, mute: muted });
-    return { muted, device: updated };
-  } catch {
-    return null;
-  }
+  return muteWrites.enqueue(async () => {
+    const device = audioDevices().find((d) => d.id === id);
+    if (!device) return null;
+    const muted = target === "toggle" ? !device.mute : target;
+    try {
+      await invokeCore("set_audio_device_mute", { deviceId: id, mute: muted });
+    } catch {
+      const key = muted ? "toasts.audioMuteFailed" : "toasts.audioUnmuteFailed";
+      showToast(t(key, { name: device.name }), { id: `audio-mute-${id}`, tone: "destructive" });
+      return null;
+    }
+    const updated = confirmWrite(device, "mute", muted);
+    return updated ? { muted: updated.mute, device: updated } : null;
+  });
 }
 
 export async function setMicActivityDeviceId(id: string | null): Promise<void> {
