@@ -6,13 +6,12 @@ import {
   appSettings,
   disableSleepMode,
   enableSleepMode,
-  logEvent,
   toggleSleepMode,
   triggerSleepPreparation,
   updateAppSettings,
 } from "../foundation";
 import { logTurnedOffOpenVRDevices, turnOffOvrDevices } from "./device-manager";
-import { lighthouseDevices, setLighthousePowerState } from "./lighthouse";
+import { deviceNeedsIdentifier, enabledLighthouseDevices, setLighthousesPowerState } from "./lighthouse";
 import { openvrDevices } from "./openvr";
 import { runShutdownSequence } from "./shutdown-automations";
 
@@ -134,62 +133,22 @@ async function turnOffTrackersByHotkey(): Promise<void> {
   logTurnedOffOpenVRDevices(dispatched, "HOTKEY");
 }
 
-async function toggleLighthousesByHotkey(): Promise<void> {
-  const offState = appSettings().lighthousePowerOffState;
-  const devices = lighthouseDevices();
-  if (devices.some((d) => d.powerState === "standby" || d.powerState === "sleep")) {
-    const toPowerOn = devices.filter((d) => d.powerState !== "on" && d.powerState !== "booting");
-    if (toPowerOn.length === 0) return;
-    await Promise.all(toPowerOn.map((d) => setLighthousePowerState(d, "on")));
-    logEvent({
-      type: "lighthouseSetPowerState",
-      reason: "HOTKEY",
-      state: "on",
-      devices: "ALL",
-    });
-  } else if (
-    devices.length > 0 &&
-    devices.every((d) => d.powerState === "on" || d.powerState === "unknown")
-  ) {
-    const toPowerOff = devices.filter((d) => d.powerState !== "standby" && d.powerState !== "sleep");
-    if (toPowerOff.length === 0) return;
-    await Promise.all(toPowerOff.map((d) => setLighthousePowerState(d, offState)));
-    logEvent({
-      type: "lighthouseSetPowerState",
-      reason: "HOTKEY",
-      state: offState,
-      devices: "ALL",
-    });
+async function powerLighthousesByHotkey(action: "on" | "off" | "toggle"): Promise<void> {
+  const devices = enabledLighthouseDevices().filter((d) => !deviceNeedsIdentifier(d));
+  if (action === "toggle") {
+    if (devices.some((d) => d.powerState === "standby" || d.powerState === "sleep")) {
+      action = "on";
+    } else if (devices.every((d) => d.powerState === "on" || d.powerState === "unknown")) {
+      action = "off";
+    } else {
+      return;
+    }
   }
-}
-
-async function turnOnLighthousesByHotkey(): Promise<void> {
-  const targets = lighthouseDevices().filter(
-    (d) => d.powerState !== "on" && d.powerState !== "booting"
-  );
-  if (targets.length === 0) return;
-  await Promise.all(targets.map((d) => setLighthousePowerState(d, "on")));
-  logEvent({
-    type: "lighthouseSetPowerState",
-    reason: "HOTKEY",
-    state: "on",
-    devices: "ALL",
-  });
-}
-
-async function turnOffLighthousesByHotkey(): Promise<void> {
-  const offState = appSettings().lighthousePowerOffState;
-  const targets = lighthouseDevices().filter(
-    (d) => d.powerState !== "sleep" && d.powerState !== "standby"
-  );
-  if (targets.length === 0) return;
-  await Promise.all(targets.map((d) => setLighthousePowerState(d, offState)));
-  logEvent({
-    type: "lighthouseSetPowerState",
-    reason: "HOTKEY",
-    state: offState,
-    devices: "ALL",
-  });
+  const targets = action === "on"
+    ? devices.filter((d) => d.powerState !== "on" && d.powerState !== "booting")
+    : devices.filter((d) => d.powerState !== "sleep" && d.powerState !== "standby");
+  const state = action === "on" ? "on" : appSettings().lighthousePowerOffState;
+  await setLighthousesPowerState(targets, state, "HOTKEY");
 }
 
 export async function triggerHotkeyAction(hotkeyId: HotkeyId): Promise<void> {
@@ -224,13 +183,13 @@ export async function triggerHotkeyAction(hotkeyId: HotkeyId): Promise<void> {
       await turnOffTrackersByHotkey();
       break;
     case "HOTKEY_TOGGLE_LIGHTHOUSE_DEVICES":
-      await toggleLighthousesByHotkey();
+      await powerLighthousesByHotkey("toggle");
       break;
     case "HOTKEY_TURN_ON_LIGHTHOUSE_DEVICES":
-      await turnOnLighthousesByHotkey();
+      await powerLighthousesByHotkey("on");
       break;
     case "HOTKEY_TURN_OFF_LIGHTHOUSE_DEVICES":
-      await turnOffLighthousesByHotkey();
+      await powerLighthousesByHotkey("off");
       break;
   }
 }

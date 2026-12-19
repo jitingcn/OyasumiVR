@@ -106,6 +106,7 @@ import {
   steamFrameHeadsets,
   systemMicMuted,
   toggleSystemMicMute,
+  syncDisabledLighthouses,
   triggerHotkeyAction,
   turnOffDevices,
   unlockSteamAchievement,
@@ -308,6 +309,27 @@ describe("OpenVR + DeviceManager + Turn-off dispatch", () => {
 });
 
 describe("Power Automations", () => {
+  test("toggles only controllable base stations and records actual hotkey outcomes", async () => {
+    const off = makeLighthouse({ id: "off", powerState: "sleep" });
+    const calls: unknown[] = [];
+    setTestCommandHandler((command, args) => {
+      if (command === "lighthouse_get_devices") return [off, makeLighthouse()];
+      if (command === "lighthouse_set_device_power_state") {
+        calls.push([args?.deviceId, args?.powerState]);
+        emitTestCoreEvent("lighthouse-device-power-state-changed-event", args);
+      }
+      return null;
+    });
+    await initLighthouseService({ autoScan: false });
+    await syncDisabledLighthouses([off]);
+    updateAppSettings({ lighthousePowerOffState: "standby" });
+    await triggerHotkeyAction("HOTKEY_TOGGLE_LIGHTHOUSE_DEVICES");
+    await triggerHotkeyAction("HOTKEY_TURN_ON_LIGHTHOUSE_DEVICES");
+    expect(calls).toEqual([["LHB-12345678", "standby"], ["LHB-12345678", "on"]]);
+    const logs = eventLog().logs.filter((e) => e.type === "lighthouseSetPowerState");
+    expect(logs.map((e) => e.devices)).toEqual(["SINGLE", "SINGLE"]);
+  });
+
   test("requires observed BLE power and accepts V1 sleep for standby", async () => {
     const id = "LH-V1";
     setTestCommandHandler((command) => {
