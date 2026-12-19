@@ -600,15 +600,45 @@ _（\*）Tundra 定位器回報電池電量與充電狀態的速度較慢，可�
 
 ## 採用技術
 
-OyasumiVR 採用了以下技術：
+OyasumiVR 採用以下技術建構：
 
-- [Angular](https://angular.io/)（TypeScript、主要 UI 與嵌入介面 UI）
-- [Tauri](https://tauri.app/)（Rust、桌面應用程式框架）
-- [.NET](https://dotnet.microsoft.com/en-us/)（C#、嵌入介面）
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1`（TypeScript/TSX，桌面與 VR 疊加層介面）
+- [Rust](https://www.rust-lang.org/)（Edition 2024，核心邏輯、OpenVR 疊加層與輔助 sidecar）
+
+應用程式直接原生執行，不依賴 WebView2、Chromium 或 .NET。
 
 ## 開發
 
-請參閱我們的[開始開發 Wiki 頁面](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)，了解如何開始參與開發。
+開發需要 Rust `1.100.0`（見 `rust-toolchain.toml`）與 Native Shell（`nsh` `0.10.1`）。
+
+### 專案結構
+
+- `App.tsx`、`src/` — 桌面介面、功能服務、13 種語言國際化與設定遷移
+- `crates/oyasumi-core/` — Rust 核心邏輯（OpenVR、OSC、Lighthouse、Steam Frame、音訊/電源、設定儲存、VRChat 日誌、提權 sidecar gRPC）
+- `crates/oyasumi-vr-overlay/`、`crates/nsh-overlay/`、`crates/openvr-overlay/` — 同程序 VR 疊加層、離屏 NSH 轉譯、OpenVR 整合與疊加層介面（`crates/oyasumi-vr-overlay/ui/`）
+- `ext/oyasumi-native/` — 原生擴充，連結 TSX 與 `oyasumi-core`、`oyasumi-vr-overlay`
+- `src-elevated-sidecar/`、`src-privileged-launcher/`、`src-frame-helper/`、`src-shared-rust/`、`src-memory-watch/`、`tools/sign-elevated-sidecar/` — 獨立的輔助與提權 sidecar
+
+### 檢查與建置
+
+Linux 完整檢查：
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows 檢查、建置、測試與打包：
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+編輯 `assets/i18n/*.json` 後，執行 `python3 scripts/sync_locales.py` 重新產生 `src/i18n/catalogs.generated.ts`。多語言 README 原始檔位於 `docs/readmes/src/`。
 
 ## VRChat
 

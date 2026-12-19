@@ -215,23 +215,53 @@ OyasumiVR针对显卡的功耗限制功能只支持NVIDIA显卡。AMD用户必�
 亮度自动化
 
 {{BUILT_WITH_HEADER}}
-使用的技术和工具构建技术
+构建技术
 
 {{BUILT_WITH_BODY}}
-OyasumiVR的使用技术与工具包括：
+OyasumiVR 基于以下技术构建：
 
-- [Angular](https://angular.io/) (TypeScript, 界面主要组成部分和叠加层界面)
-- [Tauri](https://tauri.app/) (Rust, 桌面框架)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, 叠加层界面)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1`（TypeScript/TSX，桌面端与 VR 叠加层界面）
+- [Rust](https://www.rust-lang.org/)（Edition 2024，核心逻辑、OpenVR 叠加层与辅助 sidecar）
+
+应用直接原生运行，不依赖 WebView2、Chromium 或 .NET。
 
 {{DEVELOPMENT_HEADER}}
-开发开发相关
+开发
 
 {{DEVELOPMENT_BODY}}
-请查看wiki页面 [Start Development](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)了解更多信息。请参阅我们的 Wiki 页面：[开始开发](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)。
+开发需要 Rust `1.100.0`（见 `rust-toolchain.toml`）和 Native Shell（`nsh` `0.10.1`）。
+
+### 项目结构
+
+- `App.tsx`、`src/` — 桌面端界面、功能服务、13 种语言国际化与设置迁移
+- `crates/oyasumi-core/` — Rust 核心逻辑（OpenVR、OSC、Lighthouse、Steam Frame、音频/电源、设置存储、VRChat 日志、提权 sidecar gRPC）
+- `crates/oyasumi-vr-overlay/`、`crates/nsh-overlay/`、`crates/openvr-overlay/` — 进程内 VR 叠加层、离屏 NSH 渲染、OpenVR 接入及其界面（`crates/oyasumi-vr-overlay/ui/`）
+- `ext/oyasumi-native/` — 原生扩展，连接 TSX 与 `oyasumi-core`、`oyasumi-vr-overlay`
+- `src-elevated-sidecar/`、`src-privileged-launcher/`、`src-frame-helper/`、`src-shared-rust/`、`src-memory-watch/`、`tools/sign-elevated-sidecar/` — 独立的辅助与提权 sidecar
+
+### 检查与构建
+
+Linux 完整检查：
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows 检查、构建、测试与打包：
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+编辑 `assets/i18n/*.json` 后，运行 `python3 scripts/sync_locales.py` 重新生成 `src/i18n/catalogs.generated.ts`。多语言 README 源文件位于 `docs/readmes/src/`。
 
 {{VRCHAT_HEADER}}
-VRChatVRChat
+VRChat
 
 {{VRCHAT_BODY}}
 OyasumiVR的某些功能需要你使用你的VRChat账户登录才能工作。（例如状态自动化）

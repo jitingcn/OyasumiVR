@@ -600,15 +600,45 @@ _(\*) Tundra трекеры имеют большую задержу отчет�
 
 ## ПО использованное при разработке
 
-OyasumiVR's был сделан при помощи:
+OyasumiVR создан при помощи:
 
-- [Angular](https://angular.io/) (TypeScript, Основной интерфейс и интерфейс оверлея)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, Оверлей)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, интерфейс приложения и VR-оверлея)
+- [Rust](https://www.rust-lang.org/) (Edition 2024, основная логика, OpenVR-оверлей и вспомогательные sidecar)
+
+Работает нативно, без WebView2, Chromium и .NET.
 
 ## Разработка
 
-Обратите внимание на вики страницу по [Началу Разработки](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development).
+Требуются Rust `1.100.0` (указан в `rust-toolchain.toml`) и Native Shell (`nsh` `0.10.1`).
+
+### Структура проекта
+
+- `App.tsx`, `src/` — десктопный интерфейс, сервисы, локализация на 13 языков и миграции настроек
+- `crates/oyasumi-core/` — ядро на Rust (OpenVR, OSC, Lighthouse, Steam Frame, звук/питание, хранение настроек, логи VRChat, gRPC привилегированного sidecar)
+- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — встроенный VR-оверлей, офскрин-рендеринг NSH, интеграция OpenVR и интерфейс оверлея (`crates/oyasumi-vr-overlay/ui/`)
+- `ext/oyasumi-native/` — нативный мост NSH между TSX, `oyasumi-core` и `oyasumi-vr-overlay`
+- `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — отдельные вспомогательные и привилегированные sidecar
+
+### Проверки и сборка
+
+Linux (полная проверка):
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows (проверка, сборка, тесты и упаковка):
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+После правок в `assets/i18n/*.json` запустите `python3 scripts/sync_locales.py`, чтобы обновить `src/i18n/catalogs.generated.ts`. Исходники локализованных README находятся в `docs/readmes/src/`.
 
 ## VRChat
 

@@ -599,14 +599,43 @@ _(\*) หมายเหตุ: Tundra Trackers มีการรายงา�
 
 OyasumiVR ถูกพัฒนาโดยใช้เทคโนโลยี:
 
-- [Angular](https://angular.io/) (TypeScript, UI หลัก)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [SvelteKit](https://kit.svelte.dev/) (TypeScript, UI หน้า Overlay)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, ระบบเบื้องหลัง Overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, UI เดสก์ท็อปและ VR overlay)
+- [Rust](https://www.rust-lang.org/) (Edition 2024, โค้ดหลัก, OpenVR overlay และ sidecar เสริม)
+
+ทำงานแบบเนทีฟโดยไม่ใช้ WebView2, Chromium หรือ .NET
 
 ## การพัฒนา
 
-โปรดดูที่หน้า Wiki ของเราในหัวข้อ [Starting Development](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)
+ต้องใช้ Rust `1.100.0` (กำหนดไว้ใน `rust-toolchain.toml`) และ Native Shell (`nsh` `0.10.1`)
+
+### โครงสร้างโปรเจกต์
+
+- `App.tsx`, `src/` — UI เดสก์ท็อป, เซอร์วิส, การแปล 13 ภาษา และการย้ายข้อมูลการตั้งค่า
+- `crates/oyasumi-core/` — แบ็กเอนด์ Rust (OpenVR, OSC, Lighthouse, Steam Frame, เสียง/พลังงาน, การจัดเก็บการตั้งค่า, ล็อก VRChat, gRPC ของ sidecar สิทธิ์สูง)
+- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — VR overlay ในโปรเซส, การเรนเดอร์ NSH แบบ offscreen, OpenVR และ UI ของ overlay (`crates/oyasumi-vr-overlay/ui/`)
+- `ext/oyasumi-native/` — บริดจ์ NSH แบบเนทีฟเชื่อม TSX กับ `oyasumi-core` และ `oyasumi-vr-overlay`
+- `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — helper และ sidecar แยกต่างหาก
+
+### การตรวจสอบและบิลด์
+
+Linux (ตรวจสอบทั้งหมด):
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows (ตรวจสอบ บิลด์ ทดสอบ และแพ็กเกจ):
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+หลังแก้ไข `assets/i18n/*.json` ให้รัน `python3 scripts/sync_locales.py` เพื่อสร้าง `src/i18n/catalogs.generated.ts` ใหม่ ต้นฉบับ README หลายภาษาอยู่ที่ `docs/readmes/src/`
 
 ## VRChat
 

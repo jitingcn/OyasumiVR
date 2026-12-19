@@ -599,15 +599,45 @@ Controlling the color temperature of the VR headset's display is currently suppo
 
 ## 기반 기술
 
-OyasumiVR은 다음을 기반으로 만들어졌어요:
+OyasumiVR은 다음으로 만들어졌습니다:
 
-- [Angular](https://angular.io/) (TypeScript, Main UI & Overlay UI)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, Overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, 데스크톱 및 VR 오버레이 UI)
+- [Rust](https://www.rust-lang.org/) (Edition 2024, 핵심 로직, OpenVR 오버레이, 보조 sidecar)
+
+WebView2, Chromium, .NET 없이 네이티브로 실행됩니다.
 
 ## 개발
 
-[개발 시작](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)의 위키 페이지를 참조해주세요.
+개발에는 Rust `1.100.0`(`rust-toolchain.toml` 지정)과 Native Shell(`nsh` `0.10.1`)이 필요합니다.
+
+### 프로젝트 구조
+
+- `App.tsx`, `src/` — 데스크톱 UI, 기능 서비스, 13개 언어 i18n, 설정 마이그레이션
+- `crates/oyasumi-core/` — Rust 핵심 로직 (OpenVR, OSC, Lighthouse, Steam Frame, 오디오/전원, 설정 저장, VRChat 로그, 권한 상승 sidecar gRPC)
+- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — 인프로세스 VR 오버레이, 오프스크린 NSH 렌더링, OpenVR 연동, 오버레이 UI (`crates/oyasumi-vr-overlay/ui/`)
+- `ext/oyasumi-native/` — TSX와 `oyasumi-core`, `oyasumi-vr-overlay`를 연결하는 네이티브 확장
+- `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — 독립 보조 및 권한 상승 sidecar
+
+### 검사 및 빌드
+
+Linux (전체 검사):
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows (검사, 빌드, 테스트, 패키징):
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+`assets/i18n/*.json`을 수정한 뒤 `python3 scripts/sync_locales.py`를 실행하면 `src/i18n/catalogs.generated.ts`가 재생성됩니다. 다국어 README 원본은 `docs/readmes/src/`에 있습니다.
 
 ## VRChat
 

@@ -230,17 +230,47 @@ Otomatisasi Kecerahan
 Pembuatan
 
 {{BUILT_WITH_BODY}}
-OyasumiVR telah dibuat dengan:
+OyasumiVR dibuat dengan:
 
-- [Angular](https://angular.io/) (TypeScript, Main UI & Overlay UI)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, Overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, UI desktop & overlay VR)
+- [Rust](https://www.rust-lang.org/) (Edition 2024, logika inti, overlay OpenVR, dan sidecar pendukung)
+
+Berjalan secara native tanpa WebView2, Chromium, atau .NET.
 
 {{DEVELOPMENT_HEADER}}
 Pengembangan
 
 {{DEVELOPMENT_BODY}}
-Silakan lihat halaman wiki kami di [Memulai Pengembangan](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development).
+Membutuhkan Rust `1.100.0` (ditentukan di `rust-toolchain.toml`) dan Native Shell (`nsh` `0.10.1`).
+
+### Struktur Proyek
+
+- `App.tsx`, `src/` — UI desktop, layanan fitur, i18n 13 bahasa, dan migrasi pengaturan
+- `crates/oyasumi-core/` — Backend Rust (OpenVR, OSC, Lighthouse, Steam Frame, audio/daya, penyimpanan pengaturan, log VRChat, gRPC sidecar elevated)
+- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — Overlay VR in-process, renderer NSH offscreen, integrasi OpenVR, dan UI overlay (`crates/oyasumi-vr-overlay/ui/`)
+- `ext/oyasumi-native/` — Bridge NSH native yang menghubungkan TSX ke `oyasumi-core` dan `oyasumi-vr-overlay`
+- `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — Crate helper dan sidecar terpisah
+
+### Pemeriksaan & Build
+
+Linux (pemeriksaan penuh):
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows (periksa, build, tes, dan paket):
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+Setelah mengedit `assets/i18n/*.json`, jalankan `python3 scripts/sync_locales.py` untuk memperbarui `src/i18n/catalogs.generated.ts`. Sumber README multibahasa ada di `docs/readmes/src/`.
 
 {{VRCHAT_HEADER}}
 VRChat

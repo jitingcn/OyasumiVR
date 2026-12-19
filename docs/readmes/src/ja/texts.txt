@@ -269,17 +269,47 @@ HMDのハードウェア輝度のコントロールはValve IndexとBigscreen Be
 ビルド
 
 {{BUILT_WITH_BODY}}
-OyasumiVRは以下により構築されています。
+OyasumiVRは以下で構築されています。
 
-- [Angular](https://angular.io/) (TypeScript, Main UI & Overlay UI)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, Overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1`（TypeScript/TSX、デスクトップ・VR オーバーレイ UI）
+- [Rust](https://www.rust-lang.org/)（Edition 2024、コア処理、OpenVR オーバーレイ、補助 sidecar）
+
+WebView2、Chromium、.NET を使わずにネイティブ動作します。
 
 {{DEVELOPMENT_HEADER}}
 開発
 
 {{DEVELOPMENT_BODY}}
-Wikiの[Starting Development](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development)をご覧ください。
+開発には Rust `1.100.0`（`rust-toolchain.toml` で指定）と Native Shell（`nsh` `0.10.1`）が必要です。
+
+### プロジェクト構成
+
+- `App.tsx`、`src/` — デスクトップ UI、各種サービス、13 言語の翻訳、設定マイグレーション
+- `crates/oyasumi-core/` — Rust コア処理（OpenVR、OSC、Lighthouse、Steam Frame、オーディオ/電源、設定ストレージ、VRChat ログ、昇格 sidecar gRPC）
+- `crates/oyasumi-vr-overlay/`、`crates/nsh-overlay/`、`crates/openvr-overlay/` — インプロセス VR オーバーレイ、オフスクリーン NSH 描画、OpenVR 連携、オーバーレイ UI（`crates/oyasumi-vr-overlay/ui/`）
+- `ext/oyasumi-native/` — TSX と `oyasumi-core` / `oyasumi-vr-overlay` をつなぐネイティブ拡張
+- `src-elevated-sidecar/`、`src-privileged-launcher/`、`src-frame-helper/`、`src-shared-rust/`、`src-memory-watch/`、`tools/sign-elevated-sidecar/` — 独立した補助・昇格 sidecar
+
+### 検証・ビルド
+
+Linux（一括チェック）:
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows（チェック・ビルド・テスト・パッケージ作成）:
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+`assets/i18n/*.json` を編集したら、`python3 scripts/sync_locales.py` で `src/i18n/catalogs.generated.ts` を再生成します。各言語の README ソースは `docs/readmes/src/` にあります。
 
 {{VRCHAT_HEADER}}
 VRChat

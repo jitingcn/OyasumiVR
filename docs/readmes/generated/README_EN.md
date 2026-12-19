@@ -599,15 +599,45 @@ Controlling the color temperature of the VR headset's display is currently suppo
 
 ## Built With
 
-OyasumiVR's has been built with:
+OyasumiVR is built with:
 
-- [Angular](https://angular.io/) (TypeScript, Main UI & Overlay UI)
-- [Tauri](https://tauri.app/) (Rust, Desktop Framework)
-- [.NET](https://dotnet.microsoft.com/en-us/) (C#, Overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, desktop and VR overlay UI)
+- [Rust](https://www.rust-lang.org/) (Edition 2024, core logic, OpenVR overlay, and helper sidecars)
+
+It runs natively without WebView2, Chromium, or .NET.
 
 ## Development
 
-Please see our wiki page on [Starting Development](https://github.com/Raphiiko/OyasumiVR/wiki/Starting-Development).
+Requires Rust `1.100.0` (pinned in `rust-toolchain.toml`) and Native Shell (`nsh` `0.10.1`).
+
+### Project Layout
+
+- `App.tsx`, `src/` — Desktop UI, services, 13-locale i18n, and settings migrations
+- `crates/oyasumi-core/` — Core Rust backend (OpenVR, OSC, Lighthouse, Steam Frame, audio/power, settings storage, VRChat logs, elevated sidecar gRPC)
+- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — In-process VR overlay, offscreen NSH renderer, OpenVR host, and overlay UI (`crates/oyasumi-vr-overlay/ui/`)
+- `ext/oyasumi-native/` — Native NSH bridge connecting TSX to `oyasumi-core` and `oyasumi-vr-overlay`
+- `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — Standalone helper and elevated sidecar crates
+
+### Checks & Builds
+
+Linux (full check):
+
+```bash
+bash scripts/verify.sh --all
+```
+
+Windows (check, build, test, and package):
+
+```powershell
+cargo.exe check --workspace --all-targets
+cargo.exe test --workspace
+nsh.exe check .
+nsh.exe build .
+nsh.exe test .
+pwsh -File scripts/package-windows.ps1
+```
+
+After editing `assets/i18n/*.json`, run `python3 scripts/sync_locales.py` to regenerate `src/i18n/catalogs.generated.ts`. Localized README sources live in `docs/readmes/src/`.
 
 ## VRChat
 
