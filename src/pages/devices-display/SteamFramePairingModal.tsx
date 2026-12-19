@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, Image, openUrl, signal, Text, View, type ImageAsset } from "nsh";
+import { Clipboard, computed, Image, openUrl, Text, View, type ImageAsset } from "nsh";
 import approvalPendingSvg from "../../../assets/images/steam-frame-pairing/approval-pending.svg";
 import devicesSvg from "../../../assets/images/steam-frame-pairing/devices.svg";
 import notFoundSvg from "../../../assets/images/steam-frame-pairing/not-found.svg";
@@ -9,42 +9,12 @@ import settingsSvg from "../../../assets/images/steam-frame-pairing/settings.svg
 import setupInterruptedSvg from "../../../assets/images/steam-frame-pairing/setup-interrupted.svg";
 import setupRunningSvg from "../../../assets/images/steam-frame-pairing/setup-running.svg";
 import { t } from "../../i18n";
-import {
-  STEAM_FRAME_UNINSTALL_COMMAND,
-  type Candidate,
-  type DMKnownDevice,
-  type ProbeOutcome,
-  type RegisterOutcome,
-  type SteamFramePage,
-  type SteamFramePairing,
-  type SteamFrameSetupStage,
-} from "../../models";
-import {
-  addSteamFramePairing,
-  checkSteamFrameSshAccess,
-  createSteamFramePairingKeys,
-  discoverSteamFrameHeadsets,
-  getSteamFramePairingForDevice,
-  getSteamFrameSshUser,
-  onSteamFrameSetupStage,
-  removeSteamFrameAccess,
-  removeSteamFramePairing,
-  requestSteamFrameApproval,
-  setUpSteamFrameHelper,
-  showToast,
-  steamFrameAccessOf,
-  steamFrameIdentityOf,
-  syncSteamFrameConnections,
-  updateSteamFramePairing,
-} from "../../services";
+import { STEAM_FRAME_UNINSTALL_COMMAND, type SteamFramePage, type SteamFrameSetupStage } from "../../models";
+import { showToast } from "../../services";
+import { steamFrameEnrollment as enrollment } from "../../services/hardware-system/steam-frame-enrollment";
 import { isValidHostname, isValidIPv4, isValidIPv6 } from "../../utils/regex-utils";
 import { Alert, Button, Dialog, Field, Icon, Input, Spinner } from "../../ui";
 import { stripHtmlTags } from "./shared";
-
-export interface SteamFramePairingModalProps {
-  device: DMKnownDevice | null;
-  onClose: () => void;
-}
 
 const STEP_LABELS = [
   "before",
@@ -107,483 +77,32 @@ const BACK_PAGE: Partial<Record<SteamFramePage, SteamFramePage>> = {
 const UNINSTALL_GUIDE_URL =
   "https://raphii.co/oyasumivr/hidden/troubleshooting/steam-frame-uninstall/";
 
-function makeId(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-/** Guided multi-step Steam Frame pairing wizard wired to `onSteamFrameSetupStage` and native SSH/helper commands. */
-export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
-  const page = signal<SteamFramePage>("intro");
-  const busy = signal(false);
-  const candidates = signal<Candidate[]>([]);
-  const selectedIndex = signal(0);
-  const manualAddress = signal<string | undefined>(undefined);
-  const addressInput = signal("");
-  const stage = signal<SteamFrameSetupStage>("verify");
-  const errorKey = signal<string | undefined>(undefined);
-
-  let cancelRequested = false;
-  let searchSeq = 0;
-  let activeSetupAttemptId: string | undefined;
-
-  const isOpen = computed(() => props.device !== null);
-  const currentPairing = computed<SteamFramePairing | undefined>(() => {
-    const d = props.device;
-    return d ? getSteamFramePairingForDevice(d.id) : undefined;
-  });
-
+export function SteamFramePairingModal() {
+  const { flow, go, discover, close: closeWizard, cancel: handleCancel, leaveCleanup } = enrollment;
+  const page = computed(() => flow()?.page ?? "intro");
+  const busy = computed(() => flow()?.busy ?? false);
+  const candidates = computed(() => flow()?.candidates ?? []);
+  const manualAddress = computed(() => flow()?.manualAddress ?? "");
+  const errorKey = computed(() => flow()?.error);
   const stepIndex = computed(() =>
-    page() === "setupFailed" && !currentPairing()?.hostKeyPin
+    page() === "setupFailed" && !enrollment.currentPairing()?.hostKeyPin
       ? STEP_OF_PAGE.awaiting
       : STEP_OF_PAGE[page()]
   );
 
   const illustration = computed(() => PAGE_ILLUSTRATIONS[page()]);
   const backTarget = computed(() => (busy() ? undefined : BACK_PAGE[page()]));
-  const stageIndex = computed(() => SETUP_STAGES.indexOf(stage()));
+  const stageIndex = computed(() => SETUP_STAGES.indexOf(flow()?.stage ?? "verify"));
   const canCancelPairing = computed(
     () => !["success", "cancelling", "cleanupFailed", "setupFailed"].includes(page())
   );
   const validAddress = computed(() => {
-    const raw = addressInput().trim();
+    const raw = manualAddress().trim();
     return isValidIPv4(raw) || isValidIPv6(raw) || isValidHostname(raw);
   });
 
-  const resetState = () => {
-    cancelRequested = false;
-    searchSeq += 1;
-    activeSetupAttemptId = undefined;
-    page.set("intro");
-    busy.set(false);
-    candidates.set([]);
-    selectedIndex.set(0);
-    manualAddress.set(undefined);
-    addressInput.set("");
-    stage.set("verify");
-    errorKey.set(undefined);
-  };
-
-  // Subscribe to native helper setup stage progress events while open.
-  effect(() => {
-    if (!isOpen()) return;
-    const unsub = onSteamFrameSetupStage((event) => {
-      if (event.attemptId !== activeSetupAttemptId) return;
-      stage.set(event.stage);
-    });
-    cleanup(() => unsub());
-  });
-
-  const go = (target: SteamFramePage) => {
-    searchSeq += 1;
-    page.set(target);
-    errorKey.set(undefined);
-    busy.set(false);
-  };
-
-  const closeWizard = () => {
-    if (!busy()) {
-      resetState();
-    }
-    props.onClose();
-  };
-
-  const probeAccess = (pairing: SteamFramePairing): Promise<ProbeOutcome> =>
-    checkSteamFrameSshAccess(steamFrameAccessOf(pairing));
-
-  const probeUntilReady = async (pairing: SteamFramePairing): Promise<ProbeOutcome> => {
-    let probe = await probeAccess(pairing);
-    for (
-      let attempt = 1;
-      attempt < 6 && probe.status !== "ok" && probe.status !== "hostKeyChanged";
-      attempt += 1
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      probe = await probeAccess(pairing);
-    }
-    return probe;
-  };
-
-  const cleanupRemote = async (
-    pairing: SteamFramePairing,
-    mode: "unused" | "uninstall"
-  ): Promise<{ status: string }> => {
-    const outcome = await removeSteamFrameAccess({
-      access: steamFrameAccessOf(pairing),
-      pcId: pairing.id,
-      publicKey: pairing.publicKey,
-      mode,
-    });
-    if (outcome && typeof outcome === "object" && "status" in outcome) {
-      return { status: String((outcome as { status: unknown }).status) };
-    }
-    return { status: "done" };
-  };
-
-  const removeAttempt = async (initialPairing: SteamFramePairing): Promise<boolean> => {
-    let pairing = initialPairing;
-    if (!pairing.hostKeyPin && pairing.mayBeApproved) {
-      const probe = await probeUntilReady(pairing);
-      if (probe.status === "ok") {
-        const updated = await updateSteamFramePairing(pairing.deviceId, {
-          hostKeyPin: probe.hostKeyPin,
-        });
-        if (updated) pairing = updated;
-      } else if (probe.status !== "rejected") {
-        return false;
-      }
-    }
-
-    if (pairing.hostKeyPin) {
-      const outcome = await cleanupRemote(pairing, "unused");
-      if (outcome.status !== "done" && outcome.status !== "rejected") {
-        return false;
-      }
-    }
-
-    try {
-      await removeSteamFramePairing(pairing.deviceId);
-    } catch {
-      // Headset is already clean; ignore local removal failure.
-    }
-    return true;
-  };
-
-  const finishCancel = async () => {
-    cancelRequested = false;
-    const pairing = currentPairing();
-    if (!pairing || pairing.complete) {
-      resetState();
-      props.onClose();
-      return;
-    }
-
-    page.set("cancelling");
-    errorKey.set(undefined);
-    busy.set(true);
-    let removed = false;
-    try {
-      removed = await removeAttempt(pairing);
-    } catch {
-      removed = false;
-    }
-    if (removed) {
-      resetState();
-      props.onClose();
-    } else {
-      page.set("cleanupFailed");
-      busy.set(false);
-    }
-  };
-
-  const stopForCancel = (): boolean => {
-    if (!cancelRequested) return false;
-    void finishCancel();
-    return true;
-  };
-
-  const handleCancel = async () => {
-    if (busy()) {
-      cancelRequested = true;
-      page.set("cancelling");
-      errorKey.set(undefined);
-      return;
-    }
-    await finishCancel();
-  };
-
-  const leaveCleanup = async () => {
-    const pairing = currentPairing();
-    if (pairing && !pairing.complete) {
-      await removeSteamFramePairing(pairing.deviceId).catch(() => {});
-    }
-    resetState();
-    props.onClose();
-  };
-
-  const discover = async () => {
-    const seq = ++searchSeq;
-    page.set("search");
-    manualAddress.set(undefined);
-    errorKey.set(undefined);
-    busy.set(true);
-    try {
-      const list = await discoverSteamFrameHeadsets();
-      if (stopForCancel() || seq !== searchSeq) return;
-      candidates.set(list);
-      selectedIndex.set(0);
-      busy.set(false);
-      page.set(list.length > 0 ? "found" : "notfound");
-    } catch {
-      if (stopForCancel() || seq !== searchSeq) return;
-      busy.set(false);
-      page.set("notfound");
-    }
-  };
-
-  const connectManual = async () => {
-    if (!validAddress()) return;
-    const addr = addressInput().trim();
-    const seq = ++searchSeq;
-    page.set("search");
-    manualAddress.set(addr);
-    errorKey.set(undefined);
-    busy.set(true);
-    try {
-      const user = await getSteamFrameSshUser(addr);
-      if (stopForCancel() || seq !== searchSeq) return;
-      candidates.set(user ? [{ name: addr, address: addr }] : []);
-      selectedIndex.set(0);
-      busy.set(false);
-      page.set(user ? "found" : "notfound");
-    } catch {
-      if (stopForCancel() || seq !== searchSeq) return;
-      busy.set(false);
-      page.set("notfound");
-    }
-  };
-
-  const runSetup = async () => {
-    const dev = props.device;
-    const pairing = currentPairing();
-    if (!dev || !pairing) return;
-    const identity = steamFrameIdentityOf(dev);
-    if (!identity) return;
-
-    if (!pairing.hostKeyPin) {
-      await register();
-      return;
-    }
-
-    activeSetupAttemptId = makeId("setup");
-    page.set("setup");
-    stage.set("verify");
-    errorKey.set(undefined);
-    busy.set(true);
-    try {
-      const result = await setUpSteamFrameHelper({
-        attemptId: activeSetupAttemptId,
-        access: steamFrameAccessOf(pairing),
-        pcId: pairing.id,
-        token: pairing.token,
-        publicKey: pairing.publicKey,
-        identity,
-      });
-      if (cancelRequested) {
-        await finishCancel();
-        return;
-      }
-
-      switch (result.status) {
-        case "complete":
-          await updateSteamFramePairing(pairing.deviceId, {
-            complete: true,
-            certPin: result.certPin,
-            port: result.port,
-            helperVersion: result.helperVersion,
-          });
-          await syncSteamFrameConnections().catch(() => {});
-          cancelRequested = false;
-          busy.set(false);
-          page.set("success");
-          return;
-        case "wrongDevice": {
-          page.set("wrongDevice");
-          const outcome = await cleanupRemote(pairing, "unused").catch(() => ({
-            status: "failed",
-          }));
-          await removeSteamFramePairing(pairing.deviceId).catch(() => {});
-          cancelRequested = false;
-          busy.set(false);
-          errorKey.set(
-            outcome.status === "done" || outcome.status === "rejected"
-              ? undefined
-              : "wrongDeviceAccessLeft"
-          );
-          return;
-        }
-        case "needsAppUpdate":
-          busy.set(false);
-          page.set("needsUpdate");
-          return;
-        case "identityMissing":
-          busy.set(false);
-          errorKey.set("identityMissing");
-          page.set("setupFailed");
-          return;
-        case "unreachable":
-          busy.set(false);
-          errorKey.set("offline");
-          page.set("setupFailed");
-          return;
-        default:
-          busy.set(false);
-          errorKey.set("setupFailed");
-          page.set("setupFailed");
-      }
-    } catch {
-      if (stopForCancel()) return;
-      busy.set(false);
-      errorKey.set("setupFailed");
-      page.set("setupFailed");
-    }
-  };
-
-  const approved = async (hostKeyPin: string) => {
-    const pairing = currentPairing();
-    if (!pairing) return;
-    await updateSteamFramePairing(pairing.deviceId, { hostKeyPin });
-    await runSetup();
-  };
-
-  const confirmAccess = async () => {
-    page.set("request");
-    busy.set(true);
-    const pairing = currentPairing();
-    if (!pairing) return;
-    const probe = await probeUntilReady(pairing);
-    if (probe.status === "ok") {
-      if (cancelRequested) {
-        await updateSteamFramePairing(pairing.deviceId, { hostKeyPin: probe.hostKeyPin });
-        await finishCancel();
-        return;
-      }
-      await approved(probe.hostKeyPin);
-      return;
-    }
-    if (stopForCancel()) return;
-    if (probe.status === "hostKeyChanged") {
-      busy.set(false);
-      errorKey.set("setupFailed");
-      page.set("setupFailed");
-      return;
-    }
-    busy.set(false);
-    page.set("uncertain");
-  };
-
-  const register = async () => {
-    const pairing = currentPairing();
-    if (!pairing) return;
-
-    page.set("request");
-    errorKey.set(undefined);
-    busy.set(true);
-    try {
-      const probe = await probeAccess(pairing);
-      if (stopForCancel()) return;
-      if (probe.status === "ok") {
-        await approved(probe.hostKeyPin);
-        return;
-      }
-      if (probe.status === "hostKeyChanged") {
-        busy.set(false);
-        errorKey.set("setupFailed");
-        page.set("setupFailed");
-        return;
-      }
-
-      page.set("awaiting");
-      const prevMayBeApproved = Boolean(pairing.mayBeApproved);
-      try {
-        await updateSteamFramePairing(pairing.deviceId, { mayBeApproved: true });
-      } catch {
-        if (stopForCancel()) return;
-        busy.set(false);
-        errorKey.set("persistence");
-        page.set("found");
-        return;
-      }
-      if (stopForCancel()) return;
-
-      const outcome: RegisterOutcome = await requestSteamFrameApproval(
-        pairing.address,
-        pairing.publicKey
-      );
-      if (outcome === "registered" || outcome === "lost" || outcome === "failed") {
-        if (cancelRequested) {
-          await finishCancel();
-          return;
-        }
-        await confirmAccess();
-        return;
-      }
-
-      await updateSteamFramePairing(pairing.deviceId, { mayBeApproved: prevMayBeApproved });
-      if (stopForCancel()) return;
-      const pages: Partial<Record<RegisterOutcome, SteamFramePage>> = {
-        declined: "declined",
-        timeout: "timeout",
-        notReady: "notready",
-        unreachable: "notfound",
-      };
-      busy.set(false);
-      page.set(pages[outcome] ?? "uncertain");
-    } catch {
-      if (stopForCancel()) return;
-      busy.set(false);
-      errorKey.set("persistence");
-    }
-  };
-
-  const pairSelected = async () => {
-    const dev = props.device;
-    const candidate = candidates()[selectedIndex()];
-    if (!dev || !candidate) return;
-    const identity = steamFrameIdentityOf(dev);
-    if (!identity) return;
-
-    page.set("request");
-    errorKey.set(undefined);
-    busy.set(true);
-    try {
-      const user = await getSteamFrameSshUser(candidate.address);
-      if (stopForCancel()) return;
-      if (!user) {
-        busy.set(false);
-        page.set("notfound");
-        return;
-      }
-
-      const existing = getSteamFramePairingForDevice(dev.id);
-      if (existing && !existing.complete) {
-        await updateSteamFramePairing(dev.id, { address: candidate.address, user });
-      } else {
-        let keys;
-        try {
-          keys = await createSteamFramePairingKeys();
-        } catch {
-          if (stopForCancel()) return;
-          busy.set(false);
-          errorKey.set("keys");
-          page.set("found");
-          return;
-        }
-        const newPairing: SteamFramePairing = {
-          id: existing?.id ?? makeId("pc"),
-          deviceId: dev.id,
-          identity,
-          address: candidate.address,
-          user,
-          privateKey: keys.privateKey,
-          publicKey: keys.publicKey,
-          token: keys.token,
-          complete: false,
-        };
-        await addSteamFramePairing(newPairing);
-        await syncSteamFrameConnections().catch(() => {});
-      }
-
-      if (stopForCancel()) return;
-      await register();
-    } catch {
-      if (stopForCancel()) return;
-      busy.set(false);
-      errorKey.set("persistence");
-      page.set("found");
-    }
+  const connectManual = () => {
+    if (validAddress()) return discover(manualAddress().trim());
   };
 
   const copyUninstallCommand = async () => {
@@ -629,11 +148,10 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
   return (
     <Dialog
       testID="steam-frame-pairing-modal"
-      open={isOpen()}
+      open={enrollment.visible()}
       size="xl"
       closeOnEscape={false}
       closeOnBackdropPress={false}
-      onOpen={resetState}
       onOpenChange={(e) => {
         if (!e.open && !busy()) {
           closeWizard();
@@ -765,13 +283,13 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                 <View class="gap-2" testID="sf-pairing-candidates">
                   <Each of={candidates()} key={(cand) => cand.address}>
                     {(cand, idx) => {
-                      const isSel = () => selectedIndex() === idx();
+                      const isSel = () => flow()?.selected === idx();
                       return (
                         <Button
                           testID={`sf-pairing-candidate-${idx()}`}
                           variant={isSel() ? "outline" : "secondary"}
                           fullWidth
-                          onPress={() => selectedIndex.set(idx())}
+                          onPress={() => enrollment.select(idx())}
                           class="justify-start px-3 py-2.5"
                         >
                           <If when={candidates().length > 1}>
@@ -812,8 +330,8 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                     maxLength={253}
                     placeholder="192.168.1.42"
                     accessibilityLabel={t("steamFrame.pages.manual.label")}
-                    value={addressInput()}
-                    onChange={(e) => addressInput.set(e.value)}
+                    value={manualAddress()}
+                    onChange={(e) => enrollment.setAddress(e.value)}
                     onSubmit={() => {
                       void connectManual();
                     }}
@@ -955,6 +473,7 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
           <View class="flex-row flex-wrap items-center gap-2">
             <If when={busy() && page() !== "cancelling"}>
               <Button
+                testID="sf-pairing-close-for-now-btn"
                 variant="secondary"
                 label={t("steamFrame.actions.closeForNow")}
                 onPress={closeWizard}
@@ -1020,7 +539,7 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                     : "steamFrame.actions.yesPair"
                 )}
                 onPress={() => {
-                  void pairSelected();
+                  void enrollment.pair("pair");
                 }}
               />
             </If>
@@ -1057,7 +576,7 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                 variant="primary"
                 label={t("steamFrame.actions.tryAgain")}
                 onPress={() => {
-                  void register();
+                  void enrollment.pair("register");
                 }}
               />
             </If>
@@ -1067,7 +586,7 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                 variant="primary"
                 label={t("steamFrame.actions.sendAgain")}
                 onPress={() => {
-                  void register();
+                  void enrollment.pair("register");
                 }}
               />
             </If>
@@ -1101,7 +620,7 @@ export function SteamFramePairingModal(props: SteamFramePairingModalProps) {
                 variant="primary"
                 label={t("steamFrame.actions.retry")}
                 onPress={() => {
-                  void runSetup();
+                  void enrollment.pair("retry");
                 }}
               />
             </If>

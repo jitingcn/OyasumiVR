@@ -72,6 +72,7 @@ import {
   type SteamFramePill,
   type SteamFrameRowAction,
 } from "./shared";
+import { steamFrameEnrollment } from "../../services/hardware-system/steam-frame-enrollment";
 import { SteamFramePairingModal } from "./SteamFramePairingModal";
 
 export interface DeviceManagerPageProps {
@@ -323,6 +324,7 @@ function DeviceRow(props: DeviceRowProps) {
           <If when={!isActive()}>
             <IconButton
               testID={`dm-forget-${safeId()}`}
+              disabled={steamFrameEnrollment.flow()?.deviceId === props.device.id && steamFrameEnrollment.flow()?.busy}
               icon="delete"
               size="sm"
               variant="ghost"
@@ -348,7 +350,6 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
   const forgetTarget = signal<DMKnownDevice | null>(null);
   const forceOnTarget = signal<{ device: DMKnownDevice; lighthouse: LighthouseDevice } | null>(null);
   const v1WizardTarget = signal<LighthouseDevice | null>(null);
-  const sfPairingDevice = signal<DMKnownDevice | null>(null);
   const sfStatusDetail = signal<{
     device: DMKnownDevice;
     pill: SteamFramePill;
@@ -441,7 +442,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     switch (action) {
       case "pair":
       case "pairAgain":
-        sfPairingDevice.set(device);
+        steamFrameEnrollment.open(device);
         break;
       case "retryUpdate":
         if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});
@@ -909,10 +910,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
       />
 
       {/* Steam Frame Pairing Modal */}
-      <SteamFramePairingModal
-        device={sfPairingDevice()}
-        onClose={() => sfPairingDevice.set(null)}
-      />
+      <SteamFramePairingModal />
     </Pane>
   );
 }

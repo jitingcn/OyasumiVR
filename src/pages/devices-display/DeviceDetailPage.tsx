@@ -81,6 +81,7 @@ import {
   type SteamFramePill,
   type SteamFrameRowAction,
 } from "./shared";
+import { steamFrameEnrollment } from "../../services/hardware-system/steam-frame-enrollment";
 import { SteamFramePairingModal } from "./SteamFramePairingModal";
 import { SteamFrameUnpairModal } from "./SteamFrameUnpairModal";
 
@@ -139,7 +140,6 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
   // Modal states
   const forceOnTarget = signal<{ device: DMKnownDevice; lighthouse: LighthouseDevice } | null>(null);
   const v1WizardTarget = signal<LighthouseDevice | null>(null);
-  const sfPairingOpen = signal(false);
   const sfUnpairOpen = signal(false);
   const sfStatusDetail = signal<{
     device: DMKnownDevice;
@@ -276,7 +276,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     switch (action) {
       case "pair":
       case "pairAgain":
-        sfPairingOpen.set(true);
+        steamFrameEnrollment.open(d);
         break;
       case "retryUpdate":
         if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});
@@ -1092,7 +1092,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                             testID="device-detail-sf-pair-this-btn"
                             variant="primary"
                             label={t("steamFrame.actions.pairThis")}
-                            onPress={() => sfPairingOpen.set(true)}
+                            onPress={() => steamFrameEnrollment.open(dev())}
                           />
                         </If>
                       </View>
@@ -1163,7 +1163,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                                 variant="primary"
                                 size="sm"
                                 label={t("steamFrame.actions.pairAgain")}
-                                onPress={() => sfPairingOpen.set(true)}
+                                onPress={() => steamFrameEnrollment.open(dev())}
                               />
                             </SettingRow>
                           </If>
@@ -1248,10 +1248,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
               onClose={() => sfStatusDetail.set(null)}
             />
 
-            <SteamFramePairingModal
-              device={sfPairingOpen() ? dev() : null}
-              onClose={() => sfPairingOpen.set(false)}
-            />
+            <SteamFramePairingModal />
 
             <SteamFrameUnpairModal
               open={sfUnpairOpen()}
