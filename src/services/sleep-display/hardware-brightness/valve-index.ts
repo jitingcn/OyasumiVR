@@ -96,6 +96,12 @@ export class ValveIndexHardwareBrightnessDriver extends SteamVrAnalogGainHardwar
     };
   }
 
+  override async getBrightness(): Promise<number> {
+    if (!this.isAvailable()) return NaN;
+    const gain = await invokeCore<number>("openvr_get_analog_gain").catch(() => NaN);
+    return Number.isFinite(gain) ? this.clampToBounds(this.heldPercentage(gain, null)) : NaN;
+  }
+
   override async setBrightness(percentage: number): Promise<void> {
     if (!this.isAvailable()) return;
     this.pending = mapSoftwarePercentageToHardware(

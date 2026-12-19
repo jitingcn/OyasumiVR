@@ -135,7 +135,7 @@ function handleAdoptedUpdate(driver: HardwareBrightnessDriver, percentage: numbe
   }
 }
 
-export function syncHardwareBrightnessDriverState(): HardwareBrightnessDriver | null {
+export function syncHardwareBrightnessDriverState(readOnConnect = true): HardwareBrightnessDriver | null {
   const previousDriver = activeHardwareBrightnessDriver();
   const nextDriver = ALL_DRIVERS.find((driver) => driver.matches()) ?? null;
 
@@ -179,7 +179,8 @@ export function syncHardwareBrightnessDriverState(): HardwareBrightnessDriver | 
   if (availabilityChanged) {
     for (const listener of availabilityChangeListeners) listener(available);
   }
-  if (nextDriver && !nextDriver.pushesBrightnessChanges && available && (changed || availabilityChanged)) {
+  if (readOnConnect && nextDriver && available && (changed || availabilityChanged) &&
+      (!nextDriver.pushesBrightnessChanges || nextDriver === valveIndexHardwareBrightnessDriver)) {
     void readBrightness(nextDriver);
   }
   return nextDriver;
@@ -190,7 +191,7 @@ export function cancelHardwareBrightnessTransition(): void {
 }
 
 export async function fetchHardwareBrightness(): Promise<number | undefined> {
-  const driver = syncHardwareBrightnessDriverState();
+  const driver = syncHardwareBrightnessDriverState(false);
   if (!driver || !driver.isAvailable()) return undefined;
   return readBrightness(driver);
 }
