@@ -38,6 +38,7 @@ type FixturePage =
   | "nightmare"
   | "run";
 
+const micLevelsEnabled = signal(false);
 const lastSoundPlayed = signal("none");
 const lastRunCommand = signal("none");
 const lastNavigatedRoute = signal("none");
@@ -106,6 +107,9 @@ function seedFixtureState(): void {
         return nvmlDevices();
       case "set_audio_device_mute":
         return true;
+      case "set_mic_level_reporting_enabled":
+        queueMicrotask(() => micLevelsEnabled.set(args?.enabled === true));
+        return null;
       case "play_sound":
         lastSoundPlayed.set(String(args?.name ?? ""));
         return null;
@@ -201,6 +205,9 @@ function PowerSystemFixture() {
         </Text>
         <Text testID="diag-mic-muted" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`micMuted:${String(systemMicMuted())}`}
+        </Text>
+        <Text testID="diag-mic-levels" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`micLevels:${micLevelsEnabled()}`}
         </Text>
         <Text testID="diag-audio-count" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`audioEnableCount:${automationConfigs().AUDIO_DEVICE_AUTOMATIONS.onSleepEnableAutomations.length}`}

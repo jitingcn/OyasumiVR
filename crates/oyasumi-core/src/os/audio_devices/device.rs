@@ -1,14 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
+use log::{error, info};
+#[cfg(windows)]
 use std::ptr::null_mut;
 #[cfg(windows)]
 use std::sync::Arc;
-
 #[cfg(windows)]
-use chrono::{DateTime, Utc};
-#[cfg(windows)]
-use log::{error, info};
+use std::time::{Duration, Instant};
 #[cfg(windows)]
 use tokio::runtime::Handle;
 #[cfg(windows)]
@@ -91,6 +90,39 @@ impl AudioDeviceDto {
 }
 
 #[cfg(windows)]
+struct Metering {
+    task: tokio::task::JoinHandle<()>,
+    threshold: f32,
+    report_levels: bool,
+    active: bool,
+}
+
+#[cfg(windows)]
+impl Metering {
+    fn report_level(&self, device_id: &str, level: f32) {
+        if self.report_levels {
+            MicLevelEvent(MicLevelReport {
+                device_id: device_id.to_owned(),
+                level,
+                active: self.active,
+            })
+            .emit();
+        }
+    }
+
+    fn set_active(&mut self, active: bool) {
+        if self.active != active {
+            self.active = active;
+            MicrophoneActivityEvent {
+                active,
+                mode: MicrophoneActivityMode::Hardware,
+            }
+            .emit();
+        }
+    }
+}
+
+#[cfg(windows)]
 pub struct AudioDeviceState {
     id: String,
     name: String,
@@ -102,7 +134,7 @@ pub struct AudioDeviceState {
     _mmdevice: Mutex<AudioDeviceIMMDevice>,
     endpoint_volume: Mutex<AudioDeviceIAudioEndpointVolume>,
     meter_information: Mutex<AudioDeviceIAudioMeterInformation>,
-    metering_enabled: Mutex<bool>,
+    metering: Mutex<Option<Metering>>,
     notification_client: Mutex<AudioDeviceIAudioEndpointVolumeCallback>,
 }
 
@@ -176,7 +208,7 @@ impl AudioDevice {
                     meter_information: Mutex::new(AudioDeviceIAudioMeterInformation(
                         meter_information,
                     )),
-                    metering_enabled: Mutex::new(false),
+                    metering: Mutex::new(None),
                     notification_client: Mutex::new(AudioDeviceIAudioEndpointVolumeCallback(
                         notification_client,
                     )),
@@ -282,29 +314,28 @@ impl AudioDevice {
         Ok(value)
     }
 
-    pub async fn enable_metering(&self) {
-        let state = self.state.clone();
-        let mut metering_enabled = state.metering_enabled.lock().await;
-        if *metering_enabled {
+    pub async fn enable_metering(&self, threshold: f32, report_levels: bool) {
+        let mut metering = self.state.metering.lock().await;
+        if let Some(current) = metering.as_mut() {
+            current.threshold = threshold;
+            current.report_levels = report_levels;
             return;
         }
-        *metering_enabled = true;
+        let state = self.state.clone();
         info!("[Core] Enabling audio metering for device '{}'", state.name);
-        drop(metering_enabled);
-        tokio::spawn(async move {
-            const ACTIVATION_TIMEOUT: i64 = 1000;
-            const SAMPLE_INTERVAL: tokio::time::Duration = tokio::time::Duration::from_millis(20);
-            let mut last_activation = DateTime::from_timestamp_millis(0).unwrap();
-            let mut previously_active = false;
+        let task = tokio::spawn(async move {
+            const SAMPLE_INTERVAL: Duration = Duration::from_millis(20);
+            let mut last_activation = None;
             let mut meter_error_logged = false;
             loop {
-                if !*state.metering_enabled.lock().await {
-                    break;
-                }
                 let peak_value = {
                     let meter = state.meter_information.lock().await;
                     // SAFETY: Valid COM `IAudioMeterInformation` pointer guarded by mutex.
                     unsafe { meter.0.GetPeakValue() }
+                };
+                let mut guard = state.metering.lock().await;
+                let Some(current) = guard.as_mut() else {
+                    break;
                 };
                 let value = match peak_value {
                     Ok(value) => {
@@ -314,62 +345,53 @@ impl AudioDevice {
                     Err(e) => {
                         if !meter_error_logged {
                             meter_error_logged = true;
+                            current.set_active(false);
+                            current.report_level(&state.id, 0.0);
+                            last_activation = None;
                             error!(
                                 "[Core] Could not read the peak level of audio device '{}': {e:?}",
                                 state.name
                             );
                         }
+                        drop(guard);
                         tokio::time::sleep(SAMPLE_INTERVAL).await;
                         continue;
                     }
                 };
-                let threshold = {
-                    let manager_guard = super::super::AUDIO_DEVICE_MANAGER.lock().await;
-                    match manager_guard.as_ref() {
-                        Some(manager) => manager.get_mic_activation_threshold().await,
-                        None => 0.04,
-                    }
-                };
-                let currently_active = if value >= threshold {
-                    last_activation = Utc::now();
-                    true
-                } else {
-                    let duration = Utc::now() - last_activation;
-                    duration.num_milliseconds() < ACTIVATION_TIMEOUT
-                };
-                if currently_active != previously_active {
-                    previously_active = currently_active;
-                    MicrophoneActivityEvent {
-                        active: currently_active,
-                        mode: MicrophoneActivityMode::Hardware,
-                    }
-                    .emit();
+                if value >= current.threshold {
+                    last_activation = Some(Instant::now());
                 }
-                MicLevelEvent(MicLevelReport {
-                    device_id: state.id.clone(),
-                    level: value,
-                    active: currently_active,
-                })
-                .emit();
+                current.set_active(
+                    last_activation.is_some_and(|at| at.elapsed() < Duration::from_secs(1)),
+                );
+                current.report_level(&state.id, value);
+                drop(guard);
                 tokio::time::sleep(SAMPLE_INTERVAL).await;
             }
+        });
+        *metering = Some(Metering {
+            task,
+            threshold,
+            report_levels,
+            active: false,
         });
     }
 
     pub async fn disable_metering(&self) {
-        AudioDevice::_disable_metering(self.state.clone()).await;
+        AudioDevice::_disable_metering(&self.state).await;
     }
 
-    async fn _disable_metering(state: Arc<AudioDeviceState>) {
-        let mut metering_enabled = state.metering_enabled.lock().await;
-        if !*metering_enabled {
+    async fn _disable_metering(state: &AudioDeviceState) {
+        let Some(mut current) = state.metering.lock().await.take() else {
             return;
-        }
+        };
         info!(
             "[Core] Disabling audio metering for device '{}'",
             state.name
         );
-        *metering_enabled = false;
+        current.task.abort();
+        current.set_active(false);
+        let _ = current.task.await;
     }
 
     pub fn get_id_from_mmdevice(device: &IMMDevice) -> windows::core::Result<String> {
@@ -399,7 +421,7 @@ impl Drop for AudioDevice {
     fn drop(&mut self) {
         let state = self.state.clone();
         tokio::spawn(async move {
-            AudioDevice::_disable_metering(state.clone()).await;
+            AudioDevice::_disable_metering(&state).await;
             let endpoint_volume = state.endpoint_volume.lock().await;
             let notification_client = state.notification_client.lock().await;
             // SAFETY: Both COM pointers remain valid until `state` is dropped after this task ends.

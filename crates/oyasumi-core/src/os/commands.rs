@@ -551,6 +551,15 @@ pub async fn set_hardware_mic_activity_enabled(enabled: bool) {
     manager.set_mic_activity_enabled(enabled).await;
 }
 
+pub async fn set_mic_level_reporting_enabled(enabled: bool) {
+    let manager_guard = super::AUDIO_DEVICE_MANAGER.lock().await;
+    let Some(manager) = manager_guard.as_ref() else {
+        error!("[Core] Could not set mic level reporting, audio device manager not initialized");
+        return;
+    };
+    manager.set_mic_level_reporting_enabled(enabled).await;
+}
+
 pub async fn set_hardware_mic_activivation_threshold(threshold: f32) {
     let manager_guard = super::AUDIO_DEVICE_MANAGER.lock().await;
     let Some(manager) = manager_guard.as_ref() else {

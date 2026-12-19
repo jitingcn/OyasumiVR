@@ -1,4 +1,4 @@
-import { Scroll, split, Text, View, type JSX, type TextProps, type ViewProps } from "nsh";
+import { Scroll, split, Text, View, type JSX, type ScrollProps, type TextProps, type ViewProps } from "nsh";
 import { t } from "../i18n";
 import { IconButton } from "./Button";
 import { Icon, type IconName, type IconTone } from "./Icon";
@@ -98,6 +98,7 @@ const paneSurfaces = {
 
 export type PaneProps = ViewProps & {
   scrollable?: boolean;
+  scrollProps?: Pick<ScrollProps, "ref" | "onLayout" | "onScroll">;
   padded?: boolean;
   surface?: PaneSurface;
   title?: string;
@@ -113,6 +114,7 @@ export type PaneProps = ViewProps & {
 export function Pane(props: PaneProps) {
   const [own, rest] = split(props, [
     "scrollable",
+    "scrollProps",
     "padded",
     "surface",
     "title",
@@ -169,7 +171,7 @@ export function Pane(props: PaneProps) {
           </View>
         }
       >
-        <Scroll class="flex-1 min-h-0" contentClass="w-full items-center">
+        <Scroll {...own.scrollProps} class="flex-1 min-h-0" contentClass="w-full items-center">
           <View
             class={`w-full ${own.fullWidth ? "" : "max-w-[960px] mx-auto"} ${padClass()} ${own.contentClass ?? ""}`}
           >

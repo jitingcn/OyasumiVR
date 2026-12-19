@@ -181,6 +181,10 @@ export async function setHardwareMicActivityEnabled(enabled: boolean): Promise<v
   await invokeCore("set_hardware_mic_activity_enabled", { enabled });
 }
 
+export async function setMicLevelReportingEnabled(enabled: boolean): Promise<void> {
+  await invokeCore("set_mic_level_reporting_enabled", { enabled });
+}
+
 export async function setHardwareMicActivationThreshold(threshold: number): Promise<void> {
   await invokeCore("set_hardware_mic_activation_threshold", { threshold });
 }

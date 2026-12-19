@@ -40,6 +40,7 @@ mod platform {
         enumerator: Mutex<AudioDeviceManagerIMMDeviceEnumerator>,
         mic_activity_device_id: Mutex<Option<String>>,
         mic_activity_enabled: Mutex<bool>,
+        mic_level_reporting_enabled: Mutex<bool>,
         mic_activation_threshold: Mutex<f32>,
         _notification_client: Mutex<AudioDeviceManagerIMMNotificationClient>,
     }
@@ -57,30 +58,30 @@ mod platform {
         }
 
         pub async fn evaluate_capture_device_metering(&self) {
-            let mic_activity_enabled = *self.mic_activity_enabled.lock().await;
-            let device_id = self
-                .mic_activity_device_id
-                .lock()
-                .await
-                .clone()
-                .unwrap_or_default();
             let devices = self.devices.lock().await;
+            let report_levels = *self.mic_level_reporting_enabled.lock().await;
+            let enabled = report_levels || *self.mic_activity_enabled.lock().await;
+            let device_id = self.mic_activity_device_id.lock().await;
+            let mut selected = None;
             for device in devices.iter() {
-                if !mic_activity_enabled {
-                    device.disable_metering().await;
-                } else if device_id == "DEFAULT" {
-                    if device.get_device_type() == AudioDeviceType::Capture {
-                        if device.is_default().await {
-                            device.enable_metering().await;
-                        } else {
-                            device.disable_metering().await;
-                        }
-                    }
-                } else if device.get_id() == device_id {
-                    device.enable_metering().await;
+                if device.get_device_type() != AudioDeviceType::Capture {
+                    continue;
+                }
+                let matches = enabled
+                    && match device_id.as_deref() {
+                        Some("DEFAULT") => device.is_default().await,
+                        Some(id) => device.get_id() == id,
+                        None => false,
+                    };
+                if matches {
+                    selected = Some(device);
                 } else {
                     device.disable_metering().await;
                 }
+            }
+            if let Some(device) = selected {
+                let threshold = *self.mic_activation_threshold.lock().await;
+                device.enable_metering(threshold, report_levels).await;
             }
         }
     }
@@ -108,6 +109,7 @@ mod platform {
                         enumerator: Mutex::new(AudioDeviceManagerIMMDeviceEnumerator(enumerator)),
                         devices: Mutex::default(),
                         mic_activity_enabled: Mutex::new(false),
+                        mic_level_reporting_enabled: Mutex::new(false),
                         mic_activation_threshold: Mutex::new(0.04),
                         mic_activity_device_id: Mutex::default(),
                         _notification_client: Mutex::new(AudioDeviceManagerIMMNotificationClient(
@@ -130,12 +132,14 @@ mod platform {
             self.state.evaluate_capture_device_metering().await;
         }
 
-        pub async fn get_mic_activation_threshold(&self) -> f32 {
-            *self.state.mic_activation_threshold.lock().await
+        pub async fn set_mic_level_reporting_enabled(&self, enabled: bool) {
+            *self.state.mic_level_reporting_enabled.lock().await = enabled;
+            self.state.evaluate_capture_device_metering().await;
         }
 
         pub async fn set_mic_activation_threshold(&self, value: f32) {
             *self.state.mic_activation_threshold.lock().await = value;
+            self.state.evaluate_capture_device_metering().await;
         }
 
         pub async fn set_mic_activity_enabled(&self, enabled: bool) {
@@ -155,8 +159,6 @@ mod platform {
                         {
                             error!("[Core] Could not refresh audio devices: {e:?}");
                         }
-                        state.notify_devices_changed().await;
-                        state.evaluate_capture_device_metering().await;
                         break;
                     }
                     DeviceNotification::Removed { device_id } => {
@@ -165,6 +167,7 @@ mod platform {
                             .iter()
                             .position(|device| device.get_id() == device_id)
                         {
+                            devices[index].disable_metering().await;
                             devices.remove(index);
                         }
                         drop(devices);
@@ -334,6 +337,9 @@ mod platform {
                 }
             };
             let mut devices = state.devices.lock().await;
+            for device in devices.iter() {
+                device.disable_metering().await;
+            }
             devices.clear();
             devices.extend(new_devices);
             for device in devices.iter() {
@@ -341,6 +347,7 @@ mod platform {
             }
             drop(devices);
             AudioDeviceManager::determine_all_default_devices(&state).await;
+            state.evaluate_capture_device_metering().await;
             Ok(())
         }
 
@@ -514,6 +521,8 @@ mod platform {
         pub async fn set_mic_activation_threshold(&self, _value: f32) {}
 
         pub async fn set_mic_activity_enabled(&self, _enabled: bool) {}
+
+        pub async fn set_mic_level_reporting_enabled(&self, _enabled: bool) {}
     }
 }
 

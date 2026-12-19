@@ -1,4 +1,6 @@
-import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
+import {
+  cleanup, computed, effect, lifecycle, linkedSignal, signal, Text, untracked, View, type ViewRef,
+} from "nsh";
 import { t } from "../../i18n";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
@@ -22,6 +24,8 @@ import {
   openvrDevices,
   openvrStatus,
   setDefaultMicControllerBehavior,
+  setMicLevelReportingEnabled,
+  systemMicDevice,
   systemMicMuted,
   systemMicVoiceActive,
   toggleSystemMicMute,
@@ -64,20 +68,44 @@ const BEHAVIOR_AUTOMATION_OPTIONS: readonly (SystemMicMuteControllerBindingBehav
   "PUSH_TO_TALK",
 ];
 
-function parseMicLevelPercent(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object" || !("level" in payload)) return null;
-  const raw = Number((payload as { level: unknown }).level);
-  if (!Number.isFinite(raw)) return null;
-  const pct = raw <= 1 ? raw * 100 : raw;
-  return Math.max(0, Math.min(100, Math.round(pct)));
-}
-
 /** System Microphone Mute Automations view for capture device control, sleep rules, controller binding, and VR overlay indicator. */
 export function SystemMicMuteAutomationsPage() {
   const config = computed(() => automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS);
   const defaults = AUTOMATION_CONFIGS_DEFAULT.SYSTEM_MIC_MUTE_AUTOMATIONS;
 
-  const micLevelPct = signal<number>(0);
+  const meterInView = signal(false);
+  let viewport: ViewRef | null = null;
+  let meter: ViewRef | null = null;
+  let scrollY = 0;
+  let meterTop = 0;
+  let meterBottom = 0;
+  let viewportHeight = 0;
+
+  function updateMeterVisibility() {
+    meterInView.set(meterBottom > scrollY && meterTop < scrollY + viewportHeight);
+  }
+
+  async function measureMeter() {
+    if (!viewport || !meter) return;
+    const [pane, bar] = await Promise.all([viewport.measure(), meter.measure()]);
+    if (!pane || !bar) return;
+    viewportHeight = pane.bounds.size.height;
+    meterTop = bar.pagePosition.y - pane.pagePosition.y + scrollY;
+    meterBottom = meterTop + bar.bounds.size.height;
+    updateMeterVisibility();
+  }
+
+  const meterDeviceId = computed(() => {
+    if (!config().overlayMuteIndicator || config().voiceActivationMode !== "HARDWARE") return null;
+    if (lifecycle() === "background" || !meterInView()) return null;
+    const device = systemMicDevice();
+    return device?.deviceType === "Capture" ? device.id : null;
+  });
+  const showMeter = computed(() => meterDeviceId() !== null);
+  const micLevelPct = linkedSignal<number>(() => {
+    meterDeviceId();
+    return 0;
+  });
   const fetchedBinding = signal<ControllerBindingInfo | null>(null);
   const fetchedBindingError = signal<ControllerBindingError | null>(null);
   const hasLeftHand = signal<boolean>(false);
@@ -95,17 +123,15 @@ export function SystemMicMuteAutomationsPage() {
   };
 
   effect(() => {
-    const showMeter =
-      config().overlayMuteIndicator && config().voiceActivationMode === "HARDWARE";
-    if (!showMeter) return;
-    const unsub = onCoreEvent("mic-level-event", (payload) => {
-      const pct = parseMicLevelPercent(payload);
-      if (pct !== null) {
-        micLevelPct.set(pct);
-      }
+    if (!showMeter()) return;
+    const unsub = onCoreEvent<{ deviceId: string; level: number }>("mic-level-event", (payload) => {
+      if (payload?.deviceId !== meterDeviceId() || !Number.isFinite(payload.level)) return;
+      micLevelPct.set(Math.round(payload.level * 100));
     });
+    void setMicLevelReportingEnabled(true).catch(() => {});
     cleanup(() => {
       unsub();
+      void setMicLevelReportingEnabled(false).catch(() => {});
     });
   });
 
@@ -264,6 +290,14 @@ export function SystemMicMuteAutomationsPage() {
   return (
     <Pane
       scrollable
+      scrollProps={{
+        ref: (node) => { viewport = node; },
+        onLayout: measureMeter,
+        onScroll: ({ offset }) => {
+          scrollY = offset.y;
+          updateMeterVisibility();
+        },
+      }}
       testID="system-mic-mute-page"
       title={t("systemMicMuteAutomations.title")}
     >
@@ -621,6 +655,8 @@ export function SystemMicMuteAutomationsPage() {
                           />
                           <View
                             testID="mic-live-level-meter"
+                            ref={(node) => { meter = node; }}
+                            onLayout={measureMeter}
                             class="relative h-2 w-full overflow-hidden rounded-full bg-surface-2"
                           >
                             <View

@@ -257,6 +257,11 @@ pub(crate) async fn dispatch(
             os::commands::set_mic_activity_device_id(device_id).await;
             Ok(Value::Null)
         }
+        "set_mic_level_reporting_enabled" => {
+            let enabled: bool = req(&args, &["enabled"])?;
+            os::commands::set_mic_level_reporting_enabled(enabled).await;
+            Ok(Value::Null)
+        }
         "set_hardware_mic_activity_enabled" => {
             let enabled: bool = req(&args, &["enabled"])?;
             os::commands::set_hardware_mic_activity_enabled(enabled).await;
