@@ -9,22 +9,43 @@ use std::{
 
 #[cfg(windows)]
 use log::error;
+use log::info;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
-static SYSINFO: LazyLock<Mutex<System>> = LazyLock::new(|| {
-    let mut system = System::new();
-    refresh_process_table(&mut system);
-    Mutex::new(system)
-});
+use super::{VRCHAT_ACTIVE, events::VrchatProcessActiveEvent};
+
+const VRCHAT: &str = "VRChat.exe";
+static SYSINFO: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
 
-fn refresh_process_table(system: &mut System) {
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
+async fn process_table(refresh: bool) -> MutexGuard<'static, System> {
+    let mut system = SYSINFO.lock().await;
+    if refresh || system.processes().is_empty() {
+        let updated = system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+        if updated > 0 {
+            let running = system
+                .processes_by_exact_name(OsStr::new(VRCHAT))
+                .next()
+                .is_some();
+            let mut active = VRCHAT_ACTIVE.lock().await;
+            update_vrchat_active(&mut active, running);
+        }
+    }
+    system
+}
+
+fn update_vrchat_active(active: &mut bool, running: bool) {
+    if *active != running {
+        *active = running;
+        VrchatProcessActiveEvent(running).emit();
+        let state = if running { "started" } else { "stopped" };
+        info!("[Core] Detected VRChat process has {state}");
+    }
 }
 
 pub fn init_process_monitor() {
@@ -32,18 +53,19 @@ pub fn init_process_monitor() {
         return;
     }
     tokio::task::spawn(async {
-        LazyLock::force(&SYSINFO);
+        let mut running = is_process_active(VRCHAT, false).await;
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            refresh_process_table(&mut *SYSINFO.lock().await);
+            let seconds = if running { 1 } else { 3 };
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            running = is_process_active(VRCHAT, true).await;
         }
     });
 }
 
 pub async fn is_process_active(process_name: &str, refresh_processes: bool) -> bool {
-    let mut sysinfo = SYSINFO.lock().await;
-    if refresh_processes {
-        refresh_process_table(&mut sysinfo);
+    let sysinfo = process_table(refresh_processes).await;
+    if process_name == VRCHAT {
+        return *VRCHAT_ACTIVE.lock().await;
     }
     sysinfo
         .processes_by_exact_name(OsStr::new(process_name))
@@ -53,8 +75,7 @@ pub async fn is_process_active(process_name: &str, refresh_processes: bool) -> b
 
 /// Without `kill`, this only requests a close: the target may ignore it, so the caller must escalate.
 pub async fn stop_process(process_name: &str, kill: bool) {
-    let mut sysinfo = SYSINFO.lock().await;
-    refresh_process_table(&mut sysinfo);
+    let sysinfo = process_table(true).await;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -103,6 +124,23 @@ fn taskkill_args(pid: Pid, kill: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vrchat_events_report_only_changes_in_process_presence() {
+        let mut events = crate::subscribe_events();
+        let mut active = false;
+        for running in [false, true, true, false, false, true] {
+            update_vrchat_active(&mut active, running);
+            assert_eq!(active, running);
+        }
+        let mut transitions = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event.name == VrchatProcessActiveEvent::NAME {
+                transitions.push(event.payload.as_bool().unwrap());
+            }
+        }
+        assert_eq!(transitions, [true, false, true]);
+    }
 
     #[test]
     fn graceful_stop_never_forces() {

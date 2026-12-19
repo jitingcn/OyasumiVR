@@ -9,13 +9,11 @@ mod sounds_gen;
 
 use std::env;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use log::{error, info, warn};
 use tokio::sync::Mutex;
 
 use self::audio_devices::manager::AudioDeviceManager;
-use self::events::VrchatProcessActiveEvent;
 
 #[cfg(windows)]
 use rodio::buffer::SamplesBuffer;
@@ -62,14 +60,10 @@ type PlaySoundSender = LazyLock<Mutex<Option<Sender<PlaySoundRequest>>>>;
 static PLAY_SOUND_TX: PlaySoundSender = LazyLock::new(Mutex::default);
 static AUDIO_DEVICE_MANAGER: LazyLock<Mutex<Option<AudioDeviceManager>>> =
     LazyLock::new(Mutex::default);
-static PROCESS_WATCHER_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-static VRCHAT_ACTIVE: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
+static VRCHAT_ACTIVE: Mutex<bool> = Mutex::const_new(false);
 
 pub async fn init_audio_device_manager() {
     process::init_process_monitor();
-    if PROCESS_WATCHER_STARTED.set(()).is_ok() {
-        tokio::task::spawn(watch_processes());
-    }
     let mut manager = AUDIO_DEVICE_MANAGER.lock().await;
     if manager.is_some() {
         return;
@@ -85,25 +79,6 @@ pub async fn init_audio_device_manager() {
         error!("[Core] Failed to refresh audio devices: {e}");
     }
     *manager = Some(m);
-}
-
-async fn watch_processes() {
-    loop {
-        {
-            let res = process::is_process_active("VRChat.exe", false).await;
-            let mut vrc_active = VRCHAT_ACTIVE.lock().await;
-            if *vrc_active != res {
-                *vrc_active = res;
-                VrchatProcessActiveEvent(res).emit();
-                if res {
-                    info!("[Core] Detected VRChat process has started");
-                } else {
-                    info!("[Core] Detected VRChat process has stopped");
-                }
-            }
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
 }
 
 #[cfg(windows)]
