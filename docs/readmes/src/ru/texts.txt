@@ -247,7 +247,7 @@ OyasumiVR создан при помощи:
 
 - `App.tsx`, `src/` — десктопный интерфейс, сервисы, локализация на 13 языков и миграции настроек
 - `crates/oyasumi-core/` — ядро на Rust (OpenVR, OSC, Lighthouse, Steam Frame, звук/питание, хранение настроек, логи VRChat, gRPC привилегированного sidecar)
-- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — встроенный VR-оверлей, офскрин-рендеринг NSH, интеграция OpenVR и интерфейс оверлея (`crates/oyasumi-vr-overlay/ui/`)
+- `crates/oyasumi-vr-overlay/` — встроенный VR-оверлей и его интерфейс (`crates/oyasumi-vr-overlay/ui/`). Для офскрин-рендеринга NSH и интеграции с OpenVR используется [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs)
 - `ext/oyasumi-native/` — нативный мост NSH между TSX, `oyasumi-core` и `oyasumi-vr-overlay`
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — отдельные вспомогательные и привилегированные sidecar
 

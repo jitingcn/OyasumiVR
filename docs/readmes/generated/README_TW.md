@@ -615,7 +615,7 @@ OyasumiVR 採用以下技術建構：
 
 - `App.tsx`、`src/` — 桌面介面、功能服務、13 種語言國際化與設定遷移
 - `crates/oyasumi-core/` — Rust 核心邏輯（OpenVR、OSC、Lighthouse、Steam Frame、音訊/電源、設定儲存、VRChat 日誌、提權 sidecar gRPC）
-- `crates/oyasumi-vr-overlay/`、`crates/nsh-overlay/`、`crates/openvr-overlay/` — 同程序 VR 疊加層、離屏 NSH 轉譯、OpenVR 整合與疊加層介面（`crates/oyasumi-vr-overlay/ui/`）
+- `crates/oyasumi-vr-overlay/` — 同程序 VR 疊加層與介面（`crates/oyasumi-vr-overlay/ui/`），由 [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs) 提供 NSH 離屏轉譯與 OpenVR 整合
 - `ext/oyasumi-native/` — 原生擴充，連結 TSX 與 `oyasumi-core`、`oyasumi-vr-overlay`
 - `src-elevated-sidecar/`、`src-privileged-launcher/`、`src-frame-helper/`、`src-shared-rust/`、`src-memory-watch/`、`tools/sign-elevated-sidecar/` — 獨立的輔助與提權 sidecar
 

@@ -614,7 +614,7 @@ WebView2, Chromium, .NET 없이 네이티브로 실행됩니다.
 
 - `App.tsx`, `src/` — 데스크톱 UI, 기능 서비스, 13개 언어 i18n, 설정 마이그레이션
 - `crates/oyasumi-core/` — Rust 핵심 로직 (OpenVR, OSC, Lighthouse, Steam Frame, 오디오/전원, 설정 저장, VRChat 로그, 권한 상승 sidecar gRPC)
-- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — 인프로세스 VR 오버레이, 오프스크린 NSH 렌더링, OpenVR 연동, 오버레이 UI (`crates/oyasumi-vr-overlay/ui/`)
+- `crates/oyasumi-vr-overlay/` — 인프로세스 VR 오버레이와 UI (`crates/oyasumi-vr-overlay/ui/`). NSH 오프스크린 렌더링과 OpenVR 연동에는 [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs) 사용
 - `ext/oyasumi-native/` — TSX와 `oyasumi-core`, `oyasumi-vr-overlay`를 연결하는 네이티브 확장
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — 독립 보조 및 권한 상승 sidecar
 

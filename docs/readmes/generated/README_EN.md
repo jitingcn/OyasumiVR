@@ -614,7 +614,7 @@ Requires Rust `1.100.0` (pinned in `rust-toolchain.toml`) and Native Shell (`nsh
 
 - `App.tsx`, `src/` — Desktop UI, services, 13-locale i18n, and settings migrations
 - `crates/oyasumi-core/` — Core Rust backend (OpenVR, OSC, Lighthouse, Steam Frame, audio/power, settings storage, VRChat logs, elevated sidecar gRPC)
-- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — In-process VR overlay, offscreen NSH renderer, OpenVR host, and overlay UI (`crates/oyasumi-vr-overlay/ui/`)
+- `crates/oyasumi-vr-overlay/` — In-process VR overlays and UI (`crates/oyasumi-vr-overlay/ui/`) with offscreen NSH rendering and OpenVR support from [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs)
 - `ext/oyasumi-native/` — Native NSH bridge connecting TSX to `oyasumi-core` and `oyasumi-vr-overlay`
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — Standalone helper and elevated sidecar crates
 

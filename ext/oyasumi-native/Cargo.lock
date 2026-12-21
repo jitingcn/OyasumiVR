@@ -1947,6 +1947,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gethostname"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
+dependencies = [
+ "rustix",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3581,6 +3591,7 @@ dependencies = [
 [[package]]
 name = "nsh-overlay"
 version = "0.1.0"
+source = "git+https://github.com/DangoVR/vr-overlay-rs.git?tag=v0.1.0#7da5f8e34aa5f52bc4262f66ad561c503fce8aed"
 dependencies = [
  "cosmic-text",
  "nsh-base",
@@ -4049,8 +4060,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "openvr-desktop-mirror"
+version = "0.1.0"
+source = "git+https://github.com/DangoVR/vr-overlay-rs.git?tag=v0.1.0#7da5f8e34aa5f52bc4262f66ad561c503fce8aed"
+dependencies = [
+ "windows",
+ "x11rb",
+]
+
+[[package]]
 name = "openvr-overlay"
-version = "26.12.0-beta.8"
+version = "0.1.0"
+source = "git+https://github.com/DangoVR/vr-overlay-rs.git?tag=v0.1.0#7da5f8e34aa5f52bc4262f66ad561c503fce8aed"
 dependencies = [
  "libloading",
  "windows",
@@ -4206,6 +4227,7 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-overlay",
+ "openvr-desktop-mirror",
  "openvr-overlay",
  "resvg",
  "serde",
@@ -8231,6 +8253,23 @@ dependencies = [
  "bytes",
  "flate2",
 ]
+
+[[package]]
+name = "x11rb"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
+dependencies = [
+ "gethostname",
+ "rustix",
+ "x11rb-protocol",
+]
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xdg"

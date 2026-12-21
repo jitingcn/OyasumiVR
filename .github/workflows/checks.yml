@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: cargo-registry-cache
         with:
-          key: cargo-registry-linux-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'rust-toolchain.toml') }}
+          key: cargo-registry-linux-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-registry-linux-
           path: |
@@ -79,7 +79,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: cargo-target-cache
         with:
-          key: huacnlee-cargo-target-linux-v2-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'rust-toolchain.toml') }}
+          key: huacnlee-cargo-target-linux-v2-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             huacnlee-cargo-target-linux-v2-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
             huacnlee-cargo-target-linux-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
@@ -165,7 +165,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: cargo-registry-cache
         with:
-          key: cargo-registry-windows-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
+          key: cargo-registry-windows-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
           restore-keys: |
             cargo-registry-windows-
           path: |
@@ -177,7 +177,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: cargo-target-cache
         with:
-          key: huacnlee-cargo-target-windows-v3-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'crates/nsh-overlay/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
+          key: huacnlee-cargo-target-windows-v3-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-${{ hashFiles('Cargo.lock', 'ext/oyasumi-native/Cargo.lock', 'src-elevated-sidecar/Cargo.lock', 'src-privileged-launcher/Cargo.lock', 'rust-toolchain.toml', 'src-elevated-sidecar/rust-toolchain.toml') }}
           restore-keys: |
             huacnlee-cargo-target-windows-v3-${{ env.NSH_VERSION }}-${{ env.CARGO_FORK_VERSION }}-
           path: D:\cargo-targets

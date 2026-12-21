@@ -15,8 +15,6 @@ OyasumiVR is a native desktop and SteamVR automation app for VRChat users, built
 | `src/services/` | Reactive signal-based domain services (`foundation`, `sleep-display`, `hardware-system`, `social-integrations`) |
 | `crates/oyasumi-core/` | Tauri-free Rust core (OpenVR, OSC, Lighthouse, Steam Frame, OS audio/power, store safety, VRChat logs, HTTP proxy, Elevated Sidecar gRPC client) |
 | `crates/oyasumi-vr-overlay/` | In-process VR overlay runtime (Dashboard, Tooltip, Notifications, Mic Mute, Splash, Windows WGC desktop mirror) plus its windowless NSH UI under `ui/` |
-| `crates/nsh-overlay/` | Windowless NSH offscreen surface renderer and laser pointer/slider drag input adapter |
-| `crates/openvr-overlay/` | OpenVR overlay host, D3D11 uploader, and pose/input primitives |
 | `ext/oyasumi-native/` | NSH `0.10.1` native extension bridging TSX to `oyasumi-core` and `oyasumi-vr-overlay` |
 | `src-elevated-sidecar/` | Preserved Rust sidecar for actions requiring administrator privileges |
 | `src-privileged-launcher/` | Preserved Rust launcher that verifies and starts the elevated sidecar |
@@ -26,6 +24,8 @@ OyasumiVR is a native desktop and SteamVR automation app for VRChat users, built
 | `tools/sign-elevated-sidecar/` | Preserved build tool signing the elevated sidecar |
 
 The core talks to the elevated sidecar over gRPC defined in `proto/elevated-sidecar.proto` and `proto/oyasumi-core.proto`. VR overlays run in-process over `tokio::sync::watch` and `mpsc` channels with zero IPC.
+
+[`DangoVR/vr-overlay-rs`](https://github.com/DangoVR/vr-overlay-rs) provides `nsh-overlay` (offscreen rendering and laser input), `openvr-overlay` (OpenVR host, D3D11 uploads, poses and input) and `openvr-desktop-mirror` (Windows capture and pointer input). Keep all three dependencies and the `nsh-overlay` dev-dependency on the same Git tag.
 
 ## Elevated features
 
@@ -47,7 +47,7 @@ Run the full verification gate on Linux:
 bash scripts/verify.sh --all
 ```
 
-That runs `cargo fmt --check`, `cargo clippy -- -D warnings` (workspace, `ext/oyasumi-native`, `crates/nsh-overlay`), `cargo test` (workspace, `nsh-overlay`, `oyasumi-native`), `python3 scripts/check_ui_hygiene.py`, `nsh check/build/test` on the desktop app, and `nsh check/build/test` on `crates/oyasumi-vr-overlay/ui`.
+That runs `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` for the workspace and `ext/oyasumi-native`, `cargo check --workspace --all-targets`, `python3 scripts/check_ui_hygiene.py`, and `nsh check/build/test` for the desktop app and `crates/oyasumi-vr-overlay/ui`.
 
 On Windows, verify native MSVC paths and stage a Windows distribution with:
 

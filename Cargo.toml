@@ -2,14 +2,12 @@
 resolver = "2"
 members = [
     "crates/oyasumi-core",
-    "crates/openvr-overlay",
     "crates/oyasumi-vr-overlay",
 ]
-# `ext/oyasumi-native` and `crates/nsh-overlay` link against NSH 0.10.1 directly.
+# `ext/oyasumi-native` links against NSH 0.10.1 directly.
 # Preserved sidecar/helper crates keep their standalone manifests and lockfiles.
 exclude = [
     "ext/oyasumi-native",
-    "crates/nsh-overlay",
     "src-shared-rust",
     "src-elevated-sidecar",
     "src-privileged-launcher",

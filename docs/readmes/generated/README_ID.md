@@ -614,7 +614,7 @@ Membutuhkan Rust `1.100.0` (ditentukan di `rust-toolchain.toml`) dan Native Shel
 
 - `App.tsx`, `src/` — UI desktop, layanan fitur, i18n 13 bahasa, dan migrasi pengaturan
 - `crates/oyasumi-core/` — Backend Rust (OpenVR, OSC, Lighthouse, Steam Frame, audio/daya, penyimpanan pengaturan, log VRChat, gRPC sidecar elevated)
-- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — Overlay VR in-process, renderer NSH offscreen, integrasi OpenVR, dan UI overlay (`crates/oyasumi-vr-overlay/ui/`)
+- `crates/oyasumi-vr-overlay/` — Overlay VR in-process dan UI (`crates/oyasumi-vr-overlay/ui/`) dengan rendering NSH offscreen dan integrasi OpenVR dari [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs)
 - `ext/oyasumi-native/` — Bridge NSH native yang menghubungkan TSX ke `oyasumi-core` dan `oyasumi-vr-overlay`
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — Crate helper dan sidecar terpisah
 

@@ -439,7 +439,7 @@ OyasumiVR ถูกพัฒนาโดยใช้เทคโนโลยี:
 
 - `App.tsx`, `src/` — UI เดสก์ท็อป, เซอร์วิส, การแปล 13 ภาษา และการย้ายข้อมูลการตั้งค่า
 - `crates/oyasumi-core/` — แบ็กเอนด์ Rust (OpenVR, OSC, Lighthouse, Steam Frame, เสียง/พลังงาน, การจัดเก็บการตั้งค่า, ล็อก VRChat, gRPC ของ sidecar สิทธิ์สูง)
-- `crates/oyasumi-vr-overlay/`, `crates/nsh-overlay/`, `crates/openvr-overlay/` — VR overlay ในโปรเซส, การเรนเดอร์ NSH แบบ offscreen, OpenVR และ UI ของ overlay (`crates/oyasumi-vr-overlay/ui/`)
+- `crates/oyasumi-vr-overlay/` — VR overlay ในโปรเซสและ UI (`crates/oyasumi-vr-overlay/ui/`) ใช้ [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs) สำหรับการเรนเดอร์ NSH แบบ offscreen และการเชื่อมต่อกับ OpenVR
 - `ext/oyasumi-native/` — บริดจ์ NSH แบบเนทีฟเชื่อม TSX กับ `oyasumi-core` และ `oyasumi-vr-overlay`
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — helper และ sidecar แยกต่างหาก
 

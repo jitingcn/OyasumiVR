@@ -22,7 +22,6 @@ if [ "$run_fmt" = 1 ]; then
   step "cargo fmt --check"
   cargo fmt --all --check
   cargo fmt --manifest-path ext/oyasumi-native/Cargo.toml --check
-  cargo fmt --manifest-path crates/nsh-overlay/Cargo.toml --check
 fi
 
 step "cargo check --workspace --all-targets"
@@ -34,14 +33,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 step "cargo clippy ext/oyasumi-native -D warnings"
 cargo clippy --manifest-path ext/oyasumi-native/Cargo.toml --all-targets -- -D warnings
 
-step "cargo clippy crates/nsh-overlay -D warnings"
-cargo clippy --manifest-path crates/nsh-overlay/Cargo.toml --all-targets -- -D warnings
-
 step "cargo test --workspace"
 cargo test --workspace
-
-step "cargo test crates/nsh-overlay"
-cargo test --manifest-path crates/nsh-overlay/Cargo.toml --lib
 
 step "cargo test ext/oyasumi-native"
 cargo test --manifest-path ext/oyasumi-native/Cargo.toml

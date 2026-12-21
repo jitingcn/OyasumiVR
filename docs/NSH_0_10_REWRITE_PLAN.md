@@ -2,7 +2,7 @@
 
 ## Summary of Updates from Legacy v0.9.0 Plan
 1. **NSH `0.10.1` (`b799cb0`) & Rust `1.100.0` (Edition 2024):** Replaces NSH v0.9.0 targets and upgrades `rust-toolchain.toml` from `1.97.1` to `1.100.0`. Close-to-tray uses `Application.setQuitMode("explicit")` from `nsh/desktop`, and derived state uses `computed()` from `nsh`. `#6408/#6409` in `0.10.1` fixes computed reactivity notifications natively without needing a reactivity patch.
-2. **Reuse `nsh-overlay` + `openvr-overlay` Instead of New `nsh-platform-wgpu`:** Reuses the local battle-tested NSH `0.10.0` windowless renderer (`crates/nsh-overlay`) and OpenVR overlay library (`crates/openvr-overlay`) from `slimevr-rust`. Adds `EventKind::Touch` responder drag support to `nsh-overlay` for VR `<Slider>` dragging, SVG rasterization via `resvg`, and a single-context OpenVR multi-overlay manager (`crates/oyasumi-vr-overlay`) hosting all 5 VR overlays plus the Windows D3D11 WGC SteamVR Dashboard mirror tab.
+2. **Shared VR overlays:** [`DangoVR/vr-overlay-rs`](https://github.com/DangoVR/vr-overlay-rs) provides `nsh-overlay` for windowless NSH rendering and slider drags, `openvr-overlay` for OpenVR integration, and `openvr-desktop-mirror` for Windows capture and pointer input. `crates/oyasumi-vr-overlay` rasterizes SVGs with `resvg` and hosts all 5 VR overlays and the SteamVR Dashboard mirror tab in one OpenVR context.
 3. **Behavioral Parity & Store Compatibility:** Keeps hardware, OpenVR, OSC, Lighthouse BLE, CoreAudio, Windows power, Steam Frame SSH/WSS, VRChat log watcher, Discord, VRCX, HTTP image cache, DPAPI secrets, `store_safety`, and Elevated Sidecar gRPC in pure Tauri-free Rust (`crates/oyasumi-core` + `ext/oyasumi-native`). Ports all ~80 domain/automation services, all 11 store migration suites, and 13-locale ICU MessageFormat i18n into framework-free reactive TypeScript (`src/`), guaranteeing existing `settings.dat` compatibility.
 4. **Security Boundary Preserved:** `src-elevated-sidecar`, `src-privileged-launcher`, `src-frame-helper`, `src-shared-rust`, `src-memory-watch`, `tools/sign-elevated-sidecar`, and `proto/elevated-sidecar.proto` remain untouched.
 5. **Legacy Removed:** `src-ui`, `src-overlay-ui`, `src-overlay-sidecar`, `src-grpc-web-client`, `src-shared-ts`, `proto/overlay-sidecar.proto`, Tauri/WebView2, CefSharp/.NET, Angular, and Dear ImGui/Vulkan notice dependencies are removed.
@@ -15,7 +15,7 @@
 - `src/services/` — Reactive automation, VRChat API/WebSocket, OSC, MQTT, Pulsoid, brightness/CCT, and hardware services
 - `src/shell/`, `src/pages/` — Desktop chrome, sidebar navigation, and all 30 desktop routes
 - `crates/oyasumi-core/` — Pure Rust hardware, OpenVR, OSC, Lighthouse, Steam Frame, Audio, Store Safety, and Elevated Sidecar gRPC
-- `crates/nsh-overlay/`, `crates/openvr-overlay/`, `crates/oyasumi-vr-overlay/` — Windowless NSH VR overlays + `crates/oyasumi-vr-overlay/ui/` TSX bundle + Windows D3D11 SteamVR Dashboard mirror
+- `crates/oyasumi-vr-overlay/` — Windowless NSH VR overlays + `crates/oyasumi-vr-overlay/ui/` TSX bundle + Windows D3D11 SteamVR Dashboard mirror
 - `ext/oyasumi-native/` — `#[native_module("oyasumi-native")]` NSH bridge & zero-IPC overlay state sync
 - `src-elevated-sidecar/`, `src-privileged-launcher/`, `src-frame-helper/`, `src-shared-rust/`, `src-memory-watch/`, `tools/sign-elevated-sidecar/` — Preserved helper crates
 

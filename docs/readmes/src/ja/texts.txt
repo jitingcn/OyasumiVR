@@ -286,7 +286,7 @@ WebView2、Chromium、.NET を使わずにネイティブ動作します。
 
 - `App.tsx`、`src/` — デスクトップ UI、各種サービス、13 言語の翻訳、設定マイグレーション
 - `crates/oyasumi-core/` — Rust コア処理（OpenVR、OSC、Lighthouse、Steam Frame、オーディオ/電源、設定ストレージ、VRChat ログ、昇格 sidecar gRPC）
-- `crates/oyasumi-vr-overlay/`、`crates/nsh-overlay/`、`crates/openvr-overlay/` — インプロセス VR オーバーレイ、オフスクリーン NSH 描画、OpenVR 連携、オーバーレイ UI（`crates/oyasumi-vr-overlay/ui/`）
+- `crates/oyasumi-vr-overlay/` — インプロセス VR オーバーレイと UI（`crates/oyasumi-vr-overlay/ui/`）。NSH のオフスクリーン描画と OpenVR 連携には [DangoVR/vr-overlay-rs](https://github.com/DangoVR/vr-overlay-rs) を使用
 - `ext/oyasumi-native/` — TSX と `oyasumi-core` / `oyasumi-vr-overlay` をつなぐネイティブ拡張
 - `src-elevated-sidecar/`、`src-privileged-launcher/`、`src-frame-helper/`、`src-shared-rust/`、`src-memory-watch/`、`tools/sign-elevated-sidecar/` — 独立した補助・昇格 sidecar
 
