@@ -1,6 +1,6 @@
 [package]
 name = "oyasumi-vr-overlay"
-description = "Windowless NSH 0.10.1 VR overlays and desktop dashboard mirror for OyasumiVR"
+description = "Windowless NSH overlays and the SteamVR dashboard for OyasumiVR"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,6 @@ panel = [
     "dep:nsh-base",
     "dep:nsh-core",
     "dep:openvr-overlay",
-    "dep:openvr-desktop-mirror",
     "dep:resvg",
     "dep:tiny-skia",
 ]
@@ -34,21 +33,6 @@ nsh-overlay = { git = "https://github.com/DangoVR/vr-overlay-rs.git", tag = "v0.
 openvr-overlay = { git = "https://github.com/DangoVR/vr-overlay-rs.git", tag = "v0.1.0", optional = true }
 resvg = { version = "0.45", optional = true }
 tiny-skia = { version = "0.12", optional = true }
-
-[target.'cfg(windows)'.dependencies]
-openvr-desktop-mirror = { git = "https://github.com/DangoVR/vr-overlay-rs.git", tag = "v0.1.0", optional = true }
-windows = { version = "0.62.2", default-features = false, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Com",
-    "Win32_System_Ole",
-    "Win32_System_Variant",
-    "Win32_UI_Accessibility",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [dev-dependencies]
 nsh-overlay = { git = "https://github.com/DangoVR/vr-overlay-rs.git", tag = "v0.1.0" }

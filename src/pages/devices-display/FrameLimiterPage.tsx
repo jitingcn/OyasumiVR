@@ -20,6 +20,7 @@ import {
   updateAutomationConfig,
   watchActiveFrameLimits,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Accordion,
   AccordionItem,
@@ -60,8 +61,19 @@ function appIconForId(appId: number): ImageAsset {
   return APP_ICONS[appId] ?? steamIcon;
 }
 
+let viewers = 0;
+let stopPolling: () => void;
+
+function watchFrameLimits() {
+  if (++viewers === 1) stopPolling = watchActiveFrameLimits();
+  return () => {
+    if (--viewers === 0) stopPolling();
+  };
+}
+
 /** SteamVR per-application frame limiter automation page using upstream 5+2 visual selectors. */
 export function FrameLimiterPage() {
+  const ui = surfaceUi();
   const addModalOpen = signal(false);
   const customAppId = signal<number | null>(null);
   const customAppLabel = signal("");
@@ -70,8 +82,8 @@ export function FrameLimiterPage() {
   const frameLimitConfig = computed(() => automationConfigs().FRAME_LIMIT_AUTOMATIONS);
 
   effect(() => {
-    if (!mainWindowOpen() || openvrStatus() !== "INITIALIZED" || !frameLimitConfig().configs.length) return;
-    return untracked(watchActiveFrameLimits);
+    if ((!ui.vr && !mainWindowOpen()) || openvrStatus() !== "INITIALIZED" || !frameLimitConfig().configs.length) return;
+    return untracked(watchFrameLimits);
   });
 
   const hmdHz = computed<number | undefined>(() => {

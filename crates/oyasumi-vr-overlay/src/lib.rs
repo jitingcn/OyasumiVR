@@ -1,8 +1,8 @@
-//! OyasumiVR windowless NSH 0.10.0 VR overlays (Dashboard, Tooltip, Notifications,
-//! Mic Mute Indicator, Splash, and Windows SteamVR Dashboard desktop mirror).
+//! OyasumiVR controller overlays and independent SteamVR dashboard.
 
-pub mod desktop_mirror;
 pub mod image_loader;
+#[cfg(any(test, all(windows, feature = "panel")))]
+pub mod main_dashboard;
 pub mod math;
 pub mod mic_mute;
 pub mod notifications;
@@ -11,7 +11,6 @@ pub mod runtime;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-pub use desktop_mirror::{DesktopFrame, DesktopMirror};
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 pub use image_loader::{decode_png, decode_svg, decode_svg_scaled, load_image};
 pub use math::{

@@ -2,6 +2,7 @@ import {
   cleanup, computed, effect, lifecycle, linkedSignal, signal, Text, untracked, View, type ViewRef,
 } from "nsh";
 import { t } from "../../i18n";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
   OVRInputEventAction,
@@ -68,8 +69,11 @@ const BEHAVIOR_AUTOMATION_OPTIONS: readonly (SystemMicMuteControllerBindingBehav
   "PUSH_TO_TALK",
 ];
 
+let meterUsers = 0;
+
 /** System Microphone Mute Automations view for capture device control, sleep rules, controller binding, and VR overlay indicator. */
 export function SystemMicMuteAutomationsPage() {
+  const ui = surfaceUi();
   const config = computed(() => automationConfigs().SYSTEM_MIC_MUTE_AUTOMATIONS);
   const defaults = AUTOMATION_CONFIGS_DEFAULT.SYSTEM_MIC_MUTE_AUTOMATIONS;
 
@@ -97,7 +101,7 @@ export function SystemMicMuteAutomationsPage() {
 
   const meterDeviceId = computed(() => {
     if (!config().overlayMuteIndicator || config().voiceActivationMode !== "HARDWARE") return null;
-    if (lifecycle() === "background" || !meterInView()) return null;
+    if ((!ui.vr && lifecycle() === "background") || !meterInView()) return null;
     const device = systemMicDevice();
     return device?.deviceType === "Capture" ? device.id : null;
   });
@@ -128,10 +132,10 @@ export function SystemMicMuteAutomationsPage() {
       if (payload?.deviceId !== meterDeviceId() || !Number.isFinite(payload.level)) return;
       micLevelPct.set(Math.round(payload.level * 100));
     });
-    void setMicLevelReportingEnabled(true).catch(() => {});
+    if (++meterUsers === 1) void setMicLevelReportingEnabled(true).catch(() => {});
     cleanup(() => {
       unsub();
-      void setMicLevelReportingEnabled(false).catch(() => {});
+      if (--meterUsers === 0) void setMicLevelReportingEnabled(false).catch(() => {});
     });
   });
 

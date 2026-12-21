@@ -5,6 +5,8 @@ import { Mutex, sleep } from "../../../utils/promise-utils";
 import { setSecretProtector } from "../../../utils/secrets";
 import {
   closeAllModals,
+  createModals,
+  desktopModals,
   emitTestCoreEvent,
   getStoreKey,
   isModalOpen,
@@ -158,6 +160,31 @@ test("Expired cookies use remembered credentials and commit only after the email
   expect(header(calls[5], "Cookie")).toBe("auth=challenge; twoFactorAuth=verified");
   expect(vrchatActiveProfile()?.id).toBe(before.activeProfileId);
   reset();
+});
+
+test("Closing desktop login leaves a dashboard verification in progress", async () => {
+  setup();
+  const dashboard = createModals();
+  const replies = [
+    response({ requiresTwoFactorAuth: ["totp"] }, "auth=challenge"),
+    response({ verified: true }, "twoFactorAuth=verified"),
+    user("alice"),
+  ];
+  setTestCommandHandler((cmd) => cmd === "http_request" ? replies.shift() : null);
+  try {
+    desktopModals.openModal("vrchatLogin", { initialError: "CHECK_EMAIL" });
+    dashboard.openModal("vrchatLogin");
+    expect(dashboard.getModalProps("vrchatLogin")).toBe(undefined);
+    await login("alice", "password", false, undefined, dashboard);
+    cancelVrchatLogin(desktopModals);
+    desktopModals.closeModal("vrchatLogin");
+    expect(dashboard.isModalOpen("vrchatLogin")).toBe(true);
+    expect(await verify2FA("123456")).toEqual({ status: "ERROR", error: "CANCELLED" });
+    expect((await verify2FA("654321", undefined, dashboard)).status).toBe("LOGGED_IN");
+    expect(vrchatUser()?.id).toBe("usr_alice");
+  } finally {
+    reset();
+  }
 });
 
 test("A verified second account retries the cookie lookup and save without resending credentials", async () => {

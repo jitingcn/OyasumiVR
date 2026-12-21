@@ -101,7 +101,10 @@ fn start_overlay_runtime_once() -> Result<(), String> {
     }
     let state_rx = OVERLAY_CHANNELS._state_rx.clone();
     let config = OverlayRuntimeConfig {
-        desktop_mirror_pid: Some(std::process::id()),
+        #[cfg(windows)]
+        main_dashboard_visibility: oyasumi_vr_overlay::main_dashboard::visibility_sink(|active| {
+            oyasumi_core::emit_event("overlay:mainDashboard", &active);
+        }),
         dashboard_icon: discover_dashboard_icon(),
         overlay_bundle_path: discover_overlay_bundle_path(),
         require_host_openvr_signal: true,

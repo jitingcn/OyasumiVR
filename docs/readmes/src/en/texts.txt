@@ -456,6 +456,8 @@ Linux (full check):
 bash scripts/verify.sh --all
 ```
 
+On Windows, run `node scripts/prepare-steamvr-host.js` before `nsh run .` to enable the SteamVR main tab. Packaging runs this step automatically. It builds the offscreen renderer against a local copy of NSH 0.10.1 under `.nsh/`. The tab has its own navigation and stays usable when the desktop window is minimized or in the tray.
+
 Windows (check, build, test, and package):
 
 ```powershell

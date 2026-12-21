@@ -127,6 +127,9 @@ foreach ($ownedItem in @("OyasumiVR", "OyasumiVR.zip", $UpdateArchive, "OyasumiV
     }
 }
 
+node scripts/prepare-steamvr-host.js
+if ($LASTEXITCODE -ne 0) { throw "Could not prepare the NSH SteamVR renderer" }
+
 Write-Host "== Packaging NSH 0.10.1 Windows application into $StageRoot =="
 & $NshExe package . --target windows --out $StageRoot
 if ($LASTEXITCODE -ne 0) { throw "nsh package --target windows failed" }

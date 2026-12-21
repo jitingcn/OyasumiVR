@@ -3,7 +3,6 @@ import { t } from "../../i18n";
 import { APP_SETTINGS_DEFAULT, type SteamFrameConnectionStatus } from "../../models";
 import {
   appSettings,
-  closeModal as closeGlobalModal,
   createDebugReport,
   discardDebugReport,
   elevatedFeaturesEnabled,
@@ -11,7 +10,6 @@ import {
   elevatedSidecarFailure,
   elevatedSidecarOperation,
   invokeCore,
-  isModalOpen,
   lighthouseStatus,
   mqttStatus,
   openvrDevices,
@@ -32,6 +30,7 @@ import {
   vrchatStatus,
   type ElevatedFeaturesFailure,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Button,
   Dialog,
@@ -641,6 +640,7 @@ export function DebugReportModal(props: DebugReportModalProps) {
 }
 
 export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
+  const { closeModal, isModalOpen } = surfaceUi().modals;
   const defaults = APP_SETTINGS_DEFAULT;
   const info = runtimeInfo();
 
@@ -1078,7 +1078,7 @@ export function SettingsTroubleshootingPage(_props: SettingsPageProps) {
         onOpenChange={(event) => {
           debugModalOpen.set(event.open);
           if (!event.open) {
-            closeGlobalModal("debugReport");
+            closeModal("debugReport");
           }
         }}
       />

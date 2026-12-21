@@ -13,7 +13,8 @@ import { Button as BaseButton } from "nsh/base";
 import raphiikoAvatar from "../../../assets/images/raphiiko.png";
 import translationContributorsData from "../../../docs/translation_contributors.json";
 import { t } from "../../i18n";
-import { cnComplianceMode, invokeCore, navigateTo, runtimeInfo, showToast } from "../../services";
+import { cnComplianceMode, invokeCore, runtimeInfo, showToast } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Accordion,
   AccordionItem,
@@ -342,6 +343,7 @@ function SocialBrandIcon(props: { kind: SocialBrandKind; size?: number }) {
 
 /** Transparent 2-column credits canvas floating over DesktopShell's atmospheric About backdrop. */
 export function AboutPage() {
+  const ui = surfaceUi();
   const info = runtimeInfo();
   const fullVersionString = `v${info.version}-${info.flavour.toUpperCase()}${info.buildId ? ` (${info.buildId})` : ""}`;
   const supporters = resource<readonly SupporterTier[]>(fetchSupporters, { initialValue: [] });
@@ -644,7 +646,7 @@ export function AboutPage() {
                   size="sm"
                   icon="upload"
                   label={t("settings.translationAndData.translation.loadFile.title")}
-                  onPress={() => navigateTo("translationLoader")}
+                  onPress={() => ui.navigate("translationLoader")}
                 />
                 <Button
                   testID="about-open-editor-btn"
@@ -652,7 +654,7 @@ export function AboutPage() {
                   size="sm"
                   icon="edit"
                   label={t("settings.translationAndData.translation.editor.title")}
-                  onPress={() => navigateTo("translationEditor")}
+                  onPress={() => ui.navigate("translationEditor")}
                 />
               </View>
             </View>

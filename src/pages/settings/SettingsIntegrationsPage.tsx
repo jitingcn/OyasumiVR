@@ -16,7 +16,6 @@ import {
   getPulsoidLoginUrl,
   loginPulsoid,
   mqttStatus,
-  openModal,
   pulsoidHeartRate,
   pulsoidLoggedIn,
   pulsoidUsername,
@@ -25,6 +24,7 @@ import {
   vrchatProfiles,
   vrchatUser,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Badge,
   Button,
@@ -73,6 +73,7 @@ function obfuscateName(value: string): string {
 }
 
 export function SettingsIntegrationsPage(_props: SettingsPageProps) {
+  const { openModal } = surfaceUi().modals;
   const defaults = APP_SETTINGS_DEFAULT;
 
   const activeTab = signal<IntegrationTab>("providers");

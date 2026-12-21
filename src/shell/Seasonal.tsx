@@ -14,15 +14,15 @@ import {
 
 export const HolidaySeason = context(false);
 
-export function createHolidaySeason() {
+export function createHolidaySeason(vr: boolean) {
   const today = linkedSignal(() => {
     wakeCount();
-    lifecycle();
+    if (!vr) lifecycle();
     localeSettings();
     return new Date();
   });
   effect(() => {
-    if (lifecycle() === "background") return;
+    if (!vr && lifecycle() === "background") return;
     const now = today();
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     const timer = setTimeout(() => today.set(new Date()), midnight.getTime() - Date.now());

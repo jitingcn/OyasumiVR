@@ -21,7 +21,6 @@ import {
   hardwareBrightnessBounds,
   isBrightnessTransitionActive,
   isCctTransitionActive,
-  navigateTo,
   openvrDevices,
   setAdvancedBrightnessMode,
   simpleBrightness,
@@ -30,6 +29,7 @@ import {
   updateAutomationConfig,
   updateSunriseSunsetTimes,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import { getCSSColorForCCT } from "../../utils/cct-utils";
 import {
   Alert,
@@ -104,6 +104,7 @@ interface BrightnessModeInfoModalProps {
 }
 
 function BrightnessModeInfoModal(props: BrightnessModeInfoModalProps) {
+  const ui = surfaceUi();
   const tab = signal<"simple" | "advanced">(props.initialMode);
   const simpleDemo = signal(100);
   const advancedHwDemo = signal(100);
@@ -354,7 +355,7 @@ function BrightnessModeInfoModal(props: BrightnessModeInfoModalProps) {
                 onPress={() => {
                   const id = connectedHmdId();
                   props.onClose();
-                  if (id) navigateTo("deviceDetail", id);
+                  if (id) ui.navigate("deviceDetail", id);
                 }}
               />
             }

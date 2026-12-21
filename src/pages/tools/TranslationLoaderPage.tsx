@@ -4,7 +4,8 @@ import {
   clearDebugTranslations,
   t,
 } from "../../i18n";
-import { navigateTo, showToast } from "../../services";
+import { showToast } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Alert,
   Badge,
@@ -31,6 +32,7 @@ const MAX_PREVIEW_ENTRIES = 8;
 
 /** Community translator utility for validating and live-previewing custom JSON locale catalogs. */
 export function TranslationLoaderPage() {
+  const ui = surfaceUi();
   const rawJson = signal("");
   const loadedFileName = signal<string | null>(null);
   const appliedKeys = signal<readonly string[]>([]);
@@ -134,7 +136,7 @@ export function TranslationLoaderPage() {
             size="sm"
             icon="edit"
             label={t("settings.translationAndData.translation.editor.title")}
-            onPress={() => navigateTo("translationEditor")}
+            onPress={() => ui.navigate("translationEditor")}
           />
           <Button
             testID="loader-back-btn"
@@ -142,7 +144,7 @@ export function TranslationLoaderPage() {
             size="sm"
             icon="arrow-left"
             label={t("shared.modals.back")}
-            onPress={() => navigateTo("overview")}
+            onPress={() => ui.navigate("overview")}
           />
         </View>
       }

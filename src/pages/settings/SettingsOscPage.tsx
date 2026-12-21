@@ -40,9 +40,11 @@ function isValidPort(port: number | null): port is number {
   return port !== null && Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
-let hostValidationGen = 0;
+// Both windows save the same endpoint, and a DNS lookup can outlive its page.
+let latestHostEdit = 0;
 
 export function SettingsOscPage(_props: SettingsPageProps) {
+  let hostValidationGen = 0;
   const defaults = APP_SETTINGS_DEFAULT;
 
   const hostDraft = signal<string | null>(null);
@@ -95,6 +97,13 @@ export function SettingsOscPage(_props: SettingsPageProps) {
       trimmed.length > 0 &&
       (await invokeCore<boolean>("osc_valid_addr", { addr: `${trimmed}:1` }).catch(() => false));
     if (gen !== hostValidationGen) return;
+    if (gen !== latestHostEdit) {
+      if (!disposed) {
+        hostValidation.set("valid");
+        hostDraft.set(null);
+      }
+      return;
+    }
 
     if (valid) {
       updateAppSettings({ oscCustomTargetHost: trimmed });
@@ -119,7 +128,7 @@ export function SettingsOscPage(_props: SettingsPageProps) {
 
   const handleHostChange = (value: string) => {
     hostDraft.set(value);
-    hostValidationGen += 1;
+    hostValidationGen = ++latestHostEdit;
     hostValidation.set("validating");
     clearTimeout(hostDebounceTimer);
     hostDebounceTimer = setTimeout(flushHost, 500);
@@ -128,7 +137,7 @@ export function SettingsOscPage(_props: SettingsPageProps) {
   const handleHostReset = () => {
     clearTimeout(hostDebounceTimer);
     hostDebounceTimer = undefined;
-    hostValidationGen += 1;
+    hostValidationGen = ++latestHostEdit;
     hostValidationTask = undefined;
     hostDraft.set(null);
     hostValidation.set("valid");

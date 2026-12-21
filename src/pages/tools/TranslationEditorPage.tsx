@@ -10,7 +10,8 @@ import {
   t,
   type LocaleCode,
 } from "../../i18n";
-import { navigateTo, showToast } from "../../services";
+import { showToast } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Alert,
   AlertDialog,
@@ -92,6 +93,7 @@ const TABLE_COLUMNS: DataTableColumn[] = [
 
 /** Base English vs target locale comparison editor with live ICU preview and nested JSON export. */
 export function TranslationEditorPage() {
+  const ui = surfaceUi();
   const englishCatalog = getRawCatalog("en");
   const englishKeys: readonly string[] = Object.keys(englishCatalog).sort((a, b) =>
     a.localeCompare(b),
@@ -440,7 +442,7 @@ export function TranslationEditorPage() {
             size="sm"
             icon="upload"
             label={t("settings.translationAndData.translation.loadFile.title")}
-            onPress={() => guardUnsavedAction(() => navigateTo("translationLoader"))}
+            onPress={() => guardUnsavedAction(() => ui.navigate("translationLoader"))}
           />
           <Button
             testID="editor-back-btn"
@@ -448,7 +450,7 @@ export function TranslationEditorPage() {
             size="sm"
             icon="arrow-left"
             label={t("shared.modals.back")}
-            onPress={() => guardUnsavedAction(() => navigateTo("overview"))}
+            onPress={() => guardUnsavedAction(() => ui.navigate("overview"))}
           />
         </View>
       }

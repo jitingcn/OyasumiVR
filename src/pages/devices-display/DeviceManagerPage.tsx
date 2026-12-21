@@ -21,7 +21,6 @@ import {
   isDeviceObserved,
   knownDevices,
   lighthouseDevices,
-  navigateTo,
   openvrDevices,
   reinstallSteamFrameHelper,
   removeSteamFramePairing,
@@ -29,6 +28,7 @@ import {
   updateSteamFrameHelper,
   updateTag,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   AlertDialog,
   Badge,
@@ -73,7 +73,7 @@ import {
   type SteamFrameRowAction,
 } from "./shared";
 import { steamFrameEnrollment } from "../../services/hardware-system/steam-frame-enrollment";
-import { SteamFramePairingModal } from "./SteamFramePairingModal";
+import { openSteamFramePairing, SteamFramePairingModal } from "./SteamFramePairingModal";
 
 export interface DeviceManagerPageProps {
   onOpenDevice?: (deviceId: string) => void;
@@ -341,7 +341,8 @@ function DeviceRow(props: DeviceRowProps) {
 
 /** Device Manager page with full-bleed Devices/Tags tabs, grouped live devices, Steam Frame status pills, and Lighthouse controls. */
 export function DeviceManagerPage(props: DeviceManagerPageProps) {
-  const initialTab = consumeNextDeviceManagerTab() ?? props.initialTab ?? "devices";
+  const ui = surfaceUi();
+  const initialTab = consumeNextDeviceManagerTab(ui.vr) ?? props.initialTab ?? "devices";
   const activeTab = signal<"devices" | "tags">(initialTab);
   const searchQuery = signal("");
   const selectedTagFilter = signal<string | null>("all");
@@ -369,7 +370,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     if (props.onOpenDevice) {
       props.onOpenDevice(deviceId);
     } else {
-      navigateTo("deviceDetail", deviceId);
+      ui.navigate("deviceDetail", deviceId);
     }
   };
 
@@ -442,7 +443,7 @@ export function DeviceManagerPage(props: DeviceManagerPageProps) {
     switch (action) {
       case "pair":
       case "pairAgain":
-        steamFrameEnrollment.open(device);
+        openSteamFramePairing(ui.vr, device);
         break;
       case "retryUpdate":
         if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});

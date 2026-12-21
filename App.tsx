@@ -10,19 +10,22 @@ import {
   hideMainWindow,
   mainWindowOpen,
   navigateTo,
+  onCoreEvent,
   openModal,
   requestQuit,
   requestRestart,
   servicesReady,
   showMainWindow,
 } from "./src/services";
+import { surfaceUi as SurfaceUi, vrUi } from "./src/services/surface-ui";
 import { DesktopShell } from "./src/shell";
 import { Button, Spinner, ToastHost } from "./src/ui";
 
 function App() {
   Application.setQuitMode("explicit");
 
-  let mainWindowRef: WindowRef | null = null;
+  const dashboardVisible = signal(false);
+  cleanup(onCoreEvent<boolean>("overlay:mainDashboard", (visible) => dashboardVisible.set(visible)));
 
   cleanup(
     Application.on("reopen", () => {
@@ -55,6 +58,42 @@ function App() {
     startupFailed.set(true);
     showMainWindow();
   });
+
+  return (
+    <>
+      <MainWindow startupFailed={startupFailed()} />
+      <If when={servicesReady() && dashboardVisible()}>
+        <Window
+          id="steamvr"
+          title="OyasumiVR SteamVR"
+          kind="normal"
+          frame="none"
+          defaultSize={{ width: 1120, height: 756 }}
+          taskbar={false}
+          activate={false}
+          focusable={false}
+          resizable={false}
+          movable={false}
+          minimizable={false}
+          maximizable={false}
+          closable={false}
+          closeOnPress={false}
+          closeOnEscape={false}
+          closeOnBlur={false}
+        >
+          <SurfaceUi.Provider value={vrUi}>
+            <DesktopShell route={vrUi.route()} onNavigate={vrUi.navigate}>
+              <RouteView route={vrUi.route()} onNavigate={vrUi.navigate} />
+            </DesktopShell>
+          </SurfaceUi.Provider>
+        </Window>
+      </If>
+    </>
+  );
+}
+
+function MainWindow(props: { startupFailed: boolean }) {
+  let mainWindowRef: WindowRef | null = null;
 
   const handleCloseAction = () => {
     if (servicesReady() && appSettings().exitInSystemTray) {
@@ -106,7 +145,7 @@ function App() {
       <If when={!servicesReady()}>
         <View class="flex-1 items-center justify-center gap-4 bg-background p-8">
           <Text class="text-(length:--type-lg) font-semibold text-foreground">OyasumiVR</Text>
-          <If when={startupFailed()} else={<Spinner />}>
+          <If when={props.startupFailed} else={<Spinner />}>
             <Text class="text-(length:--type-sm) text-foreground">{t("toasts.startupFailed")}</Text>
             <View class="flex-row gap-2">
               <Button testID="startup-quit" variant="outline" label={t("systemTray.quit")} onPress={requestQuit} />

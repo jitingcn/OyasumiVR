@@ -29,7 +29,6 @@ export interface OverlayHostPayload {
   state: OverlayStateSnapshot;
   notifications?: OverlayNotificationItem[];
   tooltipText?: string;
-  dashboardNotice?: string;
 }
 
 export type OverlayUiAction =
@@ -53,7 +52,6 @@ export type OverlayUiAction =
   | { type: "powerOffDevice"; index: number; deviceClass?: "controller" | "tracker" }
   | { type: "powerOffAllDevices"; target: "controllers" | "trackers" | "all" }
   | { type: "closeDashboard" }
-  | { type: "showMainWindow" }
   | { type: "showTooltip"; text: string | null }
   | { type: "setTab"; tab: OverlayDashboardTab };
 
@@ -195,7 +193,6 @@ const VALID_ROLES = new Set<OverlaySurfaceRole>([
   "notifications",
   "tooltip",
   "splash",
-  "dashboardNotice",
 ]);
 
 const VALID_VRC_STATUSES = new Set<VrcStatusName>([
@@ -422,7 +419,6 @@ export function normalizeOverlayPayload(raw: unknown): OverlayHostPayload {
     state,
     notifications: normalizeNotifications(root.notifications),
     tooltipText: typeof root.tooltipText === "string" ? root.tooltipText : undefined,
-    dashboardNotice: typeof root.dashboardNotice === "string" ? root.dashboardNotice : undefined,
   };
 }
 

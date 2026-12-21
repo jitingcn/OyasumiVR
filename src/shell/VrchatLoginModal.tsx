@@ -3,23 +3,22 @@ import { t } from "../i18n";
 import { UserStatus } from "../models";
 import {
   cancelVrchatLogin,
-  closeModal,
   deleteProfile,
   forgetRememberedCredentials,
-  getModalProps,
   getVrchatLoginPrefill,
-  isModalOpen,
   login,
   logout,
   switchProfile,
   verify2FA,
   vrchat2faRequired,
+  vrchatLoginModals,
   vrchatVerifiedLoginPending,
   vrchatActiveProfile,
   vrchatProfiles,
   vrchatStatus,
   vrchatUser,
 } from "../services";
+import { surfaceUi } from "../services/surface-ui";
 import {
   Alert,
   AlertDialog,
@@ -80,10 +79,13 @@ function resolveLoginErrorMessage(code: string): string {
 
 /** Global VRChat authentication, 2FA verification, and saved account switcher modal. */
 export function VrchatLoginModal() {
+  const { isModalOpen } = surfaceUi().modals;
   return <If when={isModalOpen("vrchatLogin")}><VrchatLoginForm /></If>;
 }
 
 function VrchatLoginForm() {
+  const modals = surfaceUi().modals;
+  const { isModalOpen, getModalProps, closeModal } = modals;
   const enteredUsername = signal<string | null>(null);
   const enteredPassword = signal<string | null>(null);
   const selectedProfileId = signal<string | undefined>(undefined);
@@ -102,7 +104,9 @@ function VrchatLoginForm() {
   );
   const username = computed(() => enteredUsername() ?? prefill()?.username ?? "");
   const password = computed(() => enteredPassword() ?? prefill()?.password ?? "");
-  const showTwoFactorStep = computed(() => vrchat2faRequired() !== null || vrchatVerifiedLoginPending());
+  const showTwoFactorStep = computed(() =>
+    vrchatLoginModals() === modals && (vrchat2faRequired() !== null || vrchatVerifiedLoginPending())
+  );
   const showLoggedInAccount = computed(
     () => vrchatStatus() === "LOGGED_IN" && vrchatUser() !== null && !addingAccount() && !showTwoFactorStep()
   );
@@ -127,7 +131,7 @@ function VrchatLoginForm() {
 
   const modalTitle = computed(() => {
     if (showLoggedInAccount()) return t("comp.vrchat-accounts-modal.title");
-    if (vrchat2faRequired()) return t("comp.vrchat-login-tfa-modal.title");
+    if (showTwoFactorStep() && vrchat2faRequired()) return t("comp.vrchat-login-tfa-modal.title");
     return t("comp.vrchat-login-modal.title");
   });
 
@@ -144,7 +148,7 @@ function VrchatLoginForm() {
   };
 
   const handleClose = () => {
-    cancelVrchatLogin();
+    cancelVrchatLogin(modals);
     resetFormState();
     closeModal("vrchatLogin");
   };
@@ -159,7 +163,7 @@ function VrchatLoginForm() {
     submitting.set(true);
     errorMessage.set(null);
     try {
-      const result = await login(user, pass, remember(), selectedProfileId());
+      const result = await login(user, pass, remember(), selectedProfileId(), modals);
       if (result.status === "LOGGED_IN") {
         handleClose();
       } else if (result.status === "2FA_REQUIRED") {
@@ -183,7 +187,7 @@ function VrchatLoginForm() {
     submitting.set(true);
     errorMessage.set(null);
     try {
-      const result = await verify2FA(code);
+      const result = await verify2FA(code, undefined, modals);
       if (result.status === "LOGGED_IN") {
         handleClose();
       } else if (result.error !== "CANCELLED") {
@@ -201,7 +205,7 @@ function VrchatLoginForm() {
     submitting.set(true);
     errorMessage.set(null);
     try {
-      const result = await switchProfile(profileId);
+      const result = await switchProfile(profileId, modals);
       if (result.status === "ERROR" && result.error === "CANCELLED") return;
       resetFormState();
       if (result.status !== "LOGGED_IN") {
@@ -461,7 +465,7 @@ function VrchatLoginForm() {
                   size="sm"
                   label={t("shared.modals.cancel")}
                   onPress={() => {
-                    cancelVrchatLogin();
+                    cancelVrchatLogin(modals);
                     resetFormState();
                   }}
                 />
@@ -601,7 +605,7 @@ function VrchatLoginForm() {
                     size="sm"
                     label={t("shared.modals.back")}
                     onPress={() => {
-                      cancelVrchatLogin();
+                      cancelVrchatLogin(modals);
                       resetFormState();
                     }}
                   />

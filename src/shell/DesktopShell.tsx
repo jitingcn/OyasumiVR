@@ -46,7 +46,6 @@ import {
   hardwareBrightnessTransitionTarget,
   hardwareBrightnessTransitioning,
   mqttStatus,
-  openModal,
   openvrDevices,
   openvrStatus,
   pulsoidConnected,
@@ -73,6 +72,7 @@ import {
   vrchatStatus,
   vrchatUser,
 } from "../services";
+import { surfaceUi } from "../services/surface-ui";
 import {
   animateLayoutChange,
   BrightnessSlider,
@@ -537,6 +537,7 @@ function HeartbeatIcon(props: { bpm: number }) {
 
 /** Main OyasumiVR desktop shell with frameless titlebar, 2-level drill-down sidebar, floating pane, and status bar. */
 export function DesktopShell(props: DesktopShellProps) {
+  const ui = surfaceUi();
   const debugOpen = signal(false);
   let logoClicks = 0;
   const info = runtimeInfo();
@@ -550,14 +551,14 @@ export function DesktopShell(props: DesktopShellProps) {
   const cctPopoverOpen = signal(false);
   const bsbFanPopoverOpen = signal(false);
   const sleepPillHovered = signal(false);
-  const holidays = createHolidaySeason();
+  const holidays = createHolidaySeason(ui.vr);
   const snowLabel = computed(() =>
     t(appSettings().hideSnowverlay ? "comp.main-status-bar.showSnow" : "comp.main-status-bar.hideSnow")
   );
   const showSnow = computed(() => {
-    if (!holidays() || appSettings().hideSnowverlay || reduceMotion() || lifecycle() === "background") {
-      return false;
-    }
+    if (!holidays() || appSettings().hideSnowverlay || reduceMotion()) return false;
+    if (ui.vr) return true;
+    if (lifecycle() === "background") return false;
     const state = windowState();
     return !!state?.visible && !state.minimized;
   });
@@ -691,7 +692,7 @@ export function DesktopShell(props: DesktopShellProps) {
       <View
         testID="shell-titlebar"
         class="h-8 shrink-0 bg-surface-0 flex-row items-center justify-between"
-        desktop={{ windowDrag: true }}
+        desktop={{ windowDrag: !ui.vr }}
       >
         <View class="ps-2.5 flex-row items-center gap-1">
           <View class="flex-row items-baseline">
@@ -733,7 +734,7 @@ export function DesktopShell(props: DesktopShellProps) {
             class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 relative overflow-hidden ${focusRing} ${controlMotion}`}
             accessibilityLabel={t("message-center.tooltip")}
             tooltip={<Tooltip placement="bottom" label={t("message-center.tooltip")} />}
-            onPress={() => openModal("messageCenter")}
+            onPress={() => ui.modals.openModal("messageCenter")}
           >
             <If when={unreadMessageCount() > 0}>
               <MessageCenterGlow />
@@ -754,46 +755,48 @@ export function DesktopShell(props: DesktopShellProps) {
             </If>
           </BaseButton>
 
-          <View class="w-3 h-full items-center justify-center">
-            <Text class="text-xs text-text-4">|</Text>
-          </View>
+          <If when={!ui.vr}>
+            <View class="w-3 h-full items-center justify-center">
+              <Text class="text-xs text-text-4">|</Text>
+            </View>
 
-          <BaseButton
-            testID="shell-window-minimize"
-            desktop={{ windowControl: "minimize" }}
-            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
-            accessibilityLabel="Minimize"
-            onPress={handleMinimize}
-          >
-            <Icon name="window-minimize" size={12} mono tone="muted-foreground" />
-          </BaseButton>
+            <BaseButton
+              testID="shell-window-minimize"
+              desktop={{ windowControl: "minimize" }}
+              class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
+              accessibilityLabel="Minimize"
+              onPress={handleMinimize}
+            >
+              <Icon name="window-minimize" size={12} mono tone="muted-foreground" />
+            </BaseButton>
 
-          <BaseButton
-            testID="shell-window-maximize"
-            desktop={{ windowControl: "maximize" }}
-            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
-            accessibilityLabel="Maximize"
-            onPress={handleToggleMaximize}
-          >
-            <Icon name="window-maximize" size={12} mono tone="muted-foreground" />
-          </BaseButton>
+            <BaseButton
+              testID="shell-window-maximize"
+              desktop={{ windowControl: "maximize" }}
+              class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-surface-3 active:bg-surface-2 ${focusRing} ${controlMotion}`}
+              accessibilityLabel="Maximize"
+              onPress={handleToggleMaximize}
+            >
+              <Icon name="window-maximize" size={12} mono tone="muted-foreground" />
+            </BaseButton>
 
-          <BaseButton
-            testID="shell-window-close"
-            desktop={{ windowControl: "close" }}
-            class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-destructive active:bg-destructive/85 ${focusRing} ${controlMotion}`}
-            accessibilityLabel={t("shared.modals.close")}
-            onMouseEnter={() => closeHovered.set(true)}
-            onMouseLeave={() => closeHovered.set(false)}
-            onPress={handleClose}
-          >
-            <Icon
-              name="window-close"
-              size={12}
-              mono
-              tone={closeHovered() ? "destructive-foreground" : "muted-foreground"}
-            />
-          </BaseButton>
+            <BaseButton
+              testID="shell-window-close"
+              desktop={{ windowControl: "close" }}
+              class={`w-[35px] h-8 items-center justify-center rounded-none hover:bg-destructive active:bg-destructive/85 ${focusRing} ${controlMotion}`}
+              accessibilityLabel={t("shared.modals.close")}
+              onMouseEnter={() => closeHovered.set(true)}
+              onMouseLeave={() => closeHovered.set(false)}
+              onPress={handleClose}
+            >
+              <Icon
+                name="window-close"
+                size={12}
+                mono
+                tone={closeHovered() ? "destructive-foreground" : "muted-foreground"}
+              />
+            </BaseButton>
+          </If>
         </View>
       </View>
 
@@ -1480,8 +1483,10 @@ export function DesktopShell(props: DesktopShellProps) {
       <MessageCenterDrawer />
       <VrchatLoginModal />
       <ShutdownSequenceModal />
-      <FirstRunOnboardingModal />
-      <UpdateAvailableModal />
+      <If when={!ui.vr}>
+        <FirstRunOnboardingModal />
+        <UpdateAvailableModal />
+      </If>
       <If when={debugOpen()}>
         <DeveloperDebugModal onClose={() => debugOpen.set(false)} />
       </If>

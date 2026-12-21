@@ -5,18 +5,18 @@ import {
   availableUpdate,
   downloadAndInstallAppUpdate,
   initUpdaterService,
-  modalStack,
-  navigateTo,
   runtimeInfo,
   servicesReady,
   updatePromptVersion,
   updateStatus,
 } from "../services";
+import { surfaceUi } from "../services/surface-ui";
 import { AlertDialog } from "../ui";
 
 export function UpdateAvailableModal() {
+  const ui = surfaceUi();
   const dismissed = signal<string | null>(null);
-  const ready = computed(() => servicesReady() && appSettings().userLanguagePicked && !modalStack().length);
+  const ready = computed(() => servicesReady() && appSettings().userLanguagePicked && !ui.modals.modalStack().length);
   effect(() => {
     if (ready()) queueMicrotask(() => {
       if (ready()) void initUpdaterService();
@@ -41,7 +41,7 @@ export function UpdateAvailableModal() {
         onCancel={() => dismissed.set(updatePromptVersion())}
         onConfirm={() => {
           dismissed.set(updatePromptVersion());
-          if (availableUpdate()?.canInstall) navigateTo("settingsUpdates");
+          if (availableUpdate()?.canInstall) ui.navigate("settingsUpdates");
           void downloadAndInstallAppUpdate();
         }}
       />

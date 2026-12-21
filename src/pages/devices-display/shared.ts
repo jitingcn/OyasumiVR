@@ -109,15 +109,15 @@ const UNREPAIRABLE_STATUSES: ReadonlyArray<SteamFrameConnectionStatus | undefine
   "needsAppUpdate",
 ];
 
-let pendingDeviceManagerTab: "devices" | "tags" | null = null;
+const pendingDeviceManagerTabs = new Map<boolean, "devices" | "tags">();
 
-export function setNextDeviceManagerTab(tab: "devices" | "tags"): void {
-  pendingDeviceManagerTab = tab;
+export function setNextDeviceManagerTab(vr: boolean, tab: "devices" | "tags"): void {
+  pendingDeviceManagerTabs.set(vr, tab);
 }
 
-export function consumeNextDeviceManagerTab(): "devices" | "tags" | null {
-  const next = pendingDeviceManagerTab;
-  pendingDeviceManagerTab = null;
+export function consumeNextDeviceManagerTab(vr: boolean) {
+  const next = pendingDeviceManagerTabs.get(vr);
+  pendingDeviceManagerTabs.delete(vr);
   return next;
 }
 

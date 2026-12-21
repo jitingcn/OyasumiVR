@@ -1,4 +1,5 @@
 import { computed, effect, openUrl, signal, untracked } from "nsh";
+import type { RouteId } from "../../../contracts/routes";
 import { t } from "../../../i18n";
 import type {
   DisableResult,
@@ -17,6 +18,7 @@ import {
   updateAppSettings,
   updateAutomationConfig,
 } from "../../foundation";
+import type { SurfaceUi } from "../../surface-ui";
 import { oscVrchatAddress, oscVrchatOscQueryAddress } from "../osc";
 import { vrchatProcessActive, vrchatSocketStatus, vrchatStatus } from "../vrchat-api";
 import { vrcLogCurrentFile } from "../vrchat-log";
@@ -25,7 +27,7 @@ export type MessageCenterSeverity = "info" | "warning" | "error";
 
 export interface MessageCenterAction {
   label: TString;
-  action: () => void | Promise<void>;
+  action: (ui?: SurfaceUi) => void | Promise<void>;
 }
 
 export interface MessageCenterItem {
@@ -61,10 +63,10 @@ export interface MessageCenterMonitorProviders {
   onEnableElevatedFeatures?: () => void | Promise<void>;
   onDisableElevatedFeatures?: () => void | Promise<void>;
   onDisableGpuAutomations?: () => void | Promise<void>;
-  onCalibrateSleepDetector?: () => void;
-  onPairSteamFrame?: (deviceId: string) => void;
-  onOpenDebugReport?: () => void;
-  onOpenSettingsRoute?: (route: string) => void;
+  onCalibrateSleepDetector?: (ui?: SurfaceUi) => void;
+  onPairSteamFrame?: (deviceId: string, ui?: SurfaceUi) => void;
+  onOpenDebugReport?: (ui?: SurfaceUi) => void;
+  onOpenSettingsRoute?: (route: RouteId, ui?: SurfaceUi) => void;
 }
 
 interface LighthouseConnectsState {
@@ -349,7 +351,7 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
       ? [
           {
             label: "message-center.messages.sleepCalibrationRequired.calibrate",
-            action: () => p.onCalibrateSleepDetector?.(),
+            action: (ui) => p.onCalibrateSleepDetector?.(ui),
           },
         ]
       : undefined,
@@ -393,12 +395,12 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
       if (p.onOpenDebugReport) {
         actions.push({
           label: "message-center.actions.uploadDebugReport",
-          action: () => p.onOpenDebugReport?.(),
+          action: (ui) => p.onOpenDebugReport?.(ui),
         });
       } else if (p.onOpenSettingsRoute) {
         actions.push({
           label: "message-center.actions.uploadDebugReport",
-          action: () => p.onOpenSettingsRoute?.("settingsTroubleshooting"),
+          action: (ui) => p.onOpenSettingsRoute?.("settingsTroubleshooting", ui),
         });
       }
       actions.push({
@@ -473,7 +475,7 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
     if (p.onOpenSettingsRoute) {
       actions.push({
         label: "message-center.actions.configure",
-        action: () => p.onOpenSettingsRoute?.("gpuAutomations"),
+        action: (ui) => p.onOpenSettingsRoute?.("gpuAutomations", ui),
       });
     }
     out.push({
@@ -533,7 +535,7 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
     if (p.onOpenSettingsRoute) {
       actions.push({
         label: "message-center.actions.configure",
-        action: () => p.onOpenSettingsRoute?.("settingsGeneral"),
+        action: (ui) => p.onOpenSettingsRoute?.("settingsGeneral", ui),
       });
     }
     out.push({
@@ -636,7 +638,7 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
         ? [
             {
               label: "steamFrame.actions.pair",
-              action: () => p.onPairSteamFrame?.(deviceId),
+              action: (ui) => p.onPairSteamFrame?.(deviceId, ui),
             },
           ]
         : undefined,

@@ -230,21 +230,4 @@ fn js_bundle_renders_all_overlay_roles_and_dispatches_laser_ray_actions() {
         "splash: canvas corner must be transparent"
     );
     assert_ne!(notif_frame, splash_frame);
-
-    // 6. DashboardNotice role renders visible RGBA frame.
-    let mut notice = JsOverlayPanel::from_source(source.to_owned(), DASHBOARD_PIXELS, "en-US")
-        .expect("mount dashboardNotice JsOverlayPanel");
-    notice
-        .push_host_payload(&OverlayHostPayload::dashboard_notice(
-            &state,
-            Some("Desktop mirror unavailable.".into()),
-        ))
-        .expect("push dashboardNotice payload");
-    let notice_frame = notice
-        .surface
-        .snapshot(SNAPSHOT_TIMEOUT)
-        .expect("snapshot dashboardNotice")
-        .to_vec();
-    assert_has_visible_pixels(&notice_frame, DASHBOARD_PIXELS, "dashboardNotice");
-    assert_ne!(splash_frame, notice_frame);
 }

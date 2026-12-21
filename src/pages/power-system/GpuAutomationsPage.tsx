@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, Image, signal, Text, View } from "nsh";
 import afterburnerIcon from "../../../assets/images/afterburner_icon.png";
 import { t } from "../../i18n";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
   type ExecutableReferenceStatus,
@@ -122,6 +123,8 @@ function clampPercent(value: number): number {
 
 /** GPU Automations view with 3-state gate, NVML power limits tab, and MSI Afterburner tab. */
 export function GpuAutomationsPage() {
+  const ui = surfaceUi();
+  const visible = () => ui.vr || mainWindowOpen();
   const activeTab = signal<GpuAutomationsTab>(
     gpuSidecarRequired() && !gpuPowerLimitsRequired() ? "MSI_AFTERBURNER" : "POWER_LIMITS"
   );
@@ -145,13 +148,13 @@ export function GpuAutomationsPage() {
   });
 
   effect(() => {
-    if (!mainWindowOpen() || !gpuAutomationsEnabled()) return;
+    if (!visible() || !gpuAutomationsEnabled()) return;
     cleanup(retainGpuSidecar());
     void ensureGpuSidecar();
   });
 
   const powerTabVisible = computed(
-    () => mainWindowOpen() && panel() === "ENABLED" && activeTab() === "POWER_LIMITS"
+    () => visible() && panel() === "ENABLED" && activeTab() === "POWER_LIMITS"
   );
   effect(() => {
     if (powerTabVisible()) void refreshNvml();

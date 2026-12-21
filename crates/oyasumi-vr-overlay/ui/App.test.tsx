@@ -389,7 +389,7 @@ test("queued notifications leave room for a long translated message and reset th
   expect(app.layout("id:overlay-notification-progress")!.width).toBe(300);
 });
 
-test("notifications 800px toast, top-half tooltip, frameless splash, dashboardNotice, and CJK locale render cleanly", async () => {
+test("notifications 800px toast, top-half tooltip, frameless splash, and CJK locale render cleanly", async () => {
   const app = await open("./App.tsx", { ...BASE_OPTIONS, height: 512 });
 
   await app.host.send("overlay", {
@@ -431,20 +431,6 @@ test("notifications 800px toast, top-half tooltip, frameless splash, dashboardNo
   expect(app.shows("text:VR")).toBe(true);
   expect(app.shows("text:VR Sleeping Utilities")).toBe(true);
 
-  await app.setViewport(1280, 720);
-  await app.host.send("overlay", {
-    role: "dashboardNotice",
-    state: DEFAULT_OVERLAY_STATE,
-    dashboardNotice: "Window capture is disabled.",
-  } satisfies OverlayHostPayload);
-  await app.waitFor("id:overlay-dashboard-notice");
-  expect(app.shows("text:Window capture is disabled.")).toBe(true);
-  await app.press("id:overlay-dashboard-notice-action");
-  expect(app.host.posts()).toEqual([
-    { name: "action", data: { type: "showMainWindow" } },
-  ]);
-
-  await app.setViewport(1024, 1024);
   await app.host.send("overlay", {
     role: "dashboard",
     state: { ...DEFAULT_OVERLAY_STATE, locale: "ja" },

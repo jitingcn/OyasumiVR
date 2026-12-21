@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, linkedSignal, signal, Text, View } from "nsh";
 import { Combobox, type EditorDiagnostic } from "nsh/base";
+import { surfaceUi } from "../../services/surface-ui";
 import { t } from "../../i18n";
 import {
   OSC_SCRIPT_VERSION,
@@ -103,7 +104,8 @@ const DEFAULT_PARAM_VALUES: Record<OscParameterType, string> = {
 };
 
 const AUTOCOMPLETE_INFO = "OSC_SCRIPT_SIMPLE_EDITOR_VRCHAT_AUTOCOMPLETE_INFO";
-const autocompleteDialogOwner = signal<string | null>(null);
+const desktopHelpOwner = signal<string | null>(null);
+const dashboardHelpOwner = signal<string | null>(null);
 
 const avatarAddresses = computed(() =>
   (currentAvatarContext()?.parameters ?? [])
@@ -281,6 +283,7 @@ function computeSimpleDiagnostics(entries: readonly EditorActionEntry[]): {
  * command viewing, editing, and removal alongside raw script code with live diagnostics.
  */
 export function OscScriptEditor(props: OscScriptEditorProps) {
+  const autocompleteDialogOwner = surfaceUi().vr ? dashboardHelpOwner : desktopHelpOwner;
   const editorMode = signal<EditorMode>("SIMPLE");
   const owner = props.testIDPrefix;
   const eligibleForHelp = computed(() =>

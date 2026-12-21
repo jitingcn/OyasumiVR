@@ -60,7 +60,7 @@ export function RouteView(props: RouteViewProps) {
       case "overview":
         return <OverviewPage onNavigate={props.onNavigate} />;
       case "sleepDetection":
-        return <SleepDetectionPage />;
+        return <SleepDetectionPage onNavigate={props.onNavigate} />;
       case "deviceManager":
         return <DeviceManagerPage onOpenDevice={(deviceId) => props.onNavigate("deviceDetail", deviceId)} />;
       case "deviceDetail":

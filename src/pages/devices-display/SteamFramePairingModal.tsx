@@ -1,4 +1,4 @@
-import { Clipboard, computed, Image, openUrl, Text, View, type ImageAsset } from "nsh";
+import { batch, Clipboard, computed, Image, openUrl, signal, Text, View, type ImageAsset } from "nsh";
 import approvalPendingSvg from "../../../assets/images/steam-frame-pairing/approval-pending.svg";
 import devicesSvg from "../../../assets/images/steam-frame-pairing/devices.svg";
 import notFoundSvg from "../../../assets/images/steam-frame-pairing/not-found.svg";
@@ -9,7 +9,8 @@ import settingsSvg from "../../../assets/images/steam-frame-pairing/settings.svg
 import setupInterruptedSvg from "../../../assets/images/steam-frame-pairing/setup-interrupted.svg";
 import setupRunningSvg from "../../../assets/images/steam-frame-pairing/setup-running.svg";
 import { t } from "../../i18n";
-import { STEAM_FRAME_UNINSTALL_COMMAND, type SteamFramePage, type SteamFrameSetupStage } from "../../models";
+import { STEAM_FRAME_UNINSTALL_COMMAND, type DMKnownDevice, type SteamFramePage, type SteamFrameSetupStage } from "../../models";
+import { surfaceUi } from "../../services/surface-ui";
 import { showToast } from "../../services";
 import { steamFrameEnrollment as enrollment } from "../../services/hardware-system/steam-frame-enrollment";
 import { isValidHostname, isValidIPv4, isValidIPv6 } from "../../utils/regex-utils";
@@ -77,7 +78,17 @@ const BACK_PAGE: Partial<Record<SteamFramePage, SteamFramePage>> = {
 const UNINSTALL_GUIDE_URL =
   "https://raphii.co/oyasumivr/hidden/troubleshooting/steam-frame-uninstall/";
 
+const pairingInVr = signal(false);
+
+export function openSteamFramePairing(vr: boolean, device: DMKnownDevice) {
+  batch(() => {
+    enrollment.open(device);
+    if (enrollment.visible() && enrollment.flow()?.deviceId === device.id) pairingInVr.set(vr);
+  });
+}
+
 export function SteamFramePairingModal() {
+  const ui = surfaceUi();
   const { flow, go, discover, close: closeWizard, cancel: handleCancel, leaveCleanup } = enrollment;
   const page = computed(() => flow()?.page ?? "intro");
   const busy = computed(() => flow()?.busy ?? false);
@@ -148,12 +159,12 @@ export function SteamFramePairingModal() {
   return (
     <Dialog
       testID="steam-frame-pairing-modal"
-      open={enrollment.visible()}
+      open={pairingInVr() === ui.vr && enrollment.visible()}
       size="xl"
       closeOnEscape={false}
       closeOnBackdropPress={false}
       onOpenChange={(e) => {
-        if (!e.open && !busy()) {
+        if (!e.open && pairingInVr() === ui.vr && !busy()) {
           closeWizard();
         }
       }}

@@ -9,7 +9,6 @@ import {
   type LighthouseDevicePowerState,
 } from "../../models";
 import {
-  activeRoute,
   addTagToDevice,
   appSettings,
   BIGSCREEN_BEYOND_BOUNDS,
@@ -20,7 +19,6 @@ import {
   getSteamFramePairingForDevice,
   isDeviceObserved,
   lighthouseDevices,
-  navigateTo,
   openvrDevices,
   reinstallSteamFrameHelper,
   removeTagFromDevice,
@@ -32,6 +30,7 @@ import {
   updateSteamFrameHelper,
   VALVE_INDEX_BOUNDS,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import { ownDeviceSettings } from "../../utils/device-settings-utils";
 import {
   Alert,
@@ -81,8 +80,7 @@ import {
   type SteamFramePill,
   type SteamFrameRowAction,
 } from "./shared";
-import { steamFrameEnrollment } from "../../services/hardware-system/steam-frame-enrollment";
-import { SteamFramePairingModal } from "./SteamFramePairingModal";
+import { openSteamFramePairing, SteamFramePairingModal } from "./SteamFramePairingModal";
 import { SteamFrameUnpairModal } from "./SteamFrameUnpairModal";
 
 export interface DeviceDetailPageProps {
@@ -126,7 +124,8 @@ function maxBrightnessConfigForModel(
 
 /** Detailed view for a known VR device matching upstream breadcrumb, sticky device header, HMD display/BSB fan settings, Steam Frame tab, and Lighthouse V1 wizard. */
 export function DeviceDetailPage(props: DeviceDetailPageProps) {
-  const resolvedDeviceId = computed(() => props.deviceId ?? activeRoute().deviceId ?? null);
+  const ui = surfaceUi();
+  const resolvedDeviceId = computed(() => props.deviceId ?? ui.route().deviceId ?? null);
   const device = computed<DMKnownDevice | undefined>(() => {
     const id = resolvedDeviceId();
     return id ? getKnownDeviceById(id) : undefined;
@@ -151,12 +150,12 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     if (props.onBack) {
       props.onBack();
     } else {
-      navigateTo("deviceManager");
+      ui.navigate("deviceManager");
     }
   };
 
   const openTagsTab = () => {
-    setNextDeviceManagerTab("tags");
+    setNextDeviceManagerTab(ui.vr, "tags");
     goBack();
   };
 
@@ -276,7 +275,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
     switch (action) {
       case "pair":
       case "pairAgain":
-        steamFrameEnrollment.open(d);
+        openSteamFramePairing(ui.vr, d);
         break;
       case "retryUpdate":
         if (pairing) void updateSteamFrameHelper(pairing.id).catch(() => {});
@@ -1092,7 +1091,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                             testID="device-detail-sf-pair-this-btn"
                             variant="primary"
                             label={t("steamFrame.actions.pairThis")}
-                            onPress={() => steamFrameEnrollment.open(dev())}
+                            onPress={() => openSteamFramePairing(ui.vr, dev())}
                           />
                         </If>
                       </View>
@@ -1163,7 +1162,7 @@ export function DeviceDetailPage(props: DeviceDetailPageProps) {
                                 variant="primary"
                                 size="sm"
                                 label={t("steamFrame.actions.pairAgain")}
-                                onPress={() => steamFrameEnrollment.open(dev())}
+                                onPress={() => openSteamFramePairing(ui.vr, dev())}
                               />
                             </SettingRow>
                           </If>

@@ -107,8 +107,7 @@ export type OverlaySurfaceRole =
   | "dashboard"
   | "notifications"
   | "tooltip"
-  | "splash"
-  | "dashboardNotice";
+  | "splash";
 
 export interface OverlayNotificationItem {
   id: string;

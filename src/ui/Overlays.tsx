@@ -421,6 +421,8 @@ export function ToastStack(props: ToastStackProps) {
 }
 
 const sharedToastManager = new ToastManager();
+const toastHosts = new Set<() => boolean>();
+let toastTimer: ReturnType<typeof setInterval> | undefined;
 const toastRevision = signal(0);
 let toastCounter = 0;
 
@@ -502,11 +504,19 @@ export function ToastHost(props: ToastHostProps) {
   effect(() => {
     const active = entries().length > 0;
     if (!active) return;
-    const timer = setInterval(() => {
-      const res = sharedToastManager.advance(expanded());
-      if (res.changed) bumpToasts();
+    toastHosts.add(expanded);
+    toastTimer ??= setInterval(() => {
+      let paused = false;
+      for (const isExpanded of toastHosts) paused ||= isExpanded();
+      if (sharedToastManager.advance(paused).changed) bumpToasts();
     }, 80);
-    cleanup(() => clearInterval(timer));
+    cleanup(() => {
+      toastHosts.delete(expanded);
+      if (!toastHosts.size) {
+        clearInterval(toastTimer);
+        toastTimer = undefined;
+      }
+    });
   });
 
   const placement = () => props.placement ?? "bottomRight";

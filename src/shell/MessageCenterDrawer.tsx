@@ -3,18 +3,18 @@ import { Button as BaseButton } from "nsh/base";
 import illustrationOk from "../../assets/images/illustration_ok.png";
 import { t } from "../i18n";
 import {
-  closeModal,
   hiddenMessageIds,
   hideMessage,
-  isModalOpen,
   messages,
   removeMessage,
   resolveTranslatableString,
   unhideAllMessages,
   unhideMessage,
   visibleMessages,
+  type MessageCenterAction,
   type MessageCenterSeverity,
 } from "../services";
+import { surfaceUi } from "../services/surface-ui";
 import {
   Badge,
   Button,
@@ -44,6 +44,8 @@ function severityToIcon(severity: MessageCenterSeverity | undefined): {
 
 /** Global Message Center modal listing active and hidden runtime alerts with async busy states. */
 export function MessageCenterDrawer() {
+  const ui = surfaceUi();
+  const { isModalOpen, closeModal } = ui.modals;
   const showHidden = signal(false);
   const busyActions = signal<Readonly<Record<string, boolean>>>({});
 
@@ -53,12 +55,12 @@ export function MessageCenterDrawer() {
 
   const isItemHidden = (id: string) => hiddenMessageIds().includes(id);
 
-  const runAction = async (itemId: string, actionIndex: number, fn: () => void | Promise<void>) => {
+  const runAction = async (itemId: string, actionIndex: number, fn: MessageCenterAction["action"]) => {
     const key = `${itemId}:${actionIndex}`;
     if (busyActions()[key]) return;
     busyActions.update((prev) => ({ ...prev, [key]: true }));
     try {
-      await fn();
+      await fn(ui);
     } finally {
       busyActions.update((prev) => {
         const next = { ...prev };

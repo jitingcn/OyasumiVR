@@ -3,7 +3,7 @@ import type { OverlayDeviceSummary } from "../contracts/overlay-state";
 import type { RouteId, RouteState } from "../contracts/routes";
 import {
   appSettings,
-  closeModal,
+  desktopModals,
   initAppSettings,
   initAutomationConfigs,
   initCore,
@@ -11,7 +11,6 @@ import {
   initEventLog,
   initSleepModeState,
   initStores,
-  openModal,
   resetAppSettings,
   resetAutomationConfigs,
   resetBridgeForTest,
@@ -93,6 +92,7 @@ import {
   stopMqttService,
   stopVrchatService,
 } from "./social-integrations";
+import type { SurfaceUi } from "./surface-ui";
 
 /** Active desktop route (`RouteId` + optional `deviceId`). */
 export const activeRoute = signal<RouteState>({ id: "overview" });
@@ -106,6 +106,13 @@ let stopCallbacks: Array<() => void> = [];
 /** Navigates the desktop shell to a typed `RouteId`. */
 export function navigateTo(id: RouteId, deviceId?: string): void {
   activeRoute.set(deviceId ? { id, deviceId } : { id });
+}
+
+function navigateFromMessage(ui: SurfaceUi | undefined, id: RouteId, deviceId?: string) {
+  const modals = ui?.modals ?? desktopModals;
+  modals.closeModal("messageCenter");
+  (ui?.navigate ?? navigateTo)(id, deviceId);
+  return modals;
 }
 
 function mapOverlayDevice(d: ReturnType<typeof openvrDevices>[number]): OverlayDeviceSummary {
@@ -302,23 +309,17 @@ export async function bootstrapApp(): Promise<void> {
         onDisableGpuAutomations: () => {
           disableGpuAutomations();
         },
-        onCalibrateSleepDetector: () => {
-          closeModal("messageCenter");
-          navigateTo("sleepDetection");
-          openModal("sleepDetectorCalibration");
+        onCalibrateSleepDetector: (ui) => {
+          navigateFromMessage(ui, "sleepDetection").openModal("sleepDetectorCalibration");
         },
-        onPairSteamFrame: (deviceId) => {
-          closeModal("messageCenter");
-          navigateTo("deviceDetail", deviceId);
+        onPairSteamFrame: (deviceId, ui) => {
+          navigateFromMessage(ui, "deviceDetail", deviceId);
         },
-        onOpenDebugReport: () => {
-          closeModal("messageCenter");
-          navigateTo("settingsTroubleshooting");
-          openModal("debugReport");
+        onOpenDebugReport: (ui) => {
+          navigateFromMessage(ui, "settingsTroubleshooting").openModal("debugReport");
         },
-        onOpenSettingsRoute: (route) => {
-          closeModal("messageCenter");
-          navigateTo(route as RouteId);
+        onOpenSettingsRoute: (route, ui) => {
+          navigateFromMessage(ui, route);
         },
       })
     );

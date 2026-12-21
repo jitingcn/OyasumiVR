@@ -1,3 +1,5 @@
+include = [{ path = "../.nsh/steamvr-host.toml", optional = true }]
+
 [target.x86_64-pc-windows-msvc]
 rustflags = [
   "-C", "link-arg=/DELAYLOAD:steam_api64.dll",

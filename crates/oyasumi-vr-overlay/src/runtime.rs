@@ -1,9 +1,5 @@
-//! Unified in-process VR overlay runtime orchestrating Dashboard, Tooltip, Notification,
-//! Mic Mute Indicator, Splash, and Windows SteamVR Dashboard desktop mirror overlays.
-//!
-//! Driven exclusively by in-process `watch::Receiver<OverlayAppState>` and
-//! `mpsc::Receiver<OverlayCommand>` channels with zero gRPC, zero `.unwrap()` on runtime paths,
-//! and recoverable OpenVR / capture error handling.
+//! In-process runtime for the floating controller panel, SteamVR dashboard tab,
+//! tooltips, notifications, microphone indicator, and splash.
 
 use std::collections::VecDeque;
 use std::ffi::CStr;
@@ -20,7 +16,6 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::OverlayAppState;
-use crate::desktop_mirror::DesktopMirror;
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 use crate::math::pointer_dot_transform;
 use crate::math::{
@@ -58,10 +53,10 @@ pub const SPLASH_SORT_ORDER: u32 = 150;
 pub const SPLASH_LERP_ALPHA: f32 = 0.02;
 pub const SPLASH_PIXELS: [u32; 2] = [1024, 1024];
 
-pub const DESKTOP_DASHBOARD_KEY: &CStr = c"co.raphii.oyasumivr:MainDashboard";
-pub const DESKTOP_DASHBOARD_NAME: &CStr = c"OyasumiVR";
-pub const DESKTOP_DASHBOARD_WIDTH_METERS: f32 = 2.8;
-pub const DESKTOP_NOTICE_PIXELS: [u32; 2] = [1280, 720];
+pub const MAIN_DASHBOARD_KEY: &CStr = c"co.raphii.oyasumivr:MainDashboard";
+pub const MAIN_DASHBOARD_NAME: &CStr = c"OyasumiVR";
+pub const MAIN_DASHBOARD_WIDTH_METERS: f32 = 2.8;
+pub const MAIN_DASHBOARD_PIXELS: [u32; 2] = [1120, 756];
 
 pub const POINTER_LEFT_KEY: &CStr = c"co.raphii.oyasumivr:PointerLeft";
 pub const POINTER_LEFT_NAME: &CStr = c"OyasumiVR Left Pointer";
@@ -177,8 +172,6 @@ pub enum OverlayCommand {
         left_down: bool,
         right_down: bool,
     },
-    SetDesktopMirrorEnabled(bool),
-    SetDesktopMirrorTargetPid(Option<u32>),
     Shutdown,
 }
 
@@ -218,8 +211,6 @@ pub struct OverlayHostPayload {
     pub notifications: Option<Vec<OverlayHostNotification>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tooltip_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dashboard_notice: Option<String>,
 }
 
 impl OverlayHostPayload {
@@ -229,7 +220,6 @@ impl OverlayHostPayload {
             state: overlay_state_to_snapshot_json(state),
             notifications: None,
             tooltip_text: None,
-            dashboard_notice: None,
         }
     }
 
@@ -239,7 +229,6 @@ impl OverlayHostPayload {
             state: overlay_state_to_snapshot_json(state),
             notifications: Some(items.iter().map(OverlayHostNotification::from).collect()),
             tooltip_text: None,
-            dashboard_notice: None,
         }
     }
 
@@ -249,7 +238,6 @@ impl OverlayHostPayload {
             state: overlay_state_to_snapshot_json(state),
             notifications: None,
             tooltip_text,
-            dashboard_notice: None,
         }
     }
 
@@ -259,17 +247,6 @@ impl OverlayHostPayload {
             state: overlay_state_to_snapshot_json(state),
             notifications: None,
             tooltip_text: None,
-            dashboard_notice: None,
-        }
-    }
-
-    pub fn dashboard_notice(state: &OverlayAppState, notice: Option<String>) -> Self {
-        Self {
-            role: "dashboardNotice".into(),
-            state: overlay_state_to_snapshot_json(state),
-            notifications: None,
-            tooltip_text: None,
-            dashboard_notice: notice,
         }
     }
 
@@ -352,8 +329,7 @@ pub type OverlayActionSink = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
 #[derive(Clone)]
 pub struct OverlayRuntimeConfig {
     pub enabled: bool,
-    pub desktop_mirror_enabled: bool,
-    pub desktop_mirror_pid: Option<u32>,
+    pub main_dashboard_visibility: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     pub dashboard_icon: Option<PathBuf>,
     pub overlay_bundle_path: Option<PathBuf>,
     pub action_sink: Option<OverlayActionSink>,
@@ -374,8 +350,10 @@ impl fmt::Debug for OverlayRuntimeConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OverlayRuntimeConfig")
             .field("enabled", &self.enabled)
-            .field("desktop_mirror_enabled", &self.desktop_mirror_enabled)
-            .field("desktop_mirror_pid", &self.desktop_mirror_pid)
+            .field(
+                "main_dashboard_visibility",
+                &self.main_dashboard_visibility.is_some(),
+            )
             .field("dashboard_icon", &self.dashboard_icon)
             .field("overlay_bundle_path", &self.overlay_bundle_path)
             .field(
@@ -404,8 +382,7 @@ impl Default for OverlayRuntimeConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            desktop_mirror_enabled: cfg!(windows),
-            desktop_mirror_pid: None,
+            main_dashboard_visibility: None,
             dashboard_icon: None,
             overlay_bundle_path: None,
             action_sink: None,
@@ -781,7 +758,7 @@ impl SplashOverlayState {
 pub struct OverlayRuntimeSnapshot {
     pub enabled: bool,
     pub openvr_connected: bool,
-    pub desktop_mirror_active: bool,
+    pub main_dashboard_active: bool,
     pub dashboard_open: bool,
     pub dashboard_closing: bool,
     pub tooltip_shown: bool,
@@ -1085,35 +1062,6 @@ mod surfaces {
             )
     }
 
-    #[component]
-    pub(super) fn DashboardNoticeRoot() -> impl IntoElement {
-        let notice = signal(String::new());
-        on_host_event("dashboardNotice", move |json| {
-            if let Ok(payload) = serde_json::from_value::<TooltipPayload>(json.clone()) {
-                notice.set(payload.text.unwrap_or_default());
-            }
-        });
-        view()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x11131a))
-            .p(px(24.0))
-            .gap(px(12.0))
-            .child(text("OyasumiVR").text_color(rgb(0xf8fafc)))
-            .child(
-                text(move || {
-                    let msg = notice.get();
-                    if msg.trim().is_empty() {
-                        "Open the OyasumiVR desktop window to mirror it in SteamVR.".to_owned()
-                    } else {
-                        msg
-                    }
-                })
-                .text_color(rgb(0x94a3b8)),
-            )
-    }
-
     pub(super) struct PanelSurface {
         pub surface: Surface,
         pub host: HostChannel,
@@ -1228,25 +1176,6 @@ mod surfaces {
             }
         }
 
-        pub(super) fn push_dashboard_notice(
-            &self,
-            state: &OverlayAppState,
-            notice: Option<String>,
-        ) {
-            match self {
-                Self::Rust(panel) => {
-                    panel.send_json("dashboardNotice", &TooltipPayload { text: notice })
-                }
-                Self::Js(panel) => {
-                    if let Err(err) = panel
-                        .push_host_payload(&OverlayHostPayload::dashboard_notice(state, notice))
-                    {
-                        log::warn!("failed to push JS dashboard notice payload: {err}");
-                    }
-                }
-            }
-        }
-
         pub(super) fn drain_actions(&self) -> Vec<serde_json::Value> {
             match self {
                 Self::Rust(_) => Vec::new(),
@@ -1254,12 +1183,6 @@ mod surfaces {
             }
         }
     }
-}
-
-#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-fn needs_desktop_tab(owned: bool, listed: impl Fn(&CStr) -> bool) -> bool {
-    // Steam may mirror an already running OyasumiVR until another desktop game starts.
-    !listed(c"valve.steam.desktopgame.2538150") && (owned || !listed(DESKTOP_DASHBOARD_KEY))
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
@@ -1273,8 +1196,10 @@ struct LiveOpenVrSession {
     pointer_left: Option<openvr_overlay::OverlaySurfaceHandle>,
     pointer_right: Option<openvr_overlay::OverlaySurfaceHandle>,
     pointer_visible: [bool; 2],
-    next_desktop_tab_check: Option<Instant>,
-    desktop_tab: Option<(
+    #[cfg(windows)]
+    next_main_tab_attempt: Option<Instant>,
+    #[cfg(windows)]
+    main_tab: Option<(
         openvr_overlay::OverlaySurfaceHandle,
         openvr_overlay::OverlaySurfaceHandle,
     )>,
@@ -1282,7 +1207,6 @@ struct LiveOpenVrSession {
     tooltip_surface: Option<surfaces::OverlaySurface>,
     notification_surface: Option<surfaces::OverlaySurface>,
     splash_surface: Option<surfaces::OverlaySurface>,
-    notice_surface: Option<surfaces::OverlaySurface>,
     mic_alpha: Option<f32>,
     mic_animating: bool,
     js_source: Option<Arc<str>>,
@@ -1302,8 +1226,7 @@ struct LiveOpenVrSession {
     #[cfg(windows)]
     uploader_splash: Option<openvr_overlay::D3d11Uploader>,
     #[cfg(windows)]
-    uploader_desktop: Option<openvr_overlay::D3d11Uploader>,
-    desktop_scale: [f32; 2],
+    uploader_main: Option<openvr_overlay::D3d11Uploader>,
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
@@ -1460,13 +1383,14 @@ impl LiveOpenVrSession {
             pointer_left,
             pointer_right,
             pointer_visible: [false, false],
-            next_desktop_tab_check: None,
-            desktop_tab: None,
+            #[cfg(windows)]
+            next_main_tab_attempt: None,
+            #[cfg(windows)]
+            main_tab: None,
             dashboard_surface: None,
             tooltip_surface: None,
             notification_surface: None,
             splash_surface: None,
-            notice_surface: None,
             mic_alpha: None,
             mic_animating: false,
             js_source,
@@ -1486,37 +1410,36 @@ impl LiveOpenVrSession {
             #[cfg(windows)]
             uploader_splash: None,
             #[cfg(windows)]
-            uploader_desktop: None,
-            desktop_scale: DESKTOP_NOTICE_PIXELS.map(|size| size as f32),
+            uploader_main: None,
         })
     }
 
-    fn refresh_desktop_tab(&mut self, config: &OverlayRuntimeConfig, now: Instant) {
-        if self.next_desktop_tab_check.is_some_and(|at| now < at) {
+    #[cfg(windows)]
+    fn ensure_main_tab(&mut self, config: &OverlayRuntimeConfig, now: Instant) {
+        if self.main_tab.is_some()
+            || config.main_dashboard_visibility.is_none()
+            || self.next_main_tab_attempt.is_some_and(|at| now < at)
+        {
             return;
         }
-        self.next_desktop_tab_check = Some(now + Duration::from_secs(1));
-        if !needs_desktop_tab(self.desktop_tab.is_some(), |key| {
-            self.host.has_dashboard_tab(key)
-        }) {
-            self.desktop_tab = None;
-        } else if self.desktop_tab.is_none() {
-            self.desktop_scale = DESKTOP_NOTICE_PIXELS.map(|size| size as f32);
-            self.desktop_tab = self
-                .host
-                .create_dashboard_overlay(
-                    DESKTOP_DASHBOARD_KEY,
-                    DESKTOP_DASHBOARD_NAME,
-                    config.dashboard_icon.as_deref(),
-                )
-                .and_then(|(main, thumb)| {
-                    main.set_width(DESKTOP_DASHBOARD_WIDTH_METERS)?;
-                    main.set_premultiplied(true)?;
-                    Ok((main, thumb))
-                })
-                .map_err(|e| log::warn!("create SteamVR dashboard tab failed: {e}"))
-                .ok();
+        self.next_main_tab_attempt = Some(now + Duration::from_secs(1));
+        if self.host.has_dashboard_tab(MAIN_DASHBOARD_KEY) {
+            return;
         }
+        self.main_tab = self
+            .host
+            .create_dashboard_overlay(
+                MAIN_DASHBOARD_KEY,
+                MAIN_DASHBOARD_NAME,
+                config.dashboard_icon.as_deref(),
+            )
+            .and_then(|(main, thumb)| {
+                main.set_width(MAIN_DASHBOARD_WIDTH_METERS)?;
+                main.set_premultiplied(true)?;
+                Ok((main, thumb))
+            })
+            .map_err(|e| log::warn!("create SteamVR dashboard tab failed: {e}"))
+            .ok();
     }
 
     fn ensure_dashboard_handle(&mut self) -> bool {
@@ -1626,32 +1549,13 @@ impl LiveOpenVrSession {
         self.splash_surface.as_mut()
     }
 
-    fn ensure_notice_surface(
-        &mut self,
-        state: &OverlayAppState,
-    ) -> Option<&mut surfaces::OverlaySurface> {
-        if self.notice_surface.is_none() {
-            self.notice_surface = Self::init_surface(
-                self.js_source.as_deref(),
-                &self.surface_locale,
-                DESKTOP_NOTICE_PIXELS,
-                "dashboard notice",
-                surfaces::PanelSurface::new::<surfaces::DashboardNoticeRoot>,
-            );
-            if let Some(surface) = &self.notice_surface {
-                surface.push_dashboard_notice(state, None);
-            }
-        }
-        self.notice_surface.as_mut()
-    }
-
     fn rebuild_js_surfaces(&mut self, locale: &str) {
         let normalized = normalize_bcp47_locale(locale);
         self.surface_locale = normalized.to_owned();
         let Some(source) = self.js_source.as_deref() else {
             return;
         };
-        let specs: [(&mut Option<surfaces::OverlaySurface>, [u32; 2], &str); 5] = [
+        let specs: [(&mut Option<surfaces::OverlaySurface>, [u32; 2], &str); 4] = [
             (&mut self.dashboard_surface, DASHBOARD_PIXELS, "dashboard"),
             (&mut self.tooltip_surface, TOOLTIP_PIXELS, "tooltip"),
             (
@@ -1660,11 +1564,6 @@ impl LiveOpenVrSession {
                 "notification",
             ),
             (&mut self.splash_surface, SPLASH_PIXELS, "splash"),
-            (
-                &mut self.notice_surface,
-                DESKTOP_NOTICE_PIXELS,
-                "dashboard notice",
-            ),
         ];
         for (slot, pixels, label) in specs {
             if slot.is_none() {
@@ -1710,16 +1609,21 @@ impl LiveOpenVrSession {
         }
     }
 
-    fn clear_desktop(&mut self) {
-        if let Some((main, _)) = &mut self.desktop_tab {
-            main.hide_keyboard();
-            let _ = main.clear_texture();
-        }
-        self.notice_surface = None;
-        #[cfg(windows)]
-        {
-            self.uploader_desktop = None;
-        }
+    #[cfg(windows)]
+    fn tick_main_tab(
+        &mut self,
+        dashboard: &mut crate::main_dashboard::MainDashboard,
+    ) -> Result<(), String> {
+        let Some((tab, _)) = &mut self.main_tab else {
+            return Ok(());
+        };
+        let uploader = match &mut self.uploader_main {
+            Some(uploader) => uploader,
+            slot @ None => {
+                Self::ensure_uploader(&self.host, &mut self.d3d_seed, slot, MAIN_DASHBOARD_PIXELS)?
+            }
+        };
+        dashboard.tick(tab, uploader)
     }
 
     #[cfg(windows)]
@@ -1817,7 +1721,7 @@ impl Wake for CommandWake {
     }
 }
 
-/// Unified VR overlay runtime managing all in-process overlays and desktop mirroring.
+/// Unified VR overlay runtime managing all in-process overlays.
 pub struct OverlayRuntime {
     config: OverlayRuntimeConfig,
     state_rx: watch::Receiver<OverlayAppState>,
@@ -1837,13 +1741,20 @@ pub struct OverlayRuntime {
     notifications: NotificationOverlayController,
     mic_mute: MicMuteIndicatorState,
     splash: SplashOverlayState,
-    desktop_mirror: Option<DesktopMirror>,
-    next_mirror_attempt: Option<Instant>,
+    main_dashboard_active: bool,
+    #[cfg(all(feature = "panel", windows))]
+    main_dashboard: Option<crate::main_dashboard::MainDashboard>,
     #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
     openvr: Option<LiveOpenVrSession>,
     /// Optional simulated poses injected by tests when no live OpenVR runtime is present.
     simulated_head_pose: Option<HmdMatrix34>,
     simulated_hand_poses: [Option<HmdMatrix34>; 2],
+}
+
+impl Drop for OverlayRuntime {
+    fn drop(&mut self) {
+        self.set_main_dashboard_active(false);
+    }
 }
 
 impl OverlayRuntime {
@@ -1877,8 +1788,9 @@ impl OverlayRuntime {
             notifications: NotificationOverlayController::new(),
             mic_mute: MicMuteIndicatorState::new(),
             splash,
-            desktop_mirror: None,
-            next_mirror_attempt: None,
+            main_dashboard_active: false,
+            #[cfg(all(feature = "panel", windows))]
+            main_dashboard: None,
             #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
             openvr: None,
             simulated_head_pose: None,
@@ -1909,7 +1821,7 @@ impl OverlayRuntime {
         OverlayRuntimeSnapshot {
             enabled: self.enabled,
             openvr_connected,
-            desktop_mirror_active: self.desktop_mirror.is_some(),
+            main_dashboard_active: self.main_dashboard_active,
             dashboard_open: self.dashboard.is_open(),
             dashboard_closing: self.dashboard.is_closing(),
             tooltip_shown: self.tooltip.is_shown(),
@@ -1944,17 +1856,30 @@ impl OverlayRuntime {
         (self.simulated_head_pose, self.simulated_hand_poses)
     }
 
-    fn release_desktop(&mut self) {
-        self.desktop_mirror = None;
-        self.next_mirror_attempt = None;
-        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-        if let Some(session) = &mut self.openvr {
-            session.clear_desktop();
+    fn set_main_dashboard_active(&mut self, active: bool) {
+        if self.main_dashboard_active == active {
+            return;
         }
+        let Some(notify) = &self.config.main_dashboard_visibility else {
+            return;
+        };
+        #[cfg(all(feature = "panel", windows))]
+        {
+            if !active && let Some(session) = &mut self.openvr {
+                if let Some((tab, _)) = &mut session.main_tab {
+                    tab.hide_keyboard();
+                    let _ = tab.clear_texture();
+                }
+                session.uploader_main = None;
+            }
+            self.main_dashboard = active.then(crate::main_dashboard::MainDashboard::new);
+        }
+        self.main_dashboard_active = active;
+        notify(active);
     }
 
     fn drop_openvr(&mut self, retry_after: Option<Instant>) {
-        self.release_desktop();
+        self.set_main_dashboard_active(false);
         #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
         {
             self.openvr = None;
@@ -2140,24 +2065,8 @@ impl OverlayRuntime {
                         self.interact_queue.push_back(next);
                     }
                 }
-                OverlayCommand::SetDesktopMirrorEnabled(enabled) => {
-                    self.config.desktop_mirror_enabled = enabled;
-                    if !enabled {
-                        self.release_desktop();
-                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                        if let Some(session) = &mut self.openvr {
-                            session.desktop_tab = None;
-                            session.next_desktop_tab_check = None;
-                        }
-                    }
-                }
-                OverlayCommand::SetDesktopMirrorTargetPid(pid) => {
-                    self.config.desktop_mirror_pid = pid;
-                    self.release_desktop();
-                }
                 OverlayCommand::Shutdown => {
                     self.shutdown = true;
-                    self.drop_openvr(None);
                     break;
                 }
             }
@@ -2197,9 +2106,6 @@ impl OverlayRuntime {
                 }
                 if let Some(surface) = &session.splash_surface {
                     surface.push_splash(&self.latest_state);
-                }
-                if let Some(surface) = &session.notice_surface {
-                    surface.push_dashboard_notice(&self.latest_state, None);
                 }
                 if let Some(show) = vis
                     && let Some(handle) = &mut session.mic_mute
@@ -2263,133 +2169,26 @@ impl OverlayRuntime {
         }
     }
 
-    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-    fn tick_desktop_mirror(&mut self, now: Instant) {
-        if !cfg!(windows) || !self.config.desktop_mirror_enabled {
-            return;
-        }
+    #[cfg(all(feature = "panel", windows))]
+    fn tick_main_dashboard(&mut self, now: Instant) {
         let Some(session) = &mut self.openvr else {
             return;
         };
-        let Some((tab_main, _)) = &mut session.desktop_tab else {
-            session.refresh_desktop_tab(&self.config, now);
+        session.ensure_main_tab(&self.config, now);
+        let Some((tab, _)) = &mut session.main_tab else {
             return;
         };
-        if !session.host.is_dashboard_visible() || !tab_main.is_active_dashboard() {
-            if self.desktop_mirror.is_some()
-                || session.notice_surface.is_some()
-                || self.next_mirror_attempt.is_some()
-            {
-                let _ = tab_main.poll_dashboard_input(false, session.desktop_scale, |_| {});
-                self.release_desktop();
-            } else {
-                session.refresh_desktop_tab(&self.config, now);
-            }
+        if !session.host.is_dashboard_visible() || !tab.is_active_dashboard() {
+            let scale = MAIN_DASHBOARD_PIXELS.map(|size| size as f32);
+            let _ = tab.poll_dashboard_input(false, scale, |_| {});
+            self.set_main_dashboard_active(false);
             return;
         }
-        let (ray, scroll) = tab_main.poll_dashboard_input(true, session.desktop_scale, |_key| {
-            #[cfg(windows)]
-            if let Some(mirror) = &mut self.desktop_mirror {
-                mirror.keyboard_input(_key);
-            }
-        });
-        if self.desktop_mirror.is_none() && self.next_mirror_attempt.is_none_or(|at| now >= at) {
-            let pid = self
-                .config
-                .desktop_mirror_pid
-                .unwrap_or_else(std::process::id);
-            #[cfg(windows)]
-            let opened = LiveOpenVrSession::ensure_uploader(
-                &session.host,
-                &mut session.d3d_seed,
-                &mut session.uploader_desktop,
-                [1, 1],
-            )
-            .and_then(|up| DesktopMirror::open_for_overlay(pid, up));
-            #[cfg(not(windows))]
-            let opened = DesktopMirror::open_pid(pid);
-            match opened {
-                Ok(mirror) => {
-                    session.clear_desktop();
-                    self.desktop_mirror = Some(mirror);
-                    self.next_mirror_attempt = None;
-                }
-                Err(err) => {
-                    log::debug!("desktop mirror window unavailable: {err}");
-                    self.next_mirror_attempt = Some(now + Duration::from_secs(1));
-                }
-            }
-        }
-        let Some(mirror) = &mut self.desktop_mirror else {
-            let notice_scale = DESKTOP_NOTICE_PIXELS.map(|size| size as f32);
-            if session.desktop_scale != notice_scale {
-                session.desktop_scale = notice_scale;
-                if let Some((tab_main, _)) = &mut session.desktop_tab {
-                    let _ = tab_main.set_mouse_scale(notice_scale);
-                }
-            }
-            let _ = session.ensure_notice_surface(&self.latest_state);
-            if let (Some((tab_main, _)), Some(notice)) =
-                (&mut session.desktop_tab, &mut session.notice_surface)
-            {
-                notice.surface_mut().point([ray, None], true);
-                let pixels = notice.pixels();
-                match notice.surface_mut().render() {
-                    Ok(Some(rgba)) => {
-                        if let Err(err) = LiveOpenVrSession::upload_rgba(
-                            #[cfg(windows)]
-                            &session.host,
-                            #[cfg(windows)]
-                            &mut session.d3d_seed,
-                            #[cfg(windows)]
-                            &mut session.uploader_desktop,
-                            tab_main,
-                            rgba,
-                            pixels,
-                        ) {
-                            log::warn!("dashboard notice texture upload failed: {err}");
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => log::warn!("dashboard notice surface render failed: {err}"),
-                }
-                for action in notice.drain_actions() {
-                    if let Some(sink) = &self.config.action_sink {
-                        sink(action);
-                    }
-                }
-            }
-            return;
-        };
-        let Some((tab_main, _)) = &mut session.desktop_tab else {
-            return;
-        };
-        #[cfg(windows)]
-        mirror.sync_keyboard(tab_main, now);
-        if let Err(err) = mirror.pointer(
-            ray.and_then(|r| r.point),
-            ray.is_some_and(|r| r.down),
-            scroll,
-        ) {
-            log::warn!("desktop mirror pointer forwarding failed: {err}");
-            self.release_desktop();
-            self.next_mirror_attempt = Some(now + Duration::from_secs(1));
-            return;
-        }
-        match mirror.submit_frame(tab_main) {
-            Ok(Some([width, height])) => {
-                let next_scale = [width as f32, height as f32];
-                if next_scale != session.desktop_scale {
-                    session.desktop_scale = next_scale;
-                    let _ = tab_main.set_mouse_scale(next_scale);
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                log::warn!("desktop mirror frame capture failed: {err}");
-                self.release_desktop();
-                self.next_mirror_attempt = Some(now + Duration::from_secs(1));
-            }
+        self.set_main_dashboard_active(true);
+        if let (Some(session), Some(dashboard)) = (&mut self.openvr, &mut self.main_dashboard)
+            && let Err(err) = session.tick_main_tab(dashboard)
+        {
+            log::warn!("SteamVR main dashboard presentation failed: {err}");
         }
     }
 
@@ -2401,13 +2200,12 @@ impl OverlayRuntime {
     }
 
     fn step_with_waker(&mut self, now: Instant, waker: &Waker) -> bool {
-        if self.shutdown_flag.load(Ordering::Acquire) {
-            self.shutdown = true;
-            return false;
+        if !self.shutdown_flag.load(Ordering::Acquire) {
+            self.drain_commands(now, waker);
         }
-        self.drain_commands(now, waker);
         if self.shutdown || self.shutdown_flag.load(Ordering::Acquire) {
             self.shutdown = true;
+            self.drop_openvr(None);
             return false;
         }
         self.sync_app_state(now);
@@ -2848,9 +2646,8 @@ impl OverlayRuntime {
         }
         let _ = splash_update;
 
-        // 6. SteamVR Dashboard Desktop Mirror
-        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-        self.tick_desktop_mirror(now);
+        #[cfg(all(feature = "panel", windows))]
+        self.tick_main_dashboard(now);
 
         true
     }
@@ -2860,7 +2657,7 @@ impl OverlayRuntime {
         if self
             .openvr
             .as_ref()
-            .is_some_and(|session| session.mic_animating || session.notice_surface.is_some())
+            .is_some_and(|session| session.mic_animating)
         {
             return true;
         }
@@ -2868,7 +2665,7 @@ impl OverlayRuntime {
             || self.tooltip.is_shown()
             || self.splash.is_active()
             || !self.notifications.queue().is_empty()
-            || self.desktop_mirror.is_some()
+            || self.main_dashboard_active
     }
 
     /// Run the overlay tick loop on the current thread until [`OverlayCommand::Shutdown`].
@@ -2876,6 +2673,7 @@ impl OverlayRuntime {
         let waker = Waker::from(Arc::new(CommandWake(thread::current())));
         while self.step_with_waker(Instant::now(), &waker) {
             if self.cmd_rx.is_closed() && self.cmd_rx.is_empty() {
+                self.drop_openvr(None);
                 break;
             }
             if self.needs_active_tick() {
@@ -2890,8 +2688,7 @@ impl OverlayRuntime {
         }
     }
 
-    /// Spawn [`OverlayRuntime`] on a dedicated OS thread (required because OpenVR, D3D11,
-    /// WinRT WGC, and NSH `Surface` are thread-affine).
+    /// Spawn [`OverlayRuntime`] on a dedicated OS thread for OpenVR, D3D11, and NSH.
     pub fn spawn(
         config: OverlayRuntimeConfig,
         state_rx: watch::Receiver<OverlayAppState>,
@@ -3082,17 +2879,53 @@ mod tests {
         assert!(!dash.is_closing());
     }
 
-    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
     #[test]
-    fn desktop_tab_yields_to_steam_and_returns_when_another_game_takes_over() {
-        let steam = c"valve.steam.desktopgame.2538150";
-        let original = c"co.raphii.oyasumivr:MainDashboard";
-        assert!(!needs_desktop_tab(false, |key| key == steam));
-        assert!(!needs_desktop_tab(true, |key| key == steam || key == original));
-        let other_game = c"valve.steam.desktopgame.4296960";
-        assert!(needs_desktop_tab(false, |key| key == other_game));
-        assert!(!needs_desktop_tab(false, |key| key == original));
-        assert!(needs_desktop_tab(true, |key| key == original));
+    fn main_dashboard_visibility_tracks_activation_even_before_first_frame() {
+        let (events, received) = std::sync::mpsc::channel();
+        let config = OverlayRuntimeConfig {
+            main_dashboard_visibility: Some(Arc::new(move |active| events.send(active).unwrap())),
+            require_host_openvr_signal: true,
+            ..Default::default()
+        };
+        let (_, state) = state_channel();
+        let (tx, commands) = command_channel(2);
+        let mut runtime = OverlayRuntime::new(config, state, commands);
+        for command in [
+            OverlayCommand::SetOpenVrActive(false),
+            OverlayCommand::SetEnabled(false),
+            OverlayCommand::Shutdown,
+        ] {
+            runtime.set_main_dashboard_active(true);
+            runtime.set_main_dashboard_active(true);
+            assert!(runtime.needs_active_tick());
+            tx.try_send(command).unwrap();
+            runtime.step(Instant::now());
+            assert!(!runtime.snapshot().main_dashboard_active);
+            assert_eq!(received.try_iter().collect::<Vec<_>>(), [true, false]);
+        }
+        drop(runtime);
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn main_dashboard_closes_on_hide_and_runtime_drop() {
+        let (events, received) = std::sync::mpsc::channel();
+        let config = OverlayRuntimeConfig {
+            main_dashboard_visibility: Some(Arc::new(move |active| events.send(active).unwrap())),
+            ..Default::default()
+        };
+        let (_, state) = state_channel();
+        let (_, commands) = command_channel(1);
+        let mut runtime = OverlayRuntime::new(config, state, commands);
+        runtime.set_main_dashboard_active(true);
+        runtime.set_main_dashboard_active(false);
+        runtime.set_main_dashboard_active(false);
+        runtime.set_main_dashboard_active(true);
+        drop(runtime);
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [true, false, true, false]
+        );
     }
 
     #[test]

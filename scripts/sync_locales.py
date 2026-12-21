@@ -17,7 +17,6 @@ OVERLAY_PREFIXES = (
     "overlay.",
     "notifications.turningOff",
     "sleep-detection.modals.enableForSleepDetector.sensitivity.presets.",
-    "steamvr-dashboard.desktopNotice.",
 )
 OVERLAY_KEYS = {
     "oscAutomations.sleepingAnimations.customPreset",

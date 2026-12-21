@@ -3200,13 +3200,6 @@
       "wrongDevice": "Nettoyage…"
     }
   },
-  "steamvr-dashboard": {
-    "desktopNotice": {
-      "button": "L'afficher ici",
-      "message": "Il ne peut s'afficher qu'à un seul endroit à la fois. Affichez-le ici pour masquer la fenêtre du bureau.",
-      "title": "OyasumiVR est ouvert sur votre bureau"
-    }
-  },
   "systemMicMuteAutomations": {
     "audioDevice": {
       "description": "Vérifiez bien qu'il s'agit exactement du même micro que celui que vous utilisez dans VRChat !",

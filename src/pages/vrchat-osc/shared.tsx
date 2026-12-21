@@ -11,13 +11,13 @@ import {
 import {
   appSettings,
   listFriends,
-  openModal,
   playSound,
   updateAppSettings,
   vrchatFriends,
   vrchatIsFetchingFriends,
   vrchatStatus,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Alert,
   Badge,
@@ -99,6 +99,7 @@ export interface VrchatLoginGuardProps {
 }
 
 export function VrchatLoginGuard(props: VrchatLoginGuardProps) {
+  const { openModal } = surfaceUi().modals;
   return (
     <If when={vrchatStatus() !== "LOGGED_IN"}>
       <Alert

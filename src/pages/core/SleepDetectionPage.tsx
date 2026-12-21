@@ -11,12 +11,8 @@ import {
 import {
   automationConfigs,
   calibrateSleepDetector,
-  closeModal,
   getSleepDetectorThresholdValues,
-  isModalOpen,
   listFriends,
-  navigateTo,
-  openModal,
   openvrStatus,
   pulsoidConnected,
   pulsoidHeartRate,
@@ -30,6 +26,7 @@ import {
   vrchatStatus,
   type SleepDetectorSensitivity,
 } from "../../services";
+import { surfaceUi } from "../../services/surface-ui";
 import {
   Alert,
   Badge,
@@ -179,6 +176,8 @@ function formatChartTime(timestamp: number): string {
 
 /** Sleep Detection configuration page with Detection, Sleep Enable, and Sleep Disable tabs and a 6-stage VR calibration wizard. */
 export function SleepDetectionPage(props: SleepDetectionPageProps) {
+  const ui = surfaceUi();
+  const { openModal, closeModal, isModalOpen } = ui.modals;
   const activeTab = signal<SleepDetectionTab>("detection");
 
   // 6-stage VR calibration wizard state
@@ -199,7 +198,7 @@ export function SleepDetectionPage(props: SleepDetectionPageProps) {
     if (props.onNavigate) {
       props.onNavigate(id, deviceId);
     } else {
-      navigateTo(id, deviceId);
+      ui.navigate(id, deviceId);
     }
   };
 

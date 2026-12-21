@@ -1,6 +1,5 @@
 import { cleanup, host, mount, platform, signal, View } from "nsh";
 import { setAppLocale } from "./i18n";
-import { DashboardNotice } from "./overlays/DashboardNotice";
 import { DashboardOverlay } from "./overlays/DashboardOverlay";
 import { NotificationsOverlay } from "./overlays/NotificationsOverlay";
 import { SplashOverlay } from "./overlays/SplashOverlay";
@@ -208,9 +207,6 @@ function OverlayApp() {
             </If>
             <If when={current().role === "splash"}>
               <SplashOverlay />
-            </If>
-            <If when={current().role === "dashboardNotice"}>
-              <DashboardNotice notice={current().dashboardNotice} onAction={handleAction} />
             </If>
           </View>
         )}

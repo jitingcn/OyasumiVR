@@ -25,7 +25,6 @@ import {
   updateAutomationConfig,
 } from "../foundation";
 import { onOpenvrStatusChange, openvrStatus } from "../hardware-system/openvr";
-import { showMainWindow } from "../hardware-system/system-tray";
 import {
   calibrateSleepDetector,
   sleepDetectorState,
@@ -83,7 +82,6 @@ export type OverlayActionPayload =
       target?: "controllers" | "trackers" | "all";
     }
   | { type: "closeDashboard" }
-  | { type: "showMainWindow" }
   | { type: "showTooltip"; text?: string | null }
   | { type: "addNotification"; message: string; duration?: number };
 
@@ -509,9 +507,6 @@ export async function dispatchOverlayAction(action: unknown): Promise<boolean> {
     }
     case "closeDashboard":
       await invokeCore("overlay_close_menu").catch(() => undefined);
-      return true;
-    case "showMainWindow":
-      showMainWindow();
       return true;
     case "showTooltip":
       await invokeCore("overlay_show_tooltip", {

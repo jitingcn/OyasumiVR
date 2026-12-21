@@ -18,7 +18,7 @@ import { deepClone } from "../../../utils/object-utils";
 import { sleep } from "../../../utils/promise-utils";
 import { protectSecret, unprotectSecret } from "../../../utils/secrets";
 import { vrcStatusMessagesMatch } from "../../../utils/status-utils";
-import { closeModal, getStoreKey, invokeCore, openModal, runtimeInfo, setStoreKey } from "../../foundation";
+import { closeModal, desktopModals, getStoreKey, invokeCore, openModal, runtimeInfo, setStoreKey } from "../../foundation";
 
 export const VRCHAT_API_BASE_URL = "https://api.vrchat.cloud/api/1";
 export const SETTINGS_KEY_VRCHAT_API = "VRCHAT_API";
@@ -92,6 +92,7 @@ const settingsSignal = signal<VRChatApiSettings>(deepClone(VRCHAT_API_SETTINGS_D
 
 export const vrchatStatus = signal<VRChatAuthStatus>("PRE_INIT");
 export const vrchatUser = signal<VRChatCurrentUser | null>(null);
+export const vrchatLoginModals = signal(desktopModals);
 export const vrchat2faRequired = signal<VRChatVerify2FAMethod | null>(null);
 export const vrchatVerifiedLoginPending = signal(false);
 export const vrchatSessionExpired = signal<boolean>(false);
@@ -136,13 +137,15 @@ export function onVrchatSessionChange(listener: () => void): () => void {
   return () => sessionListeners.delete(listener);
 }
 
-export function cancelVrchatLogin(): void {
+export function cancelVrchatLogin(modals?: typeof desktopModals): void {
+  if (modals && modals !== vrchatLoginModals()) return;
   attempt++;
   clearTimeout(retryTimer);
   retryTimer = undefined;
   challenge = null;
   vrchat2faRequired.set(null);
   vrchatVerifiedLoginPending.set(false);
+  vrchatLoginModals.set(desktopModals);
 }
 
 export function stopVrchatAuth(): Promise<void> {
@@ -693,8 +696,12 @@ export async function initVrchatAuth(): Promise<void> {
   }
 }
 
-async function startSignIn(run: (id: number) => Promise<VRChatLoginResult>): Promise<VRChatLoginResult> {
+async function startSignIn(
+  modals: typeof desktopModals,
+  run: (id: number) => Promise<VRChatLoginResult>
+): Promise<VRChatLoginResult> {
   cancelVrchatLogin();
+  vrchatLoginModals.set(modals);
   const id = attempt;
   signingIn = id;
   try {
@@ -708,19 +715,24 @@ export async function login(
   username: string,
   password: string,
   remember = false,
-  profileId?: string
+  profileId?: string,
+  modals = desktopModals
 ): Promise<VRChatLoginResult> {
   const target = profileId ? settingsSignal().profiles.find((p) => p.id === profileId) : undefined;
   if (profileId && (!target || target.secretLocked)) {
     return { status: "ERROR", error: "UNKNOWN_PROFILE" };
   }
-  return startSignIn((id) => loginWithCredentials(id, { username: username.trim(), password }, remember, target));
+  return startSignIn(modals, (id) =>
+    loginWithCredentials(id, { username: username.trim(), password }, remember, target)
+  );
 }
 
 export async function verify2FA(
   code = "",
-  method?: VRChatVerify2FAMethod
+  method?: VRChatVerify2FAMethod,
+  modals = desktopModals
 ): Promise<VRChatVerify2FAResult> {
+  if (modals !== vrchatLoginModals()) return cancelled;
   if (challenge && vrchatVerifiedLoginPending()) {
     clearTimeout(retryTimer);
     retryTimer = undefined;
@@ -779,10 +791,11 @@ async function completeVerifiedLogin(
   if (result.status === "2FA_REQUIRED") return { status: "ERROR", error: "LOGIN_SESSION_EXPIRED" };
   if (result.error === "UNEXPECTED_RESPONSE" || result.error === "RATE_LIMITED") {
     challenge = draft;
+    const modals = vrchatLoginModals();
     retryTimer = setTimeout(async () => {
       if (id !== attempt) return;
-      const retry = await verify2FA();
-      if (retry.status === "LOGGED_IN") closeModal("vrchatLogin");
+      const retry = await verify2FA("", undefined, modals);
+      if (retry.status === "LOGGED_IN") modals.closeModal("vrchatLogin");
     }, 60_000);
   } else {
     cancelVrchatLogin();
@@ -799,7 +812,7 @@ export async function logout(): Promise<void> {
   }), () => publishSession(null));
 }
 
-export async function switchProfile(profileId: string): Promise<VRChatLoginResult> {
+export async function switchProfile(profileId: string, modals = desktopModals): Promise<VRChatLoginResult> {
   const target = settingsSignal().profiles.find((p) => p.id === profileId && !p.draft);
   if (!target || target.secretLocked) return { status: "ERROR", error: "UNKNOWN_PROFILE" };
   const user = vrchatUser();
@@ -807,7 +820,7 @@ export async function switchProfile(profileId: string): Promise<VRChatLoginResul
     cancelVrchatLogin();
     return { status: "LOGGED_IN", user };
   }
-  return startSignIn((id) => restoreProfile(id, target));
+  return startSignIn(modals, (id) => restoreProfile(id, target));
 }
 
 async function forgetProfiles(profileId?: string): Promise<void> {

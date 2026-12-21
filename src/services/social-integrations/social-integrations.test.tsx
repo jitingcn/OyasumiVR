@@ -26,7 +26,6 @@ import {
   updateAutomationConfig,
 } from "../foundation";
 import { applyOpenvrStatusUpdate } from "../hardware-system/openvr";
-import { hideMainWindow, mainWindowOpen, resetSystemTrayForTest } from "../hardware-system/system-tray";
 import {
   dismissSleepCheck,
   handleSleepDetectorStateReport,
@@ -92,7 +91,6 @@ function resetAll(): void {
   resetSocialIntegrationsForTest();
   resetSleepModeForSleepDetectorAutomationForTest();
   applyOpenvrStatusUpdate("INACTIVE");
-  resetSystemTrayForTest();
   resetSleepModeForTest();
   resetEventLogForTest();
   resetAppSettings();
@@ -244,7 +242,7 @@ test("OverlayStateSnapshot syncs reactively and overlay:action events dispatch c
   stop();
 });
 
-test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices target, showMainWindow, showTooltip, sensitivity, calibration, and menu policy", async () => {
+test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices target, showTooltip, sensitivity, calibration, and menu policy", async () => {
   resetAll();
   const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
   setTestCommandHandler((cmd, args) => {
@@ -278,12 +276,6 @@ test("Overlay action routing covers explicit toggleSleepMode, powerOffAllDevices
   expect(await dispatchOverlayAction({ type: "powerOffAllDevices", target: "trackers" })).toBe(true);
   expect(await dispatchOverlayAction({ type: "powerOffAllDevices", target: "all" })).toBe(true);
   expect(powerOffKinds).toEqual(["controllers", "trackers", "controllers", "trackers"]);
-
-  // showMainWindow restores hidden window state.
-  hideMainWindow();
-  expect(mainWindowOpen()).toBe(false);
-  expect(await dispatchOverlayAction({ type: "showMainWindow" })).toBe(true);
-  expect(mainWindowOpen()).toBe(true);
 
   // showTooltip forwards text or null to overlay_show_tooltip.
   expect(await dispatchOverlayAction({ type: "showTooltip", text: "Sleep Mode" })).toBe(true);
