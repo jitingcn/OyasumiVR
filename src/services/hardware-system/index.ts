@@ -64,6 +64,10 @@ import {
   resetRenderResolutionAutomationForTest,
 } from "./render-resolution-automation";
 import {
+  initRtssFrameLimiterService,
+  resetRtssFrameLimiterForTest,
+} from "./rtss-frame-limiter";
+import {
   initRunAutomationsService,
   resetRunAutomationsForTest,
 } from "./run-automations";
@@ -104,6 +108,7 @@ export * from "./openvr-input";
 export * from "./power-automations";
 export * from "./quit-with-steamvr";
 export * from "./render-resolution-automation";
+export * from "./rtss-frame-limiter";
 export * from "./run-automations";
 export * from "./shutdown-automations";
 export * from "./steam";
@@ -134,6 +139,7 @@ export async function initHardwareSystemServices(): Promise<void> {
   initAudioDeviceAutomationsService();
   initSystemMicMuteAutomationService();
   initFrameLimiterService();
+  initRtssFrameLimiterService();
   initRenderResolutionAutomationService();
   initFadeDistanceAutomationService();
   initRunAutomationsService();
@@ -151,6 +157,7 @@ export function resetHardwareSystemForTest(): void {
   resetRunAutomationsForTest();
   resetFadeDistanceAutomationForTest();
   resetRenderResolutionAutomationForTest();
+  resetRtssFrameLimiterForTest();
   resetFrameLimiterForTest();
   resetSystemMicMuteAutomationForTest();
   resetAudioDeviceAutomationsForTest();

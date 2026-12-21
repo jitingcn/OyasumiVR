@@ -26,6 +26,11 @@ const RUN_AUTOMATION_COMMAND_FIELDS = [
 
 const GOGO_LOCO_EMOTE_ADDRESSES = ['/avatar/parameters/VRCEmote', '/avatar/parameters/Go/VRCEmote'];
 
+function from23to24(data: any): any {
+  data.version = 24;
+  return data;
+}
+
 function from22to23(data: any): any {
   data.version = 23;
   // the app settings step moves this to bigscreenBeyondAllowUnsafeFanSpeed
@@ -105,6 +110,61 @@ function migrateSelectedDeviceIds(value: any): void {
   Object.values(value).forEach(migrateSelectedDeviceIds);
 }
 
+function sanitizeRtssLimit(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1000, Math.floor(value)));
+}
+
+function normalizeV24Fields(normalized: any): any {
+  const clocks = normalized.GPU_CLOCK_LIMITS;
+  if (clocks && typeof clocks === 'object') {
+    for (const slot of ['onSleepEnable', 'onSleepDisable'] as const) {
+      const step = clocks[slot];
+      if (
+        step &&
+        step.maxClockMhz !== undefined &&
+        (typeof step.maxClockMhz !== 'number' ||
+          !Number.isFinite(step.maxClockMhz) ||
+          step.maxClockMhz <= 0)
+      ) {
+        delete step.maxClockMhz;
+      }
+    }
+  }
+
+  const rtss = normalized.RTSS_FRAME_LIMITER;
+  if (rtss && typeof rtss === 'object' && Array.isArray(rtss.configs)) {
+    const seen = new Set<string>();
+    const cleanConfigs: any[] = [];
+    for (const raw of rtss.configs) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      if (typeof raw.profile !== 'string') continue;
+      const profile = raw.profile.trim();
+      const key = profile.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const appLabel =
+        typeof raw.appLabel === 'string' && raw.appLabel.trim().length > 0
+          ? raw.appLabel
+          : profile || 'Global';
+      const entry: Record<string, unknown> = {
+        profile,
+        appLabel,
+        onSleepEnable: sanitizeRtssLimit(raw.onSleepEnable),
+        onSleepDisable: sanitizeRtssLimit(raw.onSleepDisable),
+        onSleepPreparation: sanitizeRtssLimit(raw.onSleepPreparation),
+      };
+      if (typeof raw.appId === 'number' && Number.isInteger(raw.appId) && raw.appId > 0) {
+        entry.appId = raw.appId;
+      }
+      cleanConfigs.push(entry);
+    }
+    rtss.configs = cleanConfigs;
+  }
+
+  return normalized;
+}
+
 export const AUTOMATION_CONFIGS_MIGRATION: MigrationDefinition<Versioned> = {
   targetVersion: AUTOMATION_CONFIGS_DEFAULT.version,
   minimumSupportedVersion: 2,
@@ -130,8 +190,10 @@ export const AUTOMATION_CONFIGS_MIGRATION: MigrationDefinition<Versioned> = {
     20: from20to21,
     21: from21to22,
     22: from22to23,
+    23: from23to24,
   },
-  normalizeCurrentVersion: (data) => normalizeWithDefaults(AUTOMATION_CONFIGS_DEFAULT, data),
+  normalizeCurrentVersion: (data) =>
+    normalizeV24Fields(normalizeWithDefaults(AUTOMATION_CONFIGS_DEFAULT, data)),
 };
 
 async function from17to18(data: any): Promise<any> {

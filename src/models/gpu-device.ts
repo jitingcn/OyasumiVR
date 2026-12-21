@@ -7,9 +7,18 @@ export interface GPUDevice {
   maxPowerLimit?: number;
   defaultPowerLimit?: number;
   powerLimit?: number;
+  supportsClockLocking: boolean;
+  minGraphicsClockMhz?: number;
+  maxGraphicsClockMhz?: number;
+  currentGraphicsClockMhz?: number;
 }
 
 export interface GPUPowerLimit {
   limit: number;
   default: boolean;
+}
+
+export interface GPUClockLimit {
+  maxClockMhz: number;
+  resetToDefault: boolean;
 }

@@ -357,7 +357,7 @@ describe("Store hydration and schema migrations", () => {
     expect(hydratedSettings.userLanguage).toBe("ja");
     expect(hydratedSettings.notificationsEnabled.types).toContain("INVITE_AUTOMATIONS");
     expect(hydratedSettings.bigscreenBeyondAllowUnsafeFanSpeed).toBe(true);
-    expect(hydratedAutomations.version).toBe(23);
+    expect(hydratedAutomations.version).toBe(24);
     expect(hydratedLogs.logs.length).toBe(1);
     expect(calls.some((c) => c.command === "store_safety_replace_store")).toBe(true);
 

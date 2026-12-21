@@ -4,6 +4,7 @@ pub mod elevate;
 pub mod events;
 pub mod launcher;
 pub mod nvml;
+pub mod rtss;
 pub mod sidecar_manager;
 
 use super::grpc::models::{
@@ -25,7 +26,11 @@ use tokio::sync::Mutex;
 use tonic::transport::Channel;
 
 pub use afterburner::msi_afterburner_set_profile;
-pub use nvml::{nvml_get_devices, nvml_set_power_management_limit, nvml_status};
+pub use nvml::{
+    nvml_get_devices, nvml_reset_gpu_locked_clocks, nvml_set_gpu_locked_clocks,
+    nvml_set_power_management_limit, nvml_status,
+};
+pub use rtss::{RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit};
 
 pub static SIDECAR_GRPC_CLIENT: LazyLock<Mutex<Option<OyasumiElevatedSidecarClient<Channel>>>> =
     LazyLock::new(Default::default);
@@ -476,7 +481,8 @@ pub async fn handle_elevated_sidecar_start(
 #[cfg(test)]
 mod tests {
     use super::super::grpc::models::elevated_sidecar::{
-        NvmlSetPowerManagementLimitError, NvmlStatus, SetMsiAfterburnerProfileError,
+        NvmlSetGpuLockedClocksError, NvmlSetPowerManagementLimitError, NvmlStatus, RtssStatus,
+        SetMsiAfterburnerProfileError,
     };
     use super::*;
 
@@ -484,14 +490,41 @@ mod tests {
     async fn nvml_and_afterburner_report_unavailable_when_sidecar_stopped() {
         *SIDECAR_GRPC_CLIENT.lock().await = None;
         assert_eq!(nvml_status().await, NvmlStatus::SidecarUnavailable);
-        assert!(nvml_get_devices().await.is_empty());
+        assert_eq!(
+            nvml_get_devices().await,
+            Err(NvmlStatus::SidecarUnavailable)
+        );
         assert_eq!(
             nvml_set_power_management_limit("GPU-0".to_string(), 150).await,
             Err(NvmlSetPowerManagementLimitError::UnknownError)
         );
         assert_eq!(
+            nvml_set_gpu_locked_clocks("GPU-0".to_string(), 210, 450).await,
+            Err(NvmlSetGpuLockedClocksError::SidecarUnavailable)
+        );
+        assert_eq!(
+            nvml_reset_gpu_locked_clocks("GPU-0".to_string()).await,
+            Err(NvmlSetGpuLockedClocksError::SidecarUnavailable)
+        );
+        assert_eq!(
             msi_afterburner_set_profile("MSIAfterburner.exe".to_string(), 1).await,
             Err(SetMsiAfterburnerProfileError::UnknownError)
+        );
+        assert_eq!(
+            rtss_get_status(String::new()).await,
+            RtssStatusInfo {
+                status: RtssStatus::SidecarUnavailable,
+                resolved_path: String::new(),
+                running: false,
+            }
+        );
+        assert_eq!(
+            rtss_get_frame_limit(String::new(), "VRChat.exe".to_string()).await,
+            Err(RtssStatus::SidecarUnavailable)
+        );
+        assert_eq!(
+            rtss_set_frame_limit(String::new(), "VRChat.exe".to_string(), 15).await,
+            Err(RtssStatus::SidecarUnavailable)
         );
     }
 }

@@ -266,3 +266,55 @@ test("Frame Limiter renders 5+2 FrameLimiterSelector, adds Resonite, configures 
   await app.press("id:frame-limiter-remove-2519830");
   await app.waitFor("id:frame-limiter-app-card-2519830", { state: "gone" });
 });
+
+test("Frame Limiter RTSS tab enables backend, requests elevation, configures VRChat limit, adds and removes Resonite", async () => {
+  const app = await openHarness();
+
+  await app.press("id:nav-frame-limiter");
+  await app.waitFor("id:frame-limiter-page");
+  await app.press("id:frame-limiter-tabs >> text:Software (RTSS)");
+  await app.waitFor("id:frame-limiter-rtss-tab");
+
+  await app.press("id:rtss-enable-switch");
+  await app.waitFor("id:rtss-no-sidecar-alert");
+  await app.press("id:rtss-enable-elevated-btn");
+  await app.waitFor("id:rtss-status-alert");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("Connected to verified RTSS"))
+  );
+  await app.waitFor("id:rtss-app-card-VRChat.exe");
+
+  // Enable sleep trigger (defaults to 15 FPS) and switch to 20 FPS
+  await app.press("id:rtss-toggle-onSleepEnable-VRChat.exe");
+  await app.waitUntil(() => app.texts().some((line) => line.includes("VRChat.exe=15")));
+  await app.press("id:rtss-onSleepEnable-VRChat.exe-opt-20");
+  await app.waitUntil(() => app.texts().some((line) => line.includes("VRChat.exe=20")));
+
+  // Direct live FPS button sends rtss_set_frame_limit
+  await app.press("id:rtss-direct-VRChat.exe-15");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("rtss_set_frame_limit") && line.includes("15"))
+  );
+
+  // Add Resonite.exe from modal, verify non-ASCII custom profile is rejected, and remove Resonite
+  await app.press("id:rtss-add-btn");
+  await app.waitFor("id:rtss-add-dialog");
+  await app.press("id:rtss-preset-Resonite.exe");
+  await app.waitFor("id:rtss-add-dialog", { state: "gone" });
+  await app.waitFor("id:rtss-app-card-Resonite.exe");
+  await app.press("id:rtss-remove-Resonite.exe");
+  await app.waitFor("id:rtss-app-card-Resonite.exe", { state: "gone" });
+
+  // Reject non-ASCII custom executable name
+  await app.press("id:rtss-add-btn");
+  await app.waitFor("id:rtss-add-dialog");
+  await app.press("text:Custom Executable");
+  await app.waitFor("id:rtss-add-custom-profile");
+  await app.type("id:rtss-add-custom-profile", "游戏.exe");
+  await app.press("id:rtss-add-custom-btn");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("valid ASCII executable filename"))
+  );
+  await app.press("id:rtss-add-cancel");
+  await app.waitFor("id:rtss-add-dialog", { state: "gone" });
+});

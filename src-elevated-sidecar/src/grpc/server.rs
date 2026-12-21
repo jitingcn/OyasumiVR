@@ -1,13 +1,16 @@
 use crate::Models::PingResponse;
-use crate::{afterburner, nvml};
+use crate::{afterburner, nvml, rtss};
 use log::info;
 use std::time::Duration;
 
 use super::oyasumi_elevated_sidecar::{
     oyasumi_elevated_sidecar_server::OyasumiElevatedSidecar, Empty, NvmlDevicesResponse,
-    NvmlPowerManagementLimitRequest, NvmlPowerManagementLimitResponse, NvmlStatusResponse,
-    RemovePrivilegedLauncherResponse, SetErrorReportingEnabledRequest,
-    SetMsiAfterburnerProfileRequest, SetMsiAfterburnerProfileResponse,
+    NvmlGpuLockedClocksRequest, NvmlGpuLockedClocksResponse, NvmlPowerManagementLimitRequest,
+    NvmlPowerManagementLimitResponse, NvmlResetGpuLockedClocksRequest, NvmlStatusResponse,
+    RemovePrivilegedLauncherResponse, RtssGetFrameLimitRequest, RtssGetFrameLimitResponse,
+    RtssSetFrameLimitRequest, RtssSetFrameLimitResponse, RtssStatusRequest, RtssStatusResponse,
+    SetErrorReportingEnabledRequest, SetMsiAfterburnerProfileRequest,
+    SetMsiAfterburnerProfileResponse,
 };
 use tonic::{Request, Response, Status};
 
@@ -123,5 +126,100 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
             success,
             error: error.map(|e| e.into()),
         }))
+    }
+
+    async fn set_nvml_gpu_locked_clocks(
+        &self,
+        request: Request<NvmlGpuLockedClocksRequest>,
+    ) -> Result<Response<NvmlGpuLockedClocksResponse>, Status> {
+        let request = request.into_inner();
+        let result = blocking(move || {
+            nvml::nvml_set_gpu_locked_clocks(
+                request.uuid,
+                request.min_clock_mhz,
+                request.max_clock_mhz,
+            )
+        })
+        .await?;
+        let success = result.is_ok();
+        let error = result.err();
+        Ok(Response::new(NvmlGpuLockedClocksResponse {
+            success,
+            error: error.map(|e| e.into()),
+        }))
+    }
+
+    async fn reset_nvml_gpu_locked_clocks(
+        &self,
+        request: Request<NvmlResetGpuLockedClocksRequest>,
+    ) -> Result<Response<NvmlGpuLockedClocksResponse>, Status> {
+        let request = request.into_inner();
+        let result = blocking(move || nvml::nvml_reset_gpu_locked_clocks(request.uuid)).await?;
+        let success = result.is_ok();
+        let error = result.err();
+        Ok(Response::new(NvmlGpuLockedClocksResponse {
+            success,
+            error: error.map(|e| e.into()),
+        }))
+    }
+
+    async fn get_rtss_status(
+        &self,
+        request: Request<RtssStatusRequest>,
+    ) -> Result<Response<RtssStatusResponse>, Status> {
+        let request = request.into_inner();
+        let probe = blocking(move || rtss::get_rtss_status(&request.install_path)).await?;
+        Ok(Response::new(RtssStatusResponse {
+            status: probe.status.into(),
+            resolved_path: probe.resolved_path,
+            running: probe.running,
+        }))
+    }
+
+    async fn get_rtss_frame_limit(
+        &self,
+        request: Request<RtssGetFrameLimitRequest>,
+    ) -> Result<Response<RtssGetFrameLimitResponse>, Status> {
+        let request = request.into_inner();
+        let result =
+            blocking(move || rtss::get_rtss_frame_limit(&request.install_path, &request.profile))
+                .await?;
+        match result {
+            Ok(framerate_limit) => Ok(Response::new(RtssGetFrameLimitResponse {
+                success: true,
+                framerate_limit,
+                error: None,
+            })),
+            Err(err) => Ok(Response::new(RtssGetFrameLimitResponse {
+                success: false,
+                framerate_limit: 0,
+                error: Some(err.into()),
+            })),
+        }
+    }
+
+    async fn set_rtss_frame_limit(
+        &self,
+        request: Request<RtssSetFrameLimitRequest>,
+    ) -> Result<Response<RtssSetFrameLimitResponse>, Status> {
+        let request = request.into_inner();
+        let result = blocking(move || {
+            rtss::set_rtss_frame_limit(
+                &request.install_path,
+                &request.profile,
+                request.framerate_limit,
+            )
+        })
+        .await?;
+        match result {
+            Ok(()) => Ok(Response::new(RtssSetFrameLimitResponse {
+                success: true,
+                error: None,
+            })),
+            Err(err) => Ok(Response::new(RtssSetFrameLimitResponse {
+                success: false,
+                error: Some(err.into()),
+            })),
+        }
     }
 }

@@ -2,8 +2,11 @@ import { computed, signal } from "nsh";
 import {
   AUTOMATION_CONFIGS_DEFAULT,
   type EventLogFailure,
+  type EventLogGpuClockLimitChanged,
   type EventLogGpuPowerLimitChanged,
   type ExecutableReferenceStatus,
+  type GPUClockLimit,
+  type GPUClockLimitsAutomationConfig,
   type GPUDevice,
   type GPUPowerLimit,
   type GPUPowerLimitsAutomationConfig,
@@ -18,15 +21,25 @@ import {
   onSleepModeChange,
   sleepMode,
   updateAutomationConfig,
+  type SleepModeTransition,
 } from "../foundation";
-import { elevatedSidecarActive, ensureGpuSidecar, retainGpuSidecar } from "./elevated-sidecar";
+import {
+  elevatedSidecarActive,
+  ensureGpuSidecar,
+  onElevatedSidecarChange,
+  retainGpuSidecar,
+} from "./elevated-sidecar";
 import {
   NVML_ERROR_STATUSES,
   nvmlDevices,
   nvmlStatus,
   onNvmlDevicesChange,
+  parseClockLockError,
   refreshNvml,
+  resetGpuLockedClocks,
+  setGpuLockedClocks,
   setGpuPowerManagementLimit,
+  unsupportedClockLockUuids,
 } from "./nvml";
 
 export const MSI_AFTERBURNER_ERROR_STATUSES: ExecutableReferenceStatus[] = [
@@ -39,6 +52,25 @@ export const MSI_AFTERBURNER_ERROR_STATUSES: ExecutableReferenceStatus[] = [
 export const msiAfterburnerStatus = signal<ExecutableReferenceStatus>("UNKNOWN");
 
 export function mapNvmlDeviceToGPUDevice(nvmlDevice: NvmlDevice): GPUDevice {
+  const minClock =
+    typeof nvmlDevice.minGraphicsClockMhz === "number" && nvmlDevice.minGraphicsClockMhz > 0
+      ? nvmlDevice.minGraphicsClockMhz
+      : undefined;
+  const maxClock =
+    typeof nvmlDevice.maxGraphicsClockMhz === "number" && nvmlDevice.maxGraphicsClockMhz > 0
+      ? nvmlDevice.maxGraphicsClockMhz
+      : undefined;
+  const currentClock =
+    typeof nvmlDevice.currentGraphicsClockMhz === "number" &&
+    nvmlDevice.currentGraphicsClockMhz > 0
+      ? nvmlDevice.currentGraphicsClockMhz
+      : undefined;
+  const inferredClockSupport =
+    minClock !== undefined && maxClock !== undefined && maxClock > minClock;
+  const supportsClockLocking =
+    !unsupportedClockLockUuids().has(nvmlDevice.uuid) &&
+    (nvmlDevice.supportsClockLocking ?? inferredClockSupport);
+
   return {
     id: nvmlDevice.uuid,
     type: "NVIDIA",
@@ -59,6 +91,10 @@ export function mapNvmlDeviceToGPUDevice(nvmlDevice: NvmlDevice): GPUDevice {
         ? nvmlDevice.defaultPowerLimit / 1000
         : undefined,
     powerLimit: nvmlDevice.powerLimit !== undefined ? nvmlDevice.powerLimit / 1000 : undefined,
+    supportsClockLocking,
+    minGraphicsClockMhz: minClock,
+    maxGraphicsClockMhz: maxClock,
+    currentGraphicsClockMhz: currentClock,
   };
 }
 
@@ -77,8 +113,16 @@ export const gpuAutomationsEnabled = computed<boolean>(() => {
   return configs.GPU_POWER_LIMITS.enabled && configs.MSI_AFTERBURNER.enabled;
 });
 
+interface PendingClockWakeReset {
+  uuid: string;
+  deviceName: string;
+  transition: SleepModeTransition;
+}
+
 let msiValidationGeneration = 0;
 let transitionQueue = Promise.resolve();
+let lastLockedClockDevice: { uuid: string; name: string } | null = null;
+let pendingClockWakeReset: PendingClockWakeReset | null = null;
 let unsubscribers: Array<() => void> = [];
 let initialized = false;
 
@@ -102,9 +146,24 @@ function classifyMsiAfterburnerError(err: unknown): ExecutableReferenceStatus {
   }
 }
 
+export function defaultSleepClockMhz(device?: GPUDevice | null): number | undefined {
+  if (
+    !device?.supportsClockLocking ||
+    device.minGraphicsClockMhz === undefined ||
+    device.maxGraphicsClockMhz === undefined
+  ) {
+    return undefined;
+  }
+  return Math.max(
+    device.minGraphicsClockMhz,
+    Math.min(device.maxGraphicsClockMhz, Math.max(device.minGraphicsClockMhz, 450))
+  );
+}
+
 export function selectPowerLimitingDevice(device: GPUDevice): void {
   const current = automationConfigs().GPU_POWER_LIMITS;
   if (device.id === current.selectedDeviceId) return;
+  pendingClockWakeReset = null;
   updateAutomationConfig("GPU_POWER_LIMITS", {
     selectedDeviceId: device.id,
     onSleepEnable: {
@@ -116,6 +175,17 @@ export function selectPowerLimitingDevice(device: GPUDevice): void {
       powerLimit: device.defaultPowerLimit,
     },
   });
+  const sleepClock = defaultSleepClockMhz(device);
+  updateAutomationConfig("GPU_CLOCK_LIMITS", {
+    onSleepEnable: {
+      ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS.onSleepEnable),
+      maxClockMhz: sleepClock,
+    },
+    onSleepDisable: {
+      ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS.onSleepDisable),
+      maxClockMhz: device.maxGraphicsClockMhz,
+    },
+  });
 }
 
 export function enableGpuAutomations(): void {
@@ -123,19 +193,28 @@ export function enableGpuAutomations(): void {
     ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_POWER_LIMITS),
     enabled: true,
   });
+  updateAutomationConfig("GPU_CLOCK_LIMITS", {
+    ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS),
+    enabled: true,
+  });
   updateAutomationConfig("MSI_AFTERBURNER", {
     ...deepClone(AUTOMATION_CONFIGS_DEFAULT.MSI_AFTERBURNER),
     enabled: true,
   });
   if (automationConfigs().GPU_POWER_LIMITS.selectedDeviceId === null) {
-    const first = gpuDevices().find((d) => d.supportsPowerLimiting);
+    const first = gpuDevices().find((d) => d.supportsPowerLimiting || d.supportsClockLocking);
     if (first) selectPowerLimitingDevice(first);
   }
 }
 
 export function disableGpuAutomations(): void {
+  pendingClockWakeReset = null;
   updateAutomationConfig("GPU_POWER_LIMITS", {
     ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_POWER_LIMITS),
+    enabled: false,
+  });
+  updateAutomationConfig("GPU_CLOCK_LIMITS", {
+    ...deepClone(AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS),
     enabled: false,
   });
   updateAutomationConfig("MSI_AFTERBURNER", {
@@ -162,6 +241,30 @@ export function setSleepDisablePowerLimit(limit: GPUPowerLimit): void {
       enabled: current.onSleepDisable.enabled,
       powerLimit: limit.limit,
       resetToDefault: limit.default,
+    },
+  });
+}
+
+export function setSleepEnableClockLimit(limit: GPUClockLimit): void {
+  const current = automationConfigs().GPU_CLOCK_LIMITS;
+  updateAutomationConfig("GPU_CLOCK_LIMITS", {
+    enabled: true,
+    onSleepEnable: {
+      enabled: current.onSleepEnable.enabled,
+      maxClockMhz: limit.maxClockMhz,
+      resetToDefault: limit.resetToDefault,
+    },
+  });
+}
+
+export function setSleepDisableClockLimit(limit: GPUClockLimit): void {
+  const current = automationConfigs().GPU_CLOCK_LIMITS;
+  updateAutomationConfig("GPU_CLOCK_LIMITS", {
+    enabled: true,
+    onSleepDisable: {
+      enabled: current.onSleepDisable.enabled,
+      maxClockMhz: limit.maxClockMhz,
+      resetToDefault: limit.resetToDefault,
     },
   });
 }
@@ -196,7 +299,8 @@ async function runAfterburner(path: string, profile: number): Promise<boolean | 
         !current.enabled ||
         current.msiAfterburnerPath !== path ||
         selected !== profile
-      ) return;
+      )
+        return;
     }
     if (!ready) {
       status = "UNKNOWN_ERROR";
@@ -280,25 +384,186 @@ async function applyPowerLimit(
   }
 }
 
-async function handleSleepChange(asleep: boolean): Promise<void> {
+function nvmlFailureHint(): EventLogFailure {
+  return !elevatedSidecarActive() || NVML_ERROR_STATUSES.includes(nvmlStatus())
+    ? "SEE_MESSAGE_CENTRE"
+    : "UNKNOWN";
+}
+
+async function applyClockLimit(
+  stepConfig: GPUClockLimitsAutomationConfig["onSleepEnable"],
+  reason: EventLogGpuClockLimitChanged["reason"],
+  transition: SleepModeTransition
+): Promise<boolean> {
+  const selectedId = automationConfigs().GPU_POWER_LIMITS.selectedDeviceId;
+
+  // Resetting locked clocks only requires the target UUID — never block wake recovery on clock
+  // bound enumeration or a stale device list.
+  if (stepConfig.resetToDefault) {
+    const targetUuid = selectedId ?? lastLockedClockDevice?.uuid ?? null;
+    if (!targetUuid) {
+      logEvent({
+        type: "gpuClockLimitChanged",
+        device: "",
+        maxClockMhz: 0,
+        resetToDefault: true,
+        reason,
+        failure: nvmlFailureHint(),
+      });
+      return false;
+    }
+
+    const enumerated = gpuDevices().find((d) => d.id === targetUuid);
+    const deviceName =
+      enumerated?.name ??
+      (lastLockedClockDevice?.uuid === targetUuid ? lastLockedClockDevice.name : targetUuid);
+
+    if (!elevatedSidecarActive() || NVML_ERROR_STATUSES.includes(nvmlStatus())) {
+      if (reason === "SLEEP_MODE_DISABLED") {
+        pendingClockWakeReset = { uuid: targetUuid, deviceName, transition };
+      }
+      logEvent({
+        type: "gpuClockLimitChanged",
+        device: deviceName,
+        maxClockMhz: 0,
+        resetToDefault: true,
+        reason,
+        failure: "SEE_MESSAGE_CENTRE",
+      });
+      return false;
+    }
+
+    try {
+      await resetGpuLockedClocks(targetUuid);
+      if (lastLockedClockDevice?.uuid === targetUuid) lastLockedClockDevice = null;
+      pendingClockWakeReset = null;
+      logEvent({
+        type: "gpuClockLimitChanged",
+        device: deviceName,
+        maxClockMhz: 0,
+        resetToDefault: true,
+        reason,
+      });
+      return true;
+    } catch (err) {
+      const code = parseClockLockError(err);
+      if (reason === "SLEEP_MODE_DISABLED" && code !== "Unsupported") {
+        pendingClockWakeReset = { uuid: targetUuid, deviceName, transition };
+      }
+      logEvent({
+        type: "gpuClockLimitChanged",
+        device: deviceName,
+        maxClockMhz: 0,
+        resetToDefault: true,
+        reason,
+        failure: code === "SidecarUnavailable" ? "SEE_MESSAGE_CENTRE" : "UNKNOWN",
+      });
+      return false;
+    }
+  }
+
+  // Strictly match `selectedDeviceId`; never silently fall back to a different GPU.
+  const device = selectedId ? gpuDevices().find((d) => d.id === selectedId) : undefined;
+  if (!device) {
+    logEvent({
+      type: "gpuClockLimitChanged",
+      device: "",
+      maxClockMhz: 0,
+      resetToDefault: false,
+      reason,
+      failure: nvmlFailureHint(),
+    });
+    return false;
+  }
+
+  const minClock = device.minGraphicsClockMhz;
+  const maxClock = device.maxGraphicsClockMhz;
+  const fallbackClock =
+    reason === "SLEEP_MODE_DISABLED" ? maxClock : (defaultSleepClockMhz(device) ?? minClock);
+  const targetMax =
+    minClock !== undefined && maxClock !== undefined && fallbackClock !== undefined
+      ? Math.max(minClock, Math.min(maxClock, Math.floor(stepConfig.maxClockMhz ?? fallbackClock)))
+      : undefined;
+
+  if (!device.supportsClockLocking || minClock === undefined || targetMax === undefined) {
+    logEvent({
+      type: "gpuClockLimitChanged",
+      device: device.name,
+      maxClockMhz: targetMax ?? 0,
+      resetToDefault: false,
+      reason,
+      failure: nvmlFailureHint(),
+    });
+    return false;
+  }
+
+  try {
+    await setGpuLockedClocks(device.id, minClock, targetMax);
+    lastLockedClockDevice = { uuid: device.id, name: device.name };
+    pendingClockWakeReset = null;
+    logEvent({
+      type: "gpuClockLimitChanged",
+      device: device.name,
+      maxClockMhz: targetMax,
+      resetToDefault: false,
+      reason,
+    });
+    return true;
+  } catch (err) {
+    const code = parseClockLockError(err);
+    logEvent({
+      type: "gpuClockLimitChanged",
+      device: device.name,
+      maxClockMhz: targetMax,
+      resetToDefault: false,
+      reason,
+      failure: code === "SidecarUnavailable" ? "SEE_MESSAGE_CENTRE" : "UNKNOWN",
+    });
+    return false;
+  }
+}
+
+async function handleSleepChange(transition: SleepModeTransition): Promise<void> {
+  if (transition !== lastSleepModeTransition()) return;
+  const asleep = transition.enabled;
+  if (asleep) pendingClockWakeReset = null;
+
   const configs = automationConfigs();
   const limits = configs.GPU_POWER_LIMITS;
+  const clocks = configs.GPU_CLOCK_LIMITS;
   const msi = configs.MSI_AFTERBURNER;
   const step = asleep ? limits.onSleepEnable : limits.onSleepDisable;
+  const clockStep = asleep ? clocks.onSleepEnable : clocks.onSleepDisable;
   const profile = asleep ? msi.onSleepEnableProfile : msi.onSleepDisableProfile;
   const applyLimit = limits.enabled && step.enabled;
+  const applyClock = clocks.enabled && clockStep.enabled;
   const applyProfile = msi.enabled && profile > 0;
-  if ((!applyLimit && !applyProfile) || asleep !== sleepMode()) return;
+  if (!applyLimit && !applyClock && !applyProfile) return;
 
   const reason = asleep ? "SLEEP_MODE_ENABLED" : "SLEEP_MODE_DISABLED";
-  if (applyLimit) {
-    if ((await ensureGpuSidecar()) && nvmlStatus() !== "InitComplete") await refreshNvml();
-    if (asleep !== sleepMode()) return;
-    const current = automationConfigs().GPU_POWER_LIMITS;
-    const currentStep = asleep ? current.onSleepEnable : current.onSleepDisable;
-    if (current.enabled && currentStep.enabled) await applyPowerLimit(currentStep, reason);
+  if (applyLimit || applyClock) {
+    const ready = await ensureGpuSidecar();
+    if (transition !== lastSleepModeTransition()) return;
+    if (ready && (nvmlStatus() !== "InitComplete" || gpuDevices().length === 0)) {
+      await refreshNvml();
+    }
+    if (transition !== lastSleepModeTransition()) return;
+    if (applyLimit) {
+      const current = automationConfigs().GPU_POWER_LIMITS;
+      const currentStep = asleep ? current.onSleepEnable : current.onSleepDisable;
+      if (current.enabled && currentStep.enabled) await applyPowerLimit(currentStep, reason);
+    }
+    if (applyClock && transition === lastSleepModeTransition()) {
+      const currentClocks = automationConfigs().GPU_CLOCK_LIMITS;
+      const currentClockStep = asleep
+        ? currentClocks.onSleepEnable
+        : currentClocks.onSleepDisable;
+      if (currentClocks.enabled && currentClockStep.enabled) {
+        await applyClockLimit(currentClockStep, reason, transition);
+      }
+    }
   }
-  if (applyProfile && asleep === sleepMode()) {
+  if (applyProfile && transition === lastSleepModeTransition()) {
     const current = automationConfigs().MSI_AFTERBURNER;
     if (current.enabled) {
       const release = retainGpuSidecar();
@@ -310,6 +575,22 @@ async function handleSleepChange(asleep: boolean): Promise<void> {
   }
 }
 
+async function recoverPendingClockWakeReset(): Promise<void> {
+  const pending = pendingClockWakeReset;
+  if (!pending) return;
+  pendingClockWakeReset = null;
+
+  if (sleepMode() || pending.transition !== lastSleepModeTransition()) return;
+  const cfg = automationConfigs();
+  const wakeStep = cfg.GPU_CLOCK_LIMITS.onSleepDisable;
+  if (!cfg.GPU_CLOCK_LIMITS.enabled || !wakeStep.enabled || !wakeStep.resetToDefault) return;
+  const selectedId = cfg.GPU_POWER_LIMITS.selectedDeviceId;
+  if (selectedId && selectedId !== pending.uuid) return;
+  if (!elevatedSidecarActive()) return;
+
+  await applyClockLimit(wakeStep, "SLEEP_MODE_DISABLED", pending.transition);
+}
+
 export function initGpuAutomationsService(): void {
   if (initialized) return;
   initialized = true;
@@ -317,16 +598,23 @@ export function initGpuAutomationsService(): void {
   const autoSelect = () => {
     const config = automationConfigs().GPU_POWER_LIMITS;
     if (!config.enabled || config.selectedDeviceId !== null) return;
-    const first = gpuDevices().find((d) => d.supportsPowerLimiting);
+    const first = gpuDevices().find((d) => d.supportsPowerLimiting || d.supportsClockLocking);
     if (first) updateAutomationConfig("GPU_POWER_LIMITS", { selectedDeviceId: first.id });
   };
   autoSelect();
 
   unsubscribers = [
     onNvmlDevicesChange(autoSelect),
+    onElevatedSidecarChange((active) => {
+      if (active && pendingClockWakeReset) {
+        transitionQueue = transitionQueue
+          .then(() => recoverPendingClockWakeReset())
+          .catch((err) => console.error("[GPU] Clock wake recovery failed:", err));
+      }
+    }),
     onSleepModeChange((transition) => {
       transitionQueue = transitionQueue
-        .then(() => handleSleepChange(transition.enabled))
+        .then(() => handleSleepChange(transition))
         .catch((err) => console.error("[GPU] Sleep transition failed:", err));
     }),
   ];
@@ -340,5 +628,7 @@ export function resetGpuAutomationsForTest(): void {
   unsubscribers = [];
   msiValidationGeneration += 1;
   transitionQueue = Promise.resolve();
+  lastLockedClockDevice = null;
+  pendingClockWakeReset = null;
   msiAfterburnerStatus.set("UNKNOWN");
 }

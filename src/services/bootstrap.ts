@@ -24,13 +24,14 @@ import {
   canStartShutdownSequence,
   disableElevatedFeatures,
   disableGpuAutomations,
+  disableRtssFrameLimiter,
   elevatedSidecarActive,
   elevatedSidecarFailure,
   elevatedSidecarOperation,
   enableElevatedFeatures,
   enabledLighthouseDevices,
   getSteamFramePairingForDevice,
-  gpuSidecarRequired,
+  gpuAutomationsSidecarRequired,
   initDeviceManagerService,
   initHardwareSystemServices,
   initSteamFrameService,
@@ -45,6 +46,7 @@ import {
   openvrDevices,
   openvrStatus,
   resetHardwareSystemForTest,
+  rtssFrameLimiterRequired,
   runShutdownSequence,
   setLighthousesPowerState,
   setSystemMicMute,
@@ -268,7 +270,8 @@ export async function bootstrapApp(): Promise<void> {
     stopCallbacks.push(await initSocialIntegrationServices());
     stopCallbacks.push(
       initMessageCenterMonitors({
-        isGpuAutomationsEnabled: gpuSidecarRequired,
+        isGpuAutomationsEnabled: gpuAutomationsSidecarRequired,
+        isRtssFrameLimiterEnabled: rtssFrameLimiterRequired,
         isElevatedSidecarActive: () => elevatedSidecarActive(),
         getElevatedSidecarOperation: () => elevatedSidecarOperation(),
         getElevatedSidecarFailure: () => elevatedSidecarFailure(),
@@ -308,6 +311,9 @@ export async function bootstrapApp(): Promise<void> {
         },
         onDisableGpuAutomations: () => {
           disableGpuAutomations();
+        },
+        onDisableRtssFrameLimiter: () => {
+          disableRtssFrameLimiter();
         },
         onCalibrateSleepDetector: (ui) => {
           navigateFromMessage(ui, "sleepDetection").openModal("sleepDetectorCalibration");

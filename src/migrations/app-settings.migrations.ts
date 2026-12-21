@@ -209,5 +209,16 @@ export const APP_SETTINGS_MIGRATION: MigrationDefinition<Versioned> = {
     17: from17to18,
     18: from18to19,
   },
-  normalizeCurrentVersion: (data) => normalizeWithDefaults(APP_SETTINGS_DEFAULT, data),
+  normalizeCurrentVersion: (data) => {
+    const normalized = normalizeWithDefaults(APP_SETTINGS_DEFAULT, data);
+    const hidden = normalized.eventLogTypesHidden;
+    if (
+      hidden.includes('gpuPowerLimitChanged') &&
+      hidden.includes('msiAfterburnerProfileSet') &&
+      !hidden.includes('gpuClockLimitChanged')
+    ) {
+      normalized.eventLogTypesHidden = [...hidden, 'gpuClockLimitChanged'];
+    }
+    return normalized;
+  },
 };

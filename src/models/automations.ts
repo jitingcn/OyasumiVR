@@ -1,5 +1,10 @@
 import type { AudioDeviceParsedName, AudioDeviceType } from './audio-device';
-import { FrameLimiterPresets, type FrameLimiterAppPreset } from './core-bindings';
+import {
+  FrameLimiterPresets,
+  RtssFrameLimiterPresets,
+  type FrameLimiterAppPreset,
+  type RtssFrameLimiterPreset,
+} from './core-bindings';
 import type { DeviceSelection } from './device-manager';
 import { getBuiltInNotificationSound, type NotificationSound } from './notification-sounds';
 import type { OscScript } from './osc-script';
@@ -7,12 +12,14 @@ import type { OVRDeviceClass } from './ovr-device';
 import type { SleepingPose } from './sleeping-pose';
 import { UserStatus, type PersistedAvatar } from './vrchat';
 
-export { FrameLimiterPresets };
-export type { FrameLimiterAppPreset };
+export { FrameLimiterPresets, RtssFrameLimiterPresets };
+export type { FrameLimiterAppPreset, RtssFrameLimiterPreset };
 
 export type AutomationType =
   | 'GPU_POWER_LIMITS'
+  | 'GPU_CLOCK_LIMITS'
   | 'MSI_AFTERBURNER'
+  | 'RTSS_FRAME_LIMITER'
   | 'SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR'
   | 'SLEEP_MODE_ENABLE_AT_TIME'
   | 'SLEEP_MODE_ENABLE_AT_BATTERY_PERCENTAGE'
@@ -51,7 +58,7 @@ export type AutomationType =
   | 'RUN_AUTOMATIONS';
 
 export interface AutomationConfigs {
-  version: 23;
+  version: 24;
   // CORE SLEEP FUNCTIONALITY
   SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR: SleepModeEnableForSleepDetectorAutomationConfig;
   SLEEP_MODE_ENABLE_AT_TIME: SleepModeEnableAtTimeAutomationConfig;
@@ -95,11 +102,13 @@ export interface AutomationConfigs {
   WINDOWS_POWER_POLICY_ON_SLEEP_MODE_ENABLE: WindowsPowerPolicyOnSleepModeAutomationConfig;
   WINDOWS_POWER_POLICY_ON_SLEEP_MODE_DISABLE: WindowsPowerPolicyOnSleepModeAutomationConfig;
   FRAME_LIMIT_AUTOMATIONS: FrameLimitAutomationsConfig;
+  RTSS_FRAME_LIMITER: RtssFrameLimiterAutomationConfig;
   SHUTDOWN_AUTOMATIONS: ShutdownAutomationsConfig;
   RUN_AUTOMATIONS: RunAutomationsConfig;
 
   // HARDWARE SPECIFIC
   GPU_POWER_LIMITS: GPUPowerLimitsAutomationConfig;
+  GPU_CLOCK_LIMITS: GPUClockLimitsAutomationConfig;
   MSI_AFTERBURNER: MSIAfterburnerAutomationConfig;
   BIGSCREEN_BEYOND_FAN_CONTROL: BigscreenBeyondFanControlAutomationsConfig;
   BIGSCREEN_BEYOND_RGB_CONTROL: BigscreenBeyondRgbControlAutomationsConfig;
@@ -171,6 +180,19 @@ export interface GPUPowerLimitsAutomationConfig extends AutomationConfig {
   onSleepDisable: {
     enabled: boolean;
     powerLimit?: number;
+    resetToDefault: boolean;
+  };
+}
+
+export interface GPUClockLimitsAutomationConfig extends AutomationConfig {
+  onSleepEnable: {
+    enabled: boolean;
+    maxClockMhz?: number;
+    resetToDefault: boolean;
+  };
+  onSleepDisable: {
+    enabled: boolean;
+    maxClockMhz?: number;
     resetToDefault: boolean;
   };
 }
@@ -327,6 +349,23 @@ export interface FrameLimitAutomationsAppConfig {
 export const FrameLimitConfigOptions = [5, 4, 3, 2, 1, 0, 'AUTO', 'DISABLED'] as const;
 
 export type FrameLimitConfigOption = (typeof FrameLimitConfigOptions)[number];
+
+/** `null` = do not change, `0` = unlimited, `> 0` = target FPS cap. */
+export type RtssFrameLimitValue = number | null;
+
+export interface RtssFrameLimiterAppConfig {
+  profile: string;
+  appLabel: string;
+  appId?: number;
+  onSleepEnable: RtssFrameLimitValue;
+  onSleepDisable: RtssFrameLimitValue;
+  onSleepPreparation: RtssFrameLimitValue;
+}
+
+export interface RtssFrameLimiterAutomationConfig extends AutomationConfig {
+  installPath: string;
+  configs: RtssFrameLimiterAppConfig[];
+}
 
 export type JoinNotificationsMode = 'EVERYONE' | 'FRIEND' | 'WHITELIST' | 'BLACKLIST' | 'DISABLED';
 
@@ -499,7 +538,7 @@ export interface RunAutomationsConfig extends AutomationConfig {
 }
 
 export const AUTOMATION_CONFIGS_DEFAULT: AutomationConfigs = {
-  version: 23,
+  version: 24,
   // CORE SLEEP FUNCTIONALITY
   SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR: {
     enabled: false,
@@ -878,6 +917,20 @@ export const AUTOMATION_CONFIGS_DEFAULT: AutomationConfigs = {
       },
     ],
   },
+  RTSS_FRAME_LIMITER: {
+    enabled: false,
+    installPath: '',
+    configs: [
+      {
+        profile: RtssFrameLimiterPresets[0].profile,
+        appLabel: RtssFrameLimiterPresets[0].appLabel,
+        appId: RtssFrameLimiterPresets[0].appId,
+        onSleepEnable: null,
+        onSleepDisable: null,
+        onSleepPreparation: null,
+      },
+    ],
+  },
   SHUTDOWN_AUTOMATIONS: {
     enabled: true,
     triggersEnabled: true,
@@ -915,6 +968,17 @@ export const AUTOMATION_CONFIGS_DEFAULT: AutomationConfigs = {
   GPU_POWER_LIMITS: {
     enabled: false,
     selectedDeviceId: null,
+    onSleepEnable: {
+      enabled: false,
+      resetToDefault: false,
+    },
+    onSleepDisable: {
+      enabled: false,
+      resetToDefault: true,
+    },
+  },
+  GPU_CLOCK_LIMITS: {
+    enabled: false,
     onSleepEnable: {
       enabled: false,
       resetToDefault: false,

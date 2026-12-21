@@ -514,6 +514,19 @@
           "title": "已将“{appName}”的帧率限制设为 {limit}",
           "title_FAILED": "无法将“{appName}”的帧率限制设为 {limit}"
         },
+        "gpuClockLimitChanged": {
+          "reason": {
+            "SLEEP_MODE_DISABLED": "因为已关闭睡眠模式",
+            "SLEEP_MODE_ENABLED": "因为已开启睡眠模式"
+          },
+          "title": {
+            "noDevice_FAILED": "无法更改显卡的频率锁定",
+            "reset": "已将“{device}”的显卡频率锁定恢复为默认",
+            "reset_FAILED": "无法恢复“{device}”的显卡频率锁定",
+            "set": "已将“{device}”的显卡核心频率上限锁定为 {limit}",
+            "set_FAILED": "无法将“{device}”的显卡核心频率上限锁定为 {limit}"
+          }
+        },
         "gpuPowerLimitChanged": {
           "reason": {
             "SLEEP_MODE_DISABLED": "因为已关闭睡眠模式",
@@ -1256,6 +1269,40 @@
     "onSleepEnable": "当我入睡时",
     "onSleepPreparation": "当我准备入睡时",
     "removeLimiter": "移除",
+    "rtss": {
+      "addModal": {
+        "customHeader": "自定义可执行文件",
+        "instruction": "选择要配置 RTSS 限帧的预设应用，或输入可执行文件名",
+        "invalidProfile": "请输入有效且未重复的 ASCII 可执行文件名（例如 VRChat.exe）。",
+        "nameLabel": "显示名称",
+        "profileLabel": "进程文件名",
+        "profilePlaceholder": "VRChat.exe",
+        "title": "添加 RTSS 目标"
+      },
+      "configuration": "RTSS 配置",
+      "description": "通过调用 RivaTuner Statistics Server (RTSS) 对任意头显（含 Quest、PICO 等串流头显）或桌面模式强制设置任意软件帧率上限，突破 SteamVR 原生头显限制。",
+      "enableDescription": "允许 OyasumiVR 在入睡、睡前准备或醒来时自动修改 RTSS 配置文件的帧率上限。",
+      "enableTitle": "启用 RTSS 软件帧率限制",
+      "fpsUnit": "FPS",
+      "globalProfile": "全局配置 (Global)",
+      "infoWarning": "使用此后端时需要保持 RivaTuner Statistics Server 在后台运行。VRChat 在 VR 模式下，若发现限帧未生效，请勿最小化电脑桌面上的 VRChat 镜像窗口。",
+      "liveFpsLabel": "实时帧率上限",
+      "noSidecar": "OyasumiVR 需要管理员权限来更新 RTSS 配置文件。",
+      "pathDescription": "留空将从 Windows 注册表自动检测 RTSS 安装路径，也可手动填写 RTSS 目录或 RTSS.exe 路径。",
+      "pathPlaceholder": "自动检测（C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe）",
+      "pathTitle": "RTSS 路径",
+      "status": {
+        "Checking": "正在检测 RivaTuner Statistics Server 安装状态...",
+        "InvalidExecutable": "无法加载此位置的 RTSSHooks64.dll，或缺少必要导出函数。",
+        "InvalidProfile": "指定的 RTSS 配置文件名无效，请使用 ASCII 可执行文件名（例如 VRChat.exe）。",
+        "InvalidSignature": "无法验证此位置的 RTSSHooks64.dll 的官方 MSI 数字签名，出于安全原因已拒绝加载。",
+        "NotFound": "未找到 RivaTuner Statistics Server。请安装 RTSS 或在上方手动指定路径。",
+        "NotRunning": "已找到并通过签名校验，但 RTSS 当前未运行。请启动 RTSS 后再应用帧率限制。",
+        "Ready": "已连接到已验签的 RTSS（{path}）。",
+        "SidecarUnavailable": "管理员辅助进程不可用。请启用管理员权限或重启 OyasumiVR。",
+        "UnknownError": "与 RTSS 通信时发生未知错误。"
+      }
+    },
     "selector": {
       "auto": "自动",
       "autoDescription": "在自动模式下，SteamVR 会自动判断最佳帧率限制。",
@@ -1264,10 +1311,30 @@
     },
     "steamvrRequired": "SteamVR 运行时，OyasumiVR 可以针对你的头显显示更准确的帧率限制目标。启动 SteamVR 以查看更多信息。",
     "supportedHardwareWarning": "SteamVR 仅支持在原生头显（如 Valve Index、Vive Pro、Bigscreen Beyond）上限制帧率。非原生头显（如 Quest）不支持此功能。",
+    "tabs": {
+      "rtss": "软件限帧 (RTSS)",
+      "steamvr": "SteamVR"
+    },
     "title": "帧率限制自动化"
   },
   "gpu-automations": {
     "automations": "睡眠自动化",
+    "clockLocking": {
+      "activatingSleepMode": {
+        "description": "在开启睡眠模式时锁定显卡核心频率上限（下限保持最低频以兼顾待机省电）",
+        "title": "当我入睡时"
+      },
+      "currentClock": "当前核心频率",
+      "deactivatingSleepMode": {
+        "description": "在关闭睡眠模式时恢复或调整显卡核心频率锁定",
+        "title": "当我醒来时"
+      },
+      "description": "通过 NVML 锁定 NVIDIA 显卡核心频率上限，突破 VBIOS 最低功耗墙限制，在任意头显或桌面模式下进一步压低睡眠功耗。",
+      "inputDefault": "恢复为驱动默认频率。",
+      "maxClockLabel": "核心频率上限",
+      "title": "显卡核心频率锁定 (NVML)",
+      "unsupported": "所选显卡未报告可用的核心频率锁定范围。"
+    },
     "disable": "禁用 GPU 自动化",
     "disabled": {
       "disabled": "OyasumiVR 提供多种自动调整 GPU 设置的方式。\n这可以让你在睡觉时省电。\n\n此功能面向高级用户，因此默认禁用。\n你可以点击下方按钮启用它。",
@@ -1612,6 +1679,14 @@
         },
         "message": "GPU 自动化已启用，但 OyasumiVR 没有管理员权限，无法运行它。\n\n请启用管理员权限，或禁用 GPU 自动化。",
         "title": "GPU 自动化不可用"
+      },
+      "rtssSidecarNotRunning": {
+        "actions": {
+          "disable": "禁用 RTSS 限帧",
+          "elevate": "启用权限"
+        },
+        "message": "RTSS 软件限帧已启用，但 OyasumiVR 没有管理员权限，无法更新 RTSS 配置。\n\n请启用管理员权限，或禁用 RTSS 软件限帧。",
+        "title": "RTSS 软件限帧不可用"
       },
       "lighthouseConnectsFailing": {
         "actions": {

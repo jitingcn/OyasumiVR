@@ -68,6 +68,10 @@ function seedFixtureState(): void {
       minPowerLimit: 150000,
       maxPowerLimit: 450000,
       defaultPowerLimit: 450000,
+      minGraphicsClockMhz: 210,
+      maxGraphicsClockMhz: 3105,
+      currentGraphicsClockMhz: 2610,
+      supportsClockLocking: true,
     },
   ]);
 
@@ -108,6 +112,9 @@ function seedFixtureState(): void {
         return "InitComplete";
       case "nvml_get_devices":
         return nvmlDevices();
+      case "nvml_set_gpu_locked_clocks":
+      case "nvml_reset_gpu_locked_clocks":
+        return null;
       case "set_audio_device_mute":
         return true;
       case "set_mic_level_reporting_enabled":
@@ -199,6 +206,9 @@ function PowerSystemFixture() {
         </Text>
         <Text testID="diag-afterburner" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`afterburnerEnable:${automationConfigs().MSI_AFTERBURNER.onSleepEnableProfile}`}
+        </Text>
+        <Text testID="diag-gpu-clock" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`clockEnable:${!automationConfigs().GPU_CLOCK_LIMITS.onSleepEnable.enabled ? "off" : automationConfigs().GPU_CLOCK_LIMITS.onSleepEnable.resetToDefault ? "reset" : (automationConfigs().GPU_CLOCK_LIMITS.onSleepEnable.maxClockMhz ?? "default")}`}
         </Text>
         <Text testID="diag-shutdown-mode" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`shutdownMode:${automationConfigs().SHUTDOWN_AUTOMATIONS.powerDownWindowsMode}`}

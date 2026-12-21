@@ -24,6 +24,7 @@ mod afterburner;
 mod cleanup;
 mod grpc;
 mod nvml;
+mod rtss;
 
 static ERROR_REPORTING_ENABLED: LazyLock<Arc<AtomicBool>> =
     LazyLock::new(|| Arc::new(AtomicBool::new(false)));

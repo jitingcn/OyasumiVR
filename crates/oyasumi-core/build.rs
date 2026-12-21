@@ -89,6 +89,14 @@ fn configure_tonic_build() {
             "SetMsiAfterburnerProfileError",
             "#[derive(serde::Serialize, serde::Deserialize)]",
         )
+        .type_attribute(
+            "NvmlSetGpuLockedClocksError",
+            "#[derive(serde::Serialize, serde::Deserialize)]",
+        )
+        .type_attribute(
+            "RtssStatus",
+            "#[derive(serde::Serialize, serde::Deserialize)]",
+        )
         .compile_protos(
             &[
                 "../../proto/oyasumi-core.proto",

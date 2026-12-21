@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import type { NvmlDevice, NvmlStatus } from "../../models";
+import type { NvmlDevice, NvmlSetGpuLockedClocksError, NvmlStatus } from "../../models";
 import { sleep } from "../../utils/promise-utils";
 import { invokeCore } from "../foundation";
 import {
@@ -9,7 +9,7 @@ import {
   retainGpuSidecar,
 } from "./elevated-sidecar";
 
-export type { NvmlStatus };
+export type { NvmlSetGpuLockedClocksError, NvmlStatus };
 
 export const NVML_ERROR_STATUSES: NvmlStatus[] = [
   "DriverNotLoaded",
@@ -21,11 +21,50 @@ export const NVML_ERROR_STATUSES: NvmlStatus[] = [
 
 export const nvmlStatus = signal<NvmlStatus>("Initializing");
 export const nvmlDevices = signal<NvmlDevice[]>([]);
+export const unsupportedClockLockUuids = signal<ReadonlySet<string>>(new Set());
 
 const deviceListeners = new Set<(devices: NvmlDevice[]) => void>();
 let unsubscribe: (() => void) | undefined;
 let pending: Promise<void> | undefined;
 let generation = 0;
+
+function parseNvmlStatusError(err: unknown): NvmlStatus {
+  const raw = err instanceof Error ? err.message : String(err);
+  const code = raw.replace(/^"|"$/g, "");
+  switch (code) {
+    case "DriverNotLoaded":
+    case "LibLoadingError":
+    case "NoPermission":
+    case "NvmlUnknownError":
+    case "SidecarUnavailable":
+    case "UnknownError":
+      return code;
+    default:
+      return "UnknownError";
+  }
+}
+
+export function parseClockLockError(err: unknown): NvmlSetGpuLockedClocksError {
+  const raw = err instanceof Error ? err.message : String(err);
+  const code = raw.replace(/^"|"$/g, "");
+  switch (code) {
+    case "DeviceAccessError":
+    case "Unsupported":
+    case "DeviceSetLockedClocksError":
+    case "SidecarUnavailable":
+    case "UnknownError":
+      return code;
+    default:
+      return "UnknownError";
+  }
+}
+
+function markClockLockUnsupported(uuid: string): void {
+  if (unsupportedClockLockUuids().has(uuid)) return;
+  const next = new Set(unsupportedClockLockUuids());
+  next.add(uuid);
+  unsupportedClockLockUuids.set(next);
+}
 
 function notifyDevices(devices: NvmlDevice[]): void {
   for (const listener of Array.from(deviceListeners)) {
@@ -47,7 +86,9 @@ export function onNvmlDevicesChange(listener: (devices: NvmlDevice[]) => void): 
 async function loadDevices(version: number, afterWrite: boolean): Promise<void> {
   const release = retainGpuSidecar();
   try {
-    let status: NvmlStatus = afterWrite ? "InitComplete" : await invokeCore<NvmlStatus>("nvml_status");
+    let status: NvmlStatus = afterWrite
+      ? "InitComplete"
+      : await invokeCore<NvmlStatus>("nvml_status");
     for (let i = 0; status === "Initializing" && i < 10; i++) {
       await sleep(250);
       if (version !== generation) return;
@@ -63,13 +104,20 @@ async function loadDevices(version: number, afterWrite: boolean): Promise<void> 
     if (version !== generation) return;
     if (!Array.isArray(devices)) {
       nvmlStatus.set("UnknownError");
+      nvmlDevices.set([]);
       return;
     }
     nvmlStatus.set("InitComplete");
     nvmlDevices.set(devices);
     notifyDevices(devices);
-  } catch {
-    if (version === generation && !afterWrite) nvmlStatus.set("UnknownError");
+  } catch (err) {
+    if (version === generation) {
+      const parsed = parseNvmlStatusError(err);
+      if (!afterWrite || parsed === "SidecarUnavailable") {
+        nvmlStatus.set(parsed);
+        nvmlDevices.set([]);
+      }
+    }
   } finally {
     if (version === generation) pending = undefined;
     release();
@@ -101,11 +149,60 @@ export async function setGpuPowerManagementLimit(
   }
 }
 
+export async function setGpuLockedClocks(
+  uuid: string,
+  minClockMhz: number,
+  maxClockMhz: number
+): Promise<void> {
+  const version = generation;
+  const min = Math.max(0, Math.floor(minClockMhz));
+  const max = Math.max(min, Math.floor(maxClockMhz));
+  const release = retainGpuSidecar();
+  try {
+    await invokeCore("nvml_set_gpu_locked_clocks", {
+      uuid,
+      minClockMhz: min,
+      maxClockMhz: max,
+    });
+    if (version !== generation || !elevatedSidecarActive()) return;
+    pending = loadDevices(++generation, true);
+    await pending;
+  } catch (err) {
+    if (parseClockLockError(err) === "Unsupported") {
+      markClockLockUnsupported(uuid);
+    }
+    throw err;
+  } finally {
+    release();
+  }
+}
+
+export async function resetGpuLockedClocks(uuid: string): Promise<void> {
+  const version = generation;
+  const release = retainGpuSidecar();
+  try {
+    await invokeCore("nvml_reset_gpu_locked_clocks", { uuid });
+    if (version !== generation || !elevatedSidecarActive()) return;
+    pending = loadDevices(++generation, true);
+    await pending;
+  } catch (err) {
+    if (parseClockLockError(err) === "Unsupported") {
+      markClockLockUnsupported(uuid);
+    }
+    throw err;
+  } finally {
+    release();
+  }
+}
+
 function invalidateDevices(): void {
   generation++;
   pending = undefined;
   nvmlStatus.set("Initializing");
   nvmlDevices.set([]);
+  if (unsupportedClockLockUuids().size > 0) {
+    unsupportedClockLockUuids.set(new Set());
+  }
 }
 
 export async function initNvmlService(): Promise<void> {

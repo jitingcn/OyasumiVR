@@ -148,7 +148,7 @@ const FILTER_CATEGORIES: readonly EventFilterCategory[] = [
     id: "gpu",
     group: "hardware",
     icon: "gpu",
-    types: ["gpuPowerLimitChanged", "msiAfterburnerProfileSet"],
+    types: ["gpuPowerLimitChanged", "gpuClockLimitChanged", "msiAfterburnerProfileSet"],
   },
   {
     id: "brightnessCct",
@@ -274,6 +274,7 @@ function eventLogEntryIcon(entry: EventLogEntry): IconName {
     case "chaperoneFadeDistanceChanged":
       return "chaperone";
     case "gpuPowerLimitChanged":
+    case "gpuClockLimitChanged":
     case "msiAfterburnerProfileSet":
       return "gpu";
     case "windowsPowerPolicySet":
@@ -506,6 +507,18 @@ function formatEventLogSummary(entry: EventLogEntry): {
                 { device: entry.device, limit: `${entry.limit}W` }
               ),
         subtitle: t(`comp.event-log-entry.type.gpuPowerLimitChanged.reason.${entry.reason}`),
+        failureHint,
+      };
+    case "gpuClockLimitChanged":
+      return {
+        title:
+          entry.failure && !entry.device
+            ? t("comp.event-log-entry.type.gpuClockLimitChanged.title.noDevice_FAILED")
+            : t(
+                `comp.event-log-entry.type.gpuClockLimitChanged.title.${entry.resetToDefault ? "reset" : "set"}${suffix}`,
+                { device: entry.device, limit: `${entry.maxClockMhz} MHz` }
+              ),
+        subtitle: t(`comp.event-log-entry.type.gpuClockLimitChanged.reason.${entry.reason}`),
         failureHint,
       };
     case "msiAfterburnerProfileSet":

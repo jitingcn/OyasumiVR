@@ -61,6 +61,13 @@ test("GpuAutomationsPage completes opt-in and sidecar gates, toggles NVML power 
   await app.waitFor("id:gpu-sleep-enable-slider");
   await app.press("id:gpu-sleep-enable-default-switch");
 
+  await app.waitFor("id:gpu-current-clock-text");
+  await app.press("id:gpu-clock-sleep-enable-switch");
+  await app.waitFor("id:gpu-clock-sleep-enable-slider");
+  await app.waitFor("text:clockEnable:450");
+  await app.press("id:gpu-clock-sleep-enable-default-switch");
+  await app.waitFor("text:clockEnable:reset");
+
   await app.press("id:gpu-automations-tabs >> text:MSI Afterburner");
   await app.waitFor("id:gpu-afterburner-tab");
 

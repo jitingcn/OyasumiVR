@@ -1,7 +1,13 @@
 use super::sidecar_manager::StartOutcome;
 
 pub use super::afterburner::msi_afterburner_set_profile;
-pub use super::nvml::{nvml_get_devices, nvml_set_power_management_limit, nvml_status};
+pub use super::nvml::{
+    nvml_get_devices, nvml_reset_gpu_locked_clocks, nvml_set_gpu_locked_clocks,
+    nvml_set_power_management_limit, nvml_status,
+};
+pub use super::rtss::{
+    RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit,
+};
 
 /// Starts the sidecar and says what the attempt did. On the scheduled task path `Started` means
 /// the task was asked to run, which is not the same as the sidecar running.

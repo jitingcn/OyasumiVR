@@ -27,16 +27,39 @@ export const elevatedSidecarOperation = signal<ElevatedFeaturesOperation>("idle"
 export const elevatedSidecarFailure = signal<ElevatedFeaturesFailure | null>(null);
 
 export function gpuPowerLimitsRequired(): boolean {
-  const config = automationConfigs().GPU_POWER_LIMITS;
-  return config.enabled && (config.onSleepEnable.enabled || config.onSleepDisable.enabled);
+  const power = automationConfigs().GPU_POWER_LIMITS;
+  const clocks = automationConfigs().GPU_CLOCK_LIMITS;
+  return (
+    (power.enabled && (power.onSleepEnable.enabled || power.onSleepDisable.enabled)) ||
+    (clocks.enabled && (clocks.onSleepEnable.enabled || clocks.onSleepDisable.enabled))
+  );
 }
 
-export function gpuSidecarRequired(): boolean {
+/** Whether any GPU automation (NVML power/clock limits or MSI Afterburner) requires the sidecar. */
+export function gpuAutomationsSidecarRequired(): boolean {
   const config = automationConfigs().MSI_AFTERBURNER;
   return (
     gpuPowerLimitsRequired() ||
     (config.enabled && (config.onSleepEnableProfile > 0 || config.onSleepDisableProfile > 0))
   );
+}
+
+export function rtssFrameLimiterRequired(): boolean {
+  const rtss = automationConfigs().RTSS_FRAME_LIMITER;
+  return (
+    rtss.enabled &&
+    rtss.configs.some(
+      (c) =>
+        c.onSleepEnable !== null ||
+        c.onSleepDisable !== null ||
+        c.onSleepPreparation !== null
+    )
+  );
+}
+
+/** Whether any feature (GPU automations or RTSS software frame limiter) requires the shared sidecar. */
+export function gpuSidecarRequired(): boolean {
+  return gpuAutomationsSidecarRequired() || rtssFrameLimiterRequired();
 }
 
 const sidecarListeners = new Set<(active: boolean) => void>();

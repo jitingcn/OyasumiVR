@@ -9,6 +9,7 @@ import {
   deviceManagerData,
   lighthouseDevices,
   lighthouseStatus,
+  mainWindowOpen,
   navigateTo,
   observedDeviceIds,
   resetAllServicesForTest,
@@ -41,6 +42,7 @@ const lastCoreCommand = signal("none");
 
 function seedFixtureState(): void {
   resetAllServicesForTest();
+  mainWindowOpen.set(true);
 
   setTestCommandHandler((command, args) => {
     if (
@@ -101,6 +103,20 @@ function seedFixtureState(): void {
       case "openvr_set_app_framelimit":
       case "openvr_set_image_brightness":
       case "openvr_set_analog_color_temp":
+        return null;
+      case "elevated_features_enable":
+        return { result: "ok" };
+      case "elevated_sidecar_release":
+        return true;
+      case "rtss_status":
+        return {
+          status: "Ready",
+          resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",
+          running: true,
+        };
+      case "rtss_get_frame_limit":
+        return 0;
+      case "rtss_set_frame_limit":
         return null;
       case "protect_secret":
         return typeof args?.secret === "string" ? args.secret : "";
@@ -332,6 +348,9 @@ function DevicesDisplayFixture() {
         </Text>
         <Text testID="fixture-fl-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`FL:${automationConfigs().FRAME_LIMIT_AUTOMATIONS.configs.map((c) => `${c.appId}=${String(c.onSleepEnable)}`).join(",")}`}
+        </Text>
+        <Text testID="fixture-rtss-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
+          {`RTSS:${automationConfigs().RTSS_FRAME_LIMITER.enabled ? "on" : "off"}:${automationConfigs().RTSS_FRAME_LIMITER.configs.map((c) => `${c.profile || "global"}=${String(c.onSleepEnable)}`).join(",")}`}
         </Text>
         <Text testID="fixture-route-state" class="font-mono text-(length:--type-xs) text-muted-foreground">
           {`Route:${activeRoute().id}:${activeRoute().deviceId ?? ""}`}

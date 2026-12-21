@@ -24,6 +24,7 @@ export type EventLogEntry =
   | EventLogTurnedOffOpenVRDevices
   | EventLogLighthouseSetPowerState
   | EventLogGpuPowerLimitChanged
+  | EventLogGpuClockLimitChanged
   | EventLogSimpleBrightnessChanged
   | EventLogHardwareBrightnessChanged
   | EventLogSoftwareBrightnessChanged
@@ -65,6 +66,7 @@ export type EventLogType =
   | 'turnedOffOpenVRDevices'
   | 'lighthouseSetPowerState'
   | 'gpuPowerLimitChanged'
+  | 'gpuClockLimitChanged'
   | 'simpleBrightnessChanged'
   | 'hardwareBrightnessChanged'
   | 'softwareBrightnessChanged'
@@ -181,6 +183,14 @@ export interface EventLogGpuPowerLimitChanged extends EventLogBase {
   reason: 'SLEEP_MODE_ENABLED' | 'SLEEP_MODE_DISABLED';
   device: string;
   limit: number;
+  resetToDefault: boolean;
+}
+
+export interface EventLogGpuClockLimitChanged extends EventLogBase {
+  type: 'gpuClockLimitChanged';
+  reason: 'SLEEP_MODE_ENABLED' | 'SLEEP_MODE_DISABLED';
+  device: string;
+  maxClockMhz: number;
   resetToDefault: boolean;
 }
 

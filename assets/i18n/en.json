@@ -458,6 +458,19 @@
           "title": "Frame limit for ''{appName}'' set to {limit}",
           "title_FAILED": "Could not set the frame limit for ''{appName}'' to {limit}"
         },
+        "gpuClockLimitChanged": {
+          "reason": {
+            "SLEEP_MODE_DISABLED": "As sleep mode was disabled",
+            "SLEEP_MODE_ENABLED": "As sleep mode was enabled"
+          },
+          "title": {
+            "noDevice_FAILED": "Could not change the clock limit of your graphics card",
+            "reset": "Graphics clock lock for ''{device}'' reset to default",
+            "reset_FAILED": "Could not reset the graphics clock lock for ''{device}''",
+            "set": "Graphics clock ceiling for ''{device}'' locked to {limit}",
+            "set_FAILED": "Could not lock the graphics clock for ''{device}'' to {limit}"
+          }
+        },
         "gpuPowerLimitChanged": {
           "reason": {
             "SLEEP_MODE_DISABLED": "As sleep mode was disabled",
@@ -1256,6 +1269,40 @@
     "onSleepEnable": "When I go to sleep",
     "onSleepPreparation": "When I prepare to go to sleep",
     "removeLimiter": "Remove",
+    "rtss": {
+      "addModal": {
+        "customHeader": "Custom Executable",
+        "instruction": "Select an application profile or enter an executable name for RTSS to limit",
+        "invalidProfile": "Enter a valid ASCII executable filename (such as VRChat.exe) that is not already listed.",
+        "nameLabel": "Display Name",
+        "profileLabel": "Executable Name",
+        "profilePlaceholder": "VRChat.exe",
+        "title": "Add RTSS Target"
+      },
+      "configuration": "RTSS Configuration",
+      "description": "Control RivaTuner Statistics Server (RTSS) to enforce arbitrary software frame rate limits on any headset (including Quest, PICO, and streaming runtimes) or in desktop mode.",
+      "enableDescription": "Allow OyasumiVR to adjust RTSS profile frame rate limits automatically on sleep events.",
+      "enableTitle": "Enable RTSS Software Frame Limiter",
+      "fpsUnit": "FPS",
+      "globalProfile": "Global Profile",
+      "infoWarning": "Keep RivaTuner Statistics Server running in the background while using this backend. For VRChat in VR mode, avoid minimizing the desktop mirror window if you notice RTSS stopping frame limiting.",
+      "liveFpsLabel": "Live FPS Limit",
+      "noSidecar": "OyasumiVR needs administrative permissions to update RTSS profiles.",
+      "pathDescription": "Leave empty to auto-detect RTSS from the Windows registry, or specify your RTSS installation folder or RTSS.exe path.",
+      "pathPlaceholder": "Auto-detect (C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe)",
+      "pathTitle": "RTSS Location",
+      "status": {
+        "Checking": "Checking RivaTuner Statistics Server installation...",
+        "InvalidExecutable": "RTSSHooks64.dll at this location could not be loaded or is missing required exports.",
+        "InvalidProfile": "The specified RTSS profile name is invalid. Use an ASCII executable filename such as VRChat.exe.",
+        "InvalidSignature": "RTSSHooks64.dll could not be verified as an officially signed MSI/RTSS binary and was blocked for security.",
+        "NotFound": "RivaTuner Statistics Server could not be found. Install RTSS or specify its path above.",
+        "NotRunning": "RTSS was found and verified, but it is not currently running. Start RTSS to apply frame limits.",
+        "Ready": "Connected to verified RTSS ({path}).",
+        "SidecarUnavailable": "Administrative helper is unavailable. Enable administrative permissions or restart OyasumiVR.",
+        "UnknownError": "An unknown error occurred while communicating with RTSS."
+      }
+    },
     "selector": {
       "auto": "Auto",
       "autoDescription": "In auto mode, SteamVR will determine the optimal frame limit.",
@@ -1264,10 +1311,30 @@
     },
     "steamvrRequired": "OyasumiVR can show more accurate frame limit targets for your specific VR headset while SteamVR is running. Launch SteamVR to view more info.",
     "supportedHardwareWarning": "Note that SteamVR only supports frame limiting on native SteamVR headsets, like the Valve Index, Vive (Pro), or Bigscreen Beyond. Non-native headsets, like Quest devices, are unsupported.",
+    "tabs": {
+      "rtss": "Software (RTSS)",
+      "steamvr": "SteamVR"
+    },
     "title": "Frame Limit Automations"
   },
   "gpu-automations": {
     "automations": "Sleep Automations",
+    "clockLocking": {
+      "activatingSleepMode": {
+        "description": "Cap the GPU graphics clock ceiling when sleep mode activates (minimum clock stays unlocked for idle power saving)",
+        "title": "When I go to sleep"
+      },
+      "currentClock": "Current Graphics Clock",
+      "deactivatingSleepMode": {
+        "description": "Restore or adjust the GPU graphics clock lock when sleep mode deactivates",
+        "title": "When I wake up"
+      },
+      "description": "Lock the NVIDIA GPU graphics clock ceiling via NVML to bypass VBIOS minimum power limit floors and cut sleep power draw across all headsets.",
+      "inputDefault": "Reset GPU clock lock to driver default.",
+      "maxClockLabel": "Graphics Clock Ceiling",
+      "title": "GPU Clock Locking (NVML)",
+      "unsupported": "The selected GPU does not report supported graphics clock locking bounds."
+    },
     "disable": "Disable GPU Automations",
     "disabled": {
       "disabled": "OyasumiVR has various ways to automatically tweak your GPU settings.\nThis allows you to save power while you are asleep.\n\nAs this is a feature for advanced users, it is disabled by default.\nYou can enable it by clicking the button below.",
@@ -1612,6 +1679,14 @@
         },
         "message": "GPU automations are enabled, but OyasumiVR cannot run them without administrative permissions.\n\nEnable administrative permissions or disable GPU automations.",
         "title": "GPU Automations Unavailable"
+      },
+      "rtssSidecarNotRunning": {
+        "actions": {
+          "disable": "Disable RTSS limiter",
+          "elevate": "Enable permissions"
+        },
+        "message": "RTSS software frame limiting is enabled, but OyasumiVR cannot update RTSS profiles without administrative permissions.\n\nEnable administrative permissions or disable RTSS frame limiting.",
+        "title": "RTSS Frame Limiter Unavailable"
       },
       "lighthouseConnectsFailing": {
         "actions": {

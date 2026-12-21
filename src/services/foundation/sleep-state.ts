@@ -48,6 +48,8 @@ export function computeSleepPreparationAvailable(
     mic.onSleepPreparationState !== "NONE" ||
     configs.VRCHAT_GROUP_AUTOMATIONS.representGroupIdOnSleepPreparation !== "DONT_CHANGE" ||
     configs.FRAME_LIMIT_AUTOMATIONS.configs.some((c) => c.onSleepPreparation !== "DISABLED") ||
+    (configs.RTSS_FRAME_LIMITER.enabled &&
+      configs.RTSS_FRAME_LIMITER.configs.some((c) => c.onSleepPreparation !== null)) ||
     (mic.controllerBinding && mic.onSleepPreparationControllerBindingBehavior !== "NONE") ||
     (run.enabled && run.onSleepPreparation && run.onSleepPreparationCommands.trim().length > 0)
   );

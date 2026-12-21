@@ -564,15 +564,76 @@ describe('app-settings migrations (v1 -> v19)', () => {
     if (decision.action !== 'install') return;
     const parsed = JSON.parse(decision.contents);
     expect(parsed.APP_SETTINGS.bigscreenBeyondAllowUnsafeFanSpeed).toBe(true);
-    expect(parsed.AUTOMATION_CONFIGS.version).toBe(23);
+    expect(parsed.AUTOMATION_CONFIGS.version).toBe(24);
     expect('allowUnsafeFanSpeed' in parsed.AUTOMATION_CONFIGS.BIGSCREEN_BEYOND_FAN_CONTROL).toBe(
       false
+    );
+    expect(parsed.AUTOMATION_CONFIGS.GPU_CLOCK_LIMITS.enabled).toBe(false);
+    expect(parsed.AUTOMATION_CONFIGS.RTSS_FRAME_LIMITER.enabled).toBe(false);
+    expect(parsed.AUTOMATION_CONFIGS.RTSS_FRAME_LIMITER.configs[0].profile).toBe('VRChat.exe');
+  });
+
+  test('normalizes partial/malformed v24 RTSS and clock configs and keeps hidden GPU event log categories in sync', async () => {
+    const autoRes = await runMigrations(
+      {
+        version: 24,
+        GPU_CLOCK_LIMITS: {
+          enabled: true,
+          onSleepEnable: { enabled: true, maxClockMhz: Number.NaN, resetToDefault: false },
+          onSleepDisable: { enabled: true, maxClockMhz: -100, resetToDefault: true },
+        },
+        RTSS_FRAME_LIMITER: {
+          enabled: true,
+          installPath: '',
+          configs: [
+            null,
+            { profile: 'VRChat.exe', appLabel: 'VRChat', onSleepDisable: 0 },
+            { profile: 'vrchat.exe', appLabel: 'Duplicate', onSleepEnable: 30 },
+            { profile: '', appLabel: '', onSleepEnable: Number.NaN, onSleepPreparation: 30.8 },
+          ],
+        },
+      } as unknown as Versioned,
+      AUTOMATION_CONFIGS_MIGRATION
+    );
+    expect(autoRes.status).toBe('unchanged');
+    if (autoRes.status !== 'unchanged') return;
+    const normalized = autoRes.value as Record<string, any>;
+    expect(normalized.GPU_CLOCK_LIMITS.onSleepEnable.maxClockMhz).toBeUndefined();
+    expect(normalized.GPU_CLOCK_LIMITS.onSleepDisable.maxClockMhz).toBeUndefined();
+    expect(normalized.RTSS_FRAME_LIMITER.configs).toEqual([
+      {
+        profile: 'VRChat.exe',
+        appLabel: 'VRChat',
+        onSleepEnable: null,
+        onSleepDisable: 0,
+        onSleepPreparation: null,
+      },
+      {
+        profile: '',
+        appLabel: 'Global',
+        onSleepEnable: null,
+        onSleepDisable: null,
+        onSleepPreparation: 30,
+      },
+    ]);
+
+    const appRes = await runMigrations(
+      {
+        version: APP_SETTINGS_DEFAULT.version,
+        eventLogTypesHidden: ['gpuPowerLimitChanged', 'msiAfterburnerProfileSet'],
+      } as unknown as Versioned,
+      APP_SETTINGS_MIGRATION
+    );
+    expect(appRes.status).toBe('unchanged');
+    if (appRes.status !== 'unchanged') return;
+    expect((appRes.value as Record<string, any>).eventLogTypesHidden).toContain(
+      'gpuClockLimitChanged'
     );
   });
 });
 
-describe('automation-configs migrations (v2 -> v23)', () => {
-  test('migrates a legacy v2 automation configs payload all the way to v23', async () => {
+describe('automation-configs migrations (v2 -> v24)', () => {
+  test('migrates a legacy v2 automation configs payload all the way to v24', async () => {
     const legacyV2: Record<string, any> = {
       version: 2,
       GPU_POWER_LIMITS: { enabled: true },

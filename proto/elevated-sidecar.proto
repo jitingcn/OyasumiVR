@@ -13,6 +13,11 @@ service OyasumiElevatedSidecar {
     rpc GetNvmlDevices (Empty) returns (NvmlDevicesResponse) {}
     rpc SetNvmlPowerManagementLimit (NvmlPowerManagementLimitRequest) returns (NvmlPowerManagementLimitResponse) {}
     rpc SetMsiAfterburnerProfile (SetMsiAfterburnerProfileRequest) returns (SetMsiAfterburnerProfileResponse) {}
+    rpc SetNvmlGpuLockedClocks (NvmlGpuLockedClocksRequest) returns (NvmlGpuLockedClocksResponse) {}
+    rpc ResetNvmlGpuLockedClocks (NvmlResetGpuLockedClocksRequest) returns (NvmlGpuLockedClocksResponse) {}
+    rpc GetRtssStatus (RtssStatusRequest) returns (RtssStatusResponse) {}
+    rpc GetRtssFrameLimit (RtssGetFrameLimitRequest) returns (RtssGetFrameLimitResponse) {}
+    rpc SetRtssFrameLimit (RtssSetFrameLimitRequest) returns (RtssSetFrameLimitResponse) {}
 }
 
 // Requests & Responses
@@ -97,6 +102,77 @@ message NvmlDevice {
     uint32 min_power_limit = 4;
     uint32 max_power_limit = 5;
     uint32 default_power_limit = 6;
+    uint32 min_graphics_clock_mhz = 7;
+    uint32 max_graphics_clock_mhz = 8;
+    uint32 current_graphics_clock_mhz = 9;
+    bool supports_clock_locking = 10;
+}
+
+message NvmlGpuLockedClocksRequest {
+    string uuid = 1;
+    uint32 min_clock_mhz = 2;
+    uint32 max_clock_mhz = 3;
+}
+
+message NvmlResetGpuLockedClocksRequest {
+    string uuid = 1;
+}
+
+message NvmlGpuLockedClocksResponse {
+    bool success = 1;
+    optional NvmlSetGpuLockedClocksError error = 2;
+}
+
+enum NvmlSetGpuLockedClocksError {
+    NvmlSetGpuLockedClocksError_DeviceAccessError = 0;
+    NvmlSetGpuLockedClocksError_Unsupported = 1;
+    NvmlSetGpuLockedClocksError_DeviceSetLockedClocksError = 2;
+    NvmlSetGpuLockedClocksError_SidecarUnavailable = 3;
+    NvmlSetGpuLockedClocksError_UnknownError = 4;
+}
+
+message RtssStatusRequest {
+    string install_path = 1;
+}
+
+message RtssStatusResponse {
+    RtssStatus status = 1;
+    string resolved_path = 2;
+    bool running = 3;
+}
+
+message RtssGetFrameLimitRequest {
+    string install_path = 1;
+    string profile = 2;
+}
+
+message RtssGetFrameLimitResponse {
+    bool success = 1;
+    uint32 framerate_limit = 2;
+    optional RtssStatus error = 3;
+}
+
+message RtssSetFrameLimitRequest {
+    string install_path = 1;
+    string profile = 2;
+    uint32 framerate_limit = 3;
+}
+
+message RtssSetFrameLimitResponse {
+    bool success = 1;
+    optional RtssStatus error = 2;
+}
+
+enum RtssStatus {
+    RtssStatus_Unknown = 0;
+    RtssStatus_Ready = 1;
+    RtssStatus_NotRunning = 2;
+    RtssStatus_NotFound = 3;
+    RtssStatus_InvalidExecutable = 4;
+    RtssStatus_InvalidSignature = 5;
+    RtssStatus_SidecarUnavailable = 6;
+    RtssStatus_UnknownError = 7;
+    RtssStatus_InvalidProfile = 8;
 }
 
 message Empty {}

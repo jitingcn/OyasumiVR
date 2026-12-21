@@ -480,11 +480,32 @@ pub(crate) async fn dispatch(
             ok_json(elevated_sidecar::commands::elevated_sidecar_get_grpc_port().await)
         }
         "nvml_status" => ok_json(elevated_sidecar::nvml::nvml_status().await),
-        "nvml_get_devices" => ok_json(elevated_sidecar::nvml::nvml_get_devices().await),
+        "nvml_get_devices" => {
+            let devices = elevated_sidecar::nvml::nvml_get_devices()
+                .await
+                .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
+            ok_json(devices)
+        }
         "nvml_set_power_management_limit" => {
             let uuid: String = req(&args, &["uuid"])?;
             let power_limit: u32 = req(&args, &["powerLimit", "power_limit"])?;
             elevated_sidecar::nvml::nvml_set_power_management_limit(uuid, power_limit)
+                .await
+                .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
+            Ok(Value::Null)
+        }
+        "nvml_set_gpu_locked_clocks" => {
+            let uuid: String = req(&args, &["uuid"])?;
+            let min_clock_mhz: u32 = req(&args, &["minClockMhz", "min_clock_mhz"])?;
+            let max_clock_mhz: u32 = req(&args, &["maxClockMhz", "max_clock_mhz"])?;
+            elevated_sidecar::nvml::nvml_set_gpu_locked_clocks(uuid, min_clock_mhz, max_clock_mhz)
+                .await
+                .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
+            Ok(Value::Null)
+        }
+        "nvml_reset_gpu_locked_clocks" => {
+            let uuid: String = req(&args, &["uuid"])?;
+            elevated_sidecar::nvml::nvml_reset_gpu_locked_clocks(uuid)
                 .await
                 .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
             Ok(Value::Null)
@@ -499,6 +520,30 @@ pub(crate) async fn dispatch(
             .await
             .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
             ok_json(ok)
+        }
+        "rtss_status" => {
+            let install_path =
+                opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();
+            ok_json(elevated_sidecar::rtss::rtss_get_status(install_path).await)
+        }
+        "rtss_get_frame_limit" => {
+            let install_path =
+                opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();
+            let profile: String = req(&args, &["profile"])?;
+            let limit = elevated_sidecar::rtss::rtss_get_frame_limit(install_path, profile)
+                .await
+                .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
+            ok_json(limit)
+        }
+        "rtss_set_frame_limit" => {
+            let install_path =
+                opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();
+            let profile: String = req(&args, &["profile"])?;
+            let framerate_limit: u32 = req(&args, &["framerateLimit", "framerate_limit"])?;
+            elevated_sidecar::rtss::rtss_set_frame_limit(install_path, profile, framerate_limit)
+                .await
+                .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| format!("{e:?}")))?;
+            Ok(Value::Null)
         }
 
         // --- Store Safety & Persistence ---

@@ -46,6 +46,7 @@ export type ElevatedFeaturesMonitorFailure =
 
 export interface MessageCenterMonitorProviders {
   isGpuAutomationsEnabled?: () => boolean;
+  isRtssFrameLimiterEnabled?: () => boolean;
   isElevatedSidecarActive?: () => boolean;
   getElevatedSidecarOperation?: () => "idle" | "enabling" | "disabling";
   getElevatedSidecarFailure?: () => ElevatedFeaturesMonitorFailure | null;
@@ -63,6 +64,7 @@ export interface MessageCenterMonitorProviders {
   onEnableElevatedFeatures?: () => void | Promise<void>;
   onDisableElevatedFeatures?: () => void | Promise<void>;
   onDisableGpuAutomations?: () => void | Promise<void>;
+  onDisableRtssFrameLimiter?: () => void | Promise<void>;
   onCalibrateSleepDetector?: (ui?: SurfaceUi) => void;
   onPairSteamFrame?: (deviceId: string, ui?: SurfaceUi) => void;
   onOpenDebugReport?: (ui?: SurfaceUi) => void;
@@ -234,6 +236,22 @@ function nvmlErrorMessage(status: NvmlStatus): TString | null {
   }
 }
 
+function isRtssSidecarMissingCondition(p: MessageCenterMonitorProviders): boolean {
+  const configs = automationConfigs();
+  const rtssEnabled =
+    p.isRtssFrameLimiterEnabled?.() ??
+    (configs.RTSS_FRAME_LIMITER.enabled &&
+      configs.RTSS_FRAME_LIMITER.configs.some(
+        (c) =>
+          c.onSleepEnable !== null ||
+          c.onSleepDisable !== null ||
+          c.onSleepPreparation !== null
+      ));
+  const sidecarActive = p.isElevatedSidecarActive?.() ?? false;
+  const elevatedFailure = p.getElevatedSidecarFailure?.() ?? null;
+  return rtssEnabled && !sidecarActive && !elevatedFailure;
+}
+
 function isGpuSidecarMissingCondition(p: MessageCenterMonitorProviders): boolean {
   const configs = automationConfigs();
   const gpuEnabled =
@@ -241,7 +259,7 @@ function isGpuSidecarMissingCondition(p: MessageCenterMonitorProviders): boolean
     (configs.GPU_POWER_LIMITS.enabled && configs.MSI_AFTERBURNER.enabled);
   const sidecarActive = p.isElevatedSidecarActive?.() ?? false;
   const elevatedFailure = p.getElevatedSidecarFailure?.() ?? null;
-  return gpuEnabled && !sidecarActive && !elevatedFailure;
+  return (gpuEnabled && !sidecarActive && !elevatedFailure) || isRtssSidecarMissingCondition(p);
 }
 
 const monitorMessages = computed<MessageCenterItem[]>(() => {
@@ -430,8 +448,8 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
     p.isGpuAutomationsEnabled?.() ??
     (configs.GPU_POWER_LIMITS.enabled && configs.MSI_AFTERBURNER.enabled);
   const sidecarActive = p.isElevatedSidecarActive?.() ?? false;
-  const sidecarMissing = isGpuSidecarMissingCondition(p);
-  if (sidecarMissing && gpuSidecarGraceElapsed()) {
+  const gpuSidecarMissing = gpuEnabled && !sidecarActive && !elevatedFailure;
+  if (gpuSidecarMissing && gpuSidecarGraceElapsed()) {
     const actions: MessageCenterAction[] = [];
     if (p.onDisableGpuAutomations) {
       actions.push({
@@ -449,6 +467,36 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
       id: "gpuAutomationsSidecarNotRunning",
       title: "message-center.messages.gpuAutomationsSidecarNotRunning.title",
       message: "message-center.messages.gpuAutomationsSidecarNotRunning.message",
+      hideable: false,
+      type: "warning",
+      actions,
+    });
+  }
+
+  // 3b. RTSS software frame limiter: elevated sidecar not running
+  if (isRtssSidecarMissingCondition(p) && gpuSidecarGraceElapsed()) {
+    const actions: MessageCenterAction[] = [
+      {
+        label: "message-center.messages.rtssSidecarNotRunning.actions.disable",
+        action: () => {
+          if (p.onDisableRtssFrameLimiter) {
+            void p.onDisableRtssFrameLimiter();
+          } else {
+            updateAutomationConfig("RTSS_FRAME_LIMITER", { enabled: false });
+          }
+        },
+      },
+    ];
+    if (p.onEnableElevatedFeatures) {
+      actions.push({
+        label: "message-center.messages.rtssSidecarNotRunning.actions.elevate",
+        action: () => p.onEnableElevatedFeatures?.(),
+      });
+    }
+    out.push({
+      id: "rtssSidecarNotRunning",
+      title: "message-center.messages.rtssSidecarNotRunning.title",
+      message: "message-center.messages.rtssSidecarNotRunning.message",
       hideable: false,
       type: "warning",
       actions,
@@ -488,12 +536,18 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
     });
   }
 
-  // 5. GPU automations: NVML driver/permission failure
+  // 5. GPU automations: NVML driver/permission failure (power limits or clock locking)
   const powerLimitsActive =
-    configs.GPU_POWER_LIMITS.onSleepEnable.enabled ||
-    configs.GPU_POWER_LIMITS.onSleepDisable.enabled;
+    configs.GPU_POWER_LIMITS.enabled &&
+    (configs.GPU_POWER_LIMITS.onSleepEnable.enabled ||
+      configs.GPU_POWER_LIMITS.onSleepDisable.enabled);
+  const clockLimitsActive =
+    configs.GPU_CLOCK_LIMITS.enabled &&
+    (configs.GPU_CLOCK_LIMITS.onSleepEnable.enabled ||
+      configs.GPU_CLOCK_LIMITS.onSleepDisable.enabled);
+  const nvmlAutomationActive = powerLimitsActive || clockLimitsActive;
   const nvmlMsg = nvmlErrorMessage(p.getNvmlStatus?.() ?? "InitComplete");
-  if (gpuEnabled && sidecarActive && powerLimitsActive && nvmlMsg !== null) {
+  if (gpuEnabled && sidecarActive && nvmlAutomationActive && nvmlMsg !== null) {
     out.push({
       id: "gpuAutomationsNvmlError",
       title: "message-center.messages.gpuAutomationsNvmlError.title",
@@ -507,6 +561,10 @@ function buildMonitorMessages(p: MessageCenterMonitorProviders): MessageCenterIt
             updateAutomationConfig("GPU_POWER_LIMITS", {
               onSleepEnable: { ...configs.GPU_POWER_LIMITS.onSleepEnable, enabled: false },
               onSleepDisable: { ...configs.GPU_POWER_LIMITS.onSleepDisable, enabled: false },
+            });
+            updateAutomationConfig("GPU_CLOCK_LIMITS", {
+              onSleepEnable: { ...configs.GPU_CLOCK_LIMITS.onSleepEnable, enabled: false },
+              onSleepDisable: { ...configs.GPU_CLOCK_LIMITS.onSleepDisable, enabled: false },
             });
           },
         },

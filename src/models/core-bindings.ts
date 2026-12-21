@@ -224,6 +224,10 @@ export interface NvmlDevice {
   minPowerLimit: number;
   maxPowerLimit: number;
   defaultPowerLimit: number;
+  minGraphicsClockMhz?: number;
+  maxGraphicsClockMhz?: number;
+  currentGraphicsClockMhz?: number;
+  supportsClockLocking?: boolean;
 }
 
 export type NvmlSetPowerManagementLimitError =
@@ -231,6 +235,47 @@ export type NvmlSetPowerManagementLimitError =
   | 'DeviceSetPowerLimitError'
   | 'SidecarUnavailable'
   | 'UnknownError';
+
+export type NvmlSetGpuLockedClocksError =
+  | 'DeviceAccessError'
+  | 'Unsupported'
+  | 'DeviceSetLockedClocksError'
+  | 'SidecarUnavailable'
+  | 'UnknownError';
+
+export type RtssStatus =
+  | 'Unknown'
+  | 'Ready'
+  | 'NotRunning'
+  | 'NotFound'
+  | 'InvalidExecutable'
+  | 'InvalidSignature'
+  | 'InvalidProfile'
+  | 'SidecarUnavailable'
+  | 'UnknownError';
+
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+/** Validates an RTSS profile name matching `src-elevated-sidecar/src/rtss.rs`. Empty = Global. */
+export function isValidRtssProfileName(profile: string): boolean {
+  const trimmed = profile.trim();
+  if (trimmed.length === 0) return true;
+  if (trimmed.length > 255) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code >= 0x7f) return false;
+  }
+  if (trimmed.endsWith('.') || trimmed.includes('..')) return false;
+  if (/[<>:"/\\|?*]/.test(trimmed)) return false;
+  if (WINDOWS_RESERVED_DEVICE_RE.test(trimmed)) return false;
+  return true;
+}
+
+export interface RtssStatusInfo {
+  status: RtssStatus;
+  resolvedPath: string;
+  running: boolean;
+}
 
 export type NvmlStatus =
   | 'Initializing'
@@ -510,6 +555,34 @@ export const FrameLimiterPresets: FrameLimiterAppPreset[] = [
     appLabel: 'ChilloutVR',
     appId: 661130,
     appIcon: 'assets/img/cvr_icon.png',
+  },
+];
+
+export interface RtssFrameLimiterPreset {
+  profile: string;
+  appLabel: string;
+  appId?: number;
+}
+
+export const RtssFrameLimiterPresets: RtssFrameLimiterPreset[] = [
+  {
+    profile: 'VRChat.exe',
+    appLabel: 'VRChat',
+    appId: 438100,
+  },
+  {
+    profile: 'Resonite.exe',
+    appLabel: 'Resonite',
+    appId: 2519830,
+  },
+  {
+    profile: 'ChilloutVR.exe',
+    appLabel: 'ChilloutVR',
+    appId: 661130,
+  },
+  {
+    profile: '',
+    appLabel: 'Global',
   },
 ];
 

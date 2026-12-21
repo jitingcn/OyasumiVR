@@ -27,7 +27,7 @@ pub fn set_afterburner_profile(
         return Err(SetMsiAfterburnerProfileError::ExeNotFound);
     }
     // Verify executable signature
-    verify_afterburner_signature(&exe_path)?;
+    verify_msi_signature(&exe_path)?;
     // Determine parameters
     let param = if index > 0 {
         format!("-Profile{index}")
@@ -48,34 +48,34 @@ pub fn set_afterburner_profile(
     Ok(())
 }
 
-fn verify_afterburner_signature(exe_path: &str) -> Result<(), SetMsiAfterburnerProfileError> {
-    let signature = match CodeSigned::new(exe_path.to_owned()) {
+pub(crate) fn verify_msi_signature(exe_path: &str) -> Result<(), SetMsiAfterburnerProfileError> {
+    let signature = match CodeSigned::new(exe_path) {
         Ok(signature) => signature,
         Err(_) => {
-            warn!("[Afterburner] Executable at the path provided ({}) could not be verified with a signature.", exe_path);
+            warn!("[Signature] Binary at the path provided ({}) could not be verified with a signature.", exe_path);
             return Err(SetMsiAfterburnerProfileError::ExeUnverifiable);
         }
     };
     if !signature.is_signed() {
-        warn!("[Afterburner] Executable at the path provided ({}) does not have a signature and could not be verified.", exe_path);
+        warn!("[Signature] Binary at the path provided ({}) does not have a signature and could not be verified.", exe_path);
         return Err(SetMsiAfterburnerProfileError::ExeNotSigned);
     }
     if !signature.is_embedded() {
-        warn!("[Afterburner] Signature found for the executable at the path provided ({}) is not permitted: Non-embedded signature.", exe_path);
+        warn!("[Signature] Signature found for the binary at the path provided ({}) is not permitted: Non-embedded signature.", exe_path);
         return Err(SetMsiAfterburnerProfileError::ExeSignatureDisallowedNonEmbedded);
     }
     // Check for valid issuer and subject
     let issuer_name = match signature.issuer_name {
         Some(issuer_name) => issuer_name,
         None => {
-            warn!("[Afterburner] Signature found for the executable at the path provided ({}) is not permitted: No issuer found.", exe_path);
+            warn!("[Signature] Signature found for the binary at the path provided ({}) is not permitted: No issuer found.", exe_path);
             return Err(SetMsiAfterburnerProfileError::ExeSignatureDisallowedNoIssuer);
         }
     };
     let subject_name = match signature.subject_name {
         Some(subject_name) => subject_name,
         None => {
-            warn!("[Afterburner] Signature found for the executable at the path provided ({}) is not permitted: No subject found.", exe_path);
+            warn!("[Signature] Signature found for the binary at the path provided ({}) is not permitted: No subject found.", exe_path);
             return Err(SetMsiAfterburnerProfileError::ExeSignatureDisallowedNoSubject);
         }
     };
@@ -91,9 +91,12 @@ fn verify_afterburner_signature(exe_path: &str) -> Result<(), SetMsiAfterburnerP
         ),
     ];
     if !allowed_issuers_and_subjects.contains(&issuer_and_subject) {
-        warn!("[Afterburner] Signature found for the executable at the path provided ({}) is not permitted (issuer_name:[{}], subject_name:[{}])", exe_path, issuer_name, subject_name);
+        warn!("[Signature] Signature found for the binary at the path provided ({}) is not permitted (issuer_name:[{}], subject_name:[{}])", exe_path, issuer_name, subject_name);
         return Err(SetMsiAfterburnerProfileError::ExeSignatureDisallowedNoMatch);
     }
-    info!("[Afterburner] Successfully verified signature for the executable at the path provided({}).", exe_path);
+    info!(
+        "[Signature] Successfully verified MSI signature for ({}).",
+        exe_path
+    );
     Ok(())
 }

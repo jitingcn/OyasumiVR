@@ -9,6 +9,7 @@ import {
 } from "../../models";
 import {
   automationConfigs,
+  defaultSleepClockMhz,
   disableGpuAutomations,
   elevatedSidecarActive,
   elevatedSidecarOperation,
@@ -16,9 +17,9 @@ import {
   enableGpuAutomations,
   ensureGpuSidecar,
   gpuAutomationsEnabled,
+  gpuAutomationsSidecarRequired,
   gpuDevices,
   gpuPowerLimitsRequired,
-  gpuSidecarRequired,
   mainWindowOpen,
   msiAfterburnerStatus,
   nvmlStatus,
@@ -26,7 +27,9 @@ import {
   retainGpuSidecar,
   selectPowerLimitingDevice,
   setMsiAfterburnerPath,
+  setSleepDisableClockLimit,
   setSleepDisablePowerLimit,
+  setSleepEnableClockLimit,
   setSleepEnablePowerLimit,
   showToast,
   updateAutomationConfig,
@@ -126,7 +129,9 @@ export function GpuAutomationsPage() {
   const ui = surfaceUi();
   const visible = () => ui.vr || mainWindowOpen();
   const activeTab = signal<GpuAutomationsTab>(
-    gpuSidecarRequired() && !gpuPowerLimitsRequired() ? "MSI_AFTERBURNER" : "POWER_LIMITS"
+    gpuAutomationsSidecarRequired() && !gpuPowerLimitsRequired()
+      ? "MSI_AFTERBURNER"
+      : "POWER_LIMITS"
   );
   let pathDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -138,6 +143,7 @@ export function GpuAutomationsPage() {
   });
 
   const powerLimitsConfig = computed(() => automationConfigs().GPU_POWER_LIMITS);
+  const clockLimitsConfig = computed(() => automationConfigs().GPU_CLOCK_LIMITS);
   const afterburnerConfig = computed(() => automationConfigs().MSI_AFTERBURNER);
   const devices = computed(() => gpuDevices());
 
@@ -186,6 +192,29 @@ export function GpuAutomationsPage() {
 
   const selectedGpu = computed(() => devices().find((d) => d.selected) ?? null);
   const gpuSupported = computed(() => Boolean(selectedGpu()?.supportsPowerLimiting));
+  const clockLockSupported = computed(() => Boolean(selectedGpu()?.supportsClockLocking));
+
+  const minClockMhz = computed(() => Math.floor(selectedGpu()?.minGraphicsClockMhz ?? 210));
+  const maxClockMhz = computed(() => Math.floor(selectedGpu()?.maxGraphicsClockMhz ?? 2500));
+  const defaultSleepClock = computed(
+    () => defaultSleepClockMhz(selectedGpu()) ?? minClockMhz()
+  );
+
+  const sleepEnableClockMhz = computed(() => {
+    const step = clockLimitsConfig().onSleepEnable;
+    return Math.max(
+      minClockMhz(),
+      Math.min(maxClockMhz(), Math.floor(step.maxClockMhz ?? defaultSleepClock()))
+    );
+  });
+
+  const sleepDisableClockMhz = computed(() => {
+    const step = clockLimitsConfig().onSleepDisable;
+    return Math.max(
+      minClockMhz(),
+      Math.min(maxClockMhz(), Math.floor(step.maxClockMhz ?? maxClockMhz()))
+    );
+  });
 
   const minPowerW = computed(() => Math.floor(selectedGpu()?.minPowerLimit ?? 50));
   const maxPowerW = computed(() => Math.floor(selectedGpu()?.maxPowerLimit ?? 500));
@@ -274,6 +303,37 @@ export function GpuAutomationsPage() {
       (defLimit !== undefined && step.powerLimit !== undefined && step.powerLimit !== defLimit)
     );
   });
+
+  const isClockSleepEnableModified = computed(() => {
+    const step = clockLimitsConfig().onSleepEnable;
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS.onSleepEnable;
+    return (
+      step.enabled !== def.enabled ||
+      step.resetToDefault !== def.resetToDefault ||
+      (step.maxClockMhz !== undefined && step.maxClockMhz !== defaultSleepClock())
+    );
+  });
+
+  const isClockSleepDisableModified = computed(() => {
+    const step = clockLimitsConfig().onSleepDisable;
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS.onSleepDisable;
+    return (
+      step.enabled !== def.enabled ||
+      step.resetToDefault !== def.resetToDefault ||
+      (step.maxClockMhz !== undefined && step.maxClockMhz !== maxClockMhz())
+    );
+  });
+
+  const resetClockLimitSlot = (slot: "onSleepEnable" | "onSleepDisable") => {
+    const def = AUTOMATION_CONFIGS_DEFAULT.GPU_CLOCK_LIMITS[slot];
+    updateAutomationConfig("GPU_CLOCK_LIMITS", {
+      [slot]: {
+        enabled: def.enabled,
+        resetToDefault: def.resetToDefault,
+        maxClockMhz: slot === "onSleepEnable" ? defaultSleepClock() : maxClockMhz(),
+      },
+    });
+  };
 
   const scheduleAfterburnerPathValidation = (nextPath: string) => {
     updateAutomationConfig("MSI_AFTERBURNER", { msiAfterburnerPath: nextPath });
@@ -476,9 +536,13 @@ export function GpuAutomationsPage() {
                                 testID={`gpu-device-row-${gpu().id}`}
                                 title={gpu().name}
                                 description={
-                                  gpu().supportsPowerLimiting
-                                    ? `${Math.floor(gpu().minPowerLimit ?? 0)}W – ${Math.floor(gpu().maxPowerLimit ?? 0)}W`
-                                    : t("gpu-automations.powerLimiting.gpuUnsupported")
+                                  gpu().supportsPowerLimiting && gpu().supportsClockLocking
+                                    ? `${Math.floor(gpu().minPowerLimit ?? 0)}W – ${Math.floor(gpu().maxPowerLimit ?? 0)}W · ${Math.floor(gpu().minGraphicsClockMhz ?? 0)} – ${Math.floor(gpu().maxGraphicsClockMhz ?? 0)} MHz`
+                                    : gpu().supportsPowerLimiting
+                                      ? `${Math.floor(gpu().minPowerLimit ?? 0)}W – ${Math.floor(gpu().maxPowerLimit ?? 0)}W`
+                                      : gpu().supportsClockLocking
+                                        ? `${Math.floor(gpu().minGraphicsClockMhz ?? 0)} – ${Math.floor(gpu().maxGraphicsClockMhz ?? 0)} MHz`
+                                        : t("gpu-automations.powerLimiting.gpuUnsupported")
                                 }
                                 leading={
                                   <View
@@ -589,6 +653,23 @@ export function GpuAutomationsPage() {
                         {selectedGpu()?.maxPowerLimit !== undefined
                           ? `${Math.floor(selectedGpu()!.maxPowerLimit!)}W`
                           : "-W"}
+                      </Text>
+                    </View>
+                  </If>
+
+                  <If when={clockLockSupported()}>
+                    <Divider />
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-(length:--type-xs) text-muted-foreground">
+                        {t("gpu-automations.clockLocking.currentClock")}
+                      </Text>
+                      <Text
+                        testID="gpu-current-clock-text"
+                        class="font-mono text-(length:--type-xs) font-medium tabular-nums text-foreground"
+                      >
+                        {selectedGpu()?.currentGraphicsClockMhz !== undefined
+                          ? `${Math.floor(selectedGpu()!.currentGraphicsClockMhz!)} MHz`
+                          : `${minClockMhz()} – ${maxClockMhz()} MHz`}
                       </Text>
                     </View>
                   </If>
@@ -793,6 +874,215 @@ export function GpuAutomationsPage() {
                             </Text>
                             <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
                               {`${maxPowerW()}W`}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    </SettingRowGroup>
+                  </If>
+                </SettingList>
+              </SettingCategory>
+
+              <SettingCategory
+                title={t("gpu-automations.clockLocking.title")}
+                description={t("gpu-automations.clockLocking.description")}
+                disabled={!clockLockSupported()}
+              >
+                <If when={selectedGpu() !== null && !clockLockSupported()}>
+                  <Alert
+                    testID="gpu-clock-unsupported-alert"
+                    tone="info"
+                    description={t("gpu-automations.clockLocking.unsupported")}
+                  />
+                </If>
+                <SettingList testID="gpu-clock-locking-list" disabled={!clockLockSupported()}>
+                  <SettingRow
+                    title={t("gpu-automations.clockLocking.activatingSleepMode.title")}
+                    description={t("gpu-automations.clockLocking.activatingSleepMode.description")}
+                    disabled={!clockLockSupported()}
+                    onResetDefault={
+                      isClockSleepEnableModified()
+                        ? () => resetClockLimitSlot("onSleepEnable")
+                        : undefined
+                    }
+                  >
+                    <Switch
+                      testID="gpu-clock-sleep-enable-switch"
+                      accessibilityLabel={t(
+                        "gpu-automations.clockLocking.activatingSleepMode.title"
+                      )}
+                      disabled={!clockLockSupported()}
+                      checked={clockLimitsConfig().onSleepEnable.enabled}
+                      onChange={(e) =>
+                        updateAutomationConfig("GPU_CLOCK_LIMITS", {
+                          enabled: true,
+                          onSleepEnable: {
+                            ...clockLimitsConfig().onSleepEnable,
+                            enabled: e.checked,
+                            maxClockMhz:
+                              clockLimitsConfig().onSleepEnable.maxClockMhz ?? defaultSleepClock(),
+                          },
+                        })
+                      }
+                    />
+                  </SettingRow>
+
+                  <If when={clockLimitsConfig().onSleepEnable.enabled}>
+                    <SettingRowGroup>
+                      <View class="gap-3 p-4">
+                        <Checkbox
+                          testID="gpu-clock-sleep-enable-default-switch"
+                          label={t("gpu-automations.clockLocking.inputDefault")}
+                          disabled={!clockLockSupported()}
+                          checked={clockLimitsConfig().onSleepEnable.resetToDefault}
+                          onChange={(e) =>
+                            setSleepEnableClockLimit({
+                              maxClockMhz: sleepEnableClockMhz(),
+                              resetToDefault: e.checked,
+                            })
+                          }
+                        />
+                        <View
+                          class={`gap-1.5 ${
+                            clockLimitsConfig().onSleepEnable.resetToDefault ? "opacity-50" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text
+                              testID="gpu-clock-sleep-enable-mhz"
+                              class="font-mono text-(length:--type-sm) font-medium tabular-nums text-foreground"
+                            >
+                              {`${minClockMhz()} – ${sleepEnableClockMhz()} MHz`}
+                            </Text>
+                            <Text class="text-(length:--type-xs) text-muted-foreground">
+                              {t("gpu-automations.clockLocking.maxClockLabel")}
+                            </Text>
+                          </View>
+                          <Slider
+                            testID="gpu-clock-sleep-enable-slider"
+                            accessibilityLabel={t(
+                              "gpu-automations.clockLocking.activatingSleepMode.title"
+                            )}
+                            min={minClockMhz()}
+                            max={maxClockMhz()}
+                            step={15}
+                            disabled={
+                              clockLimitsConfig().onSleepEnable.resetToDefault ||
+                              !clockLockSupported()
+                            }
+                            value={sleepEnableClockMhz()}
+                            onChange={(e) =>
+                              setSleepEnableClockLimit({
+                                maxClockMhz: Math.round(sliderNumber(e.value)),
+                                resetToDefault: false,
+                              })
+                            }
+                          />
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${minClockMhz()} MHz`}
+                            </Text>
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${maxClockMhz()} MHz`}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    </SettingRowGroup>
+                  </If>
+
+                  <Divider />
+
+                  <SettingRow
+                    title={t("gpu-automations.clockLocking.deactivatingSleepMode.title")}
+                    description={t(
+                      "gpu-automations.clockLocking.deactivatingSleepMode.description"
+                    )}
+                    disabled={!clockLockSupported()}
+                    onResetDefault={
+                      isClockSleepDisableModified()
+                        ? () => resetClockLimitSlot("onSleepDisable")
+                        : undefined
+                    }
+                  >
+                    <Switch
+                      testID="gpu-clock-sleep-disable-switch"
+                      accessibilityLabel={t(
+                        "gpu-automations.clockLocking.deactivatingSleepMode.title"
+                      )}
+                      disabled={!clockLockSupported()}
+                      checked={clockLimitsConfig().onSleepDisable.enabled}
+                      onChange={(e) =>
+                        updateAutomationConfig("GPU_CLOCK_LIMITS", {
+                          enabled: true,
+                          onSleepDisable: {
+                            ...clockLimitsConfig().onSleepDisable,
+                            enabled: e.checked,
+                            maxClockMhz:
+                              clockLimitsConfig().onSleepDisable.maxClockMhz ?? maxClockMhz(),
+                          },
+                        })
+                      }
+                    />
+                  </SettingRow>
+
+                  <If when={clockLimitsConfig().onSleepDisable.enabled}>
+                    <SettingRowGroup>
+                      <View class="gap-3 p-4">
+                        <Checkbox
+                          testID="gpu-clock-sleep-disable-default-switch"
+                          label={t("gpu-automations.clockLocking.inputDefault")}
+                          disabled={!clockLockSupported()}
+                          checked={clockLimitsConfig().onSleepDisable.resetToDefault}
+                          onChange={(e) =>
+                            setSleepDisableClockLimit({
+                              maxClockMhz: sleepDisableClockMhz(),
+                              resetToDefault: e.checked,
+                            })
+                          }
+                        />
+                        <View
+                          class={`gap-1.5 ${
+                            clockLimitsConfig().onSleepDisable.resetToDefault ? "opacity-50" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text
+                              testID="gpu-clock-sleep-disable-mhz"
+                              class="font-mono text-(length:--type-sm) font-medium tabular-nums text-foreground"
+                            >
+                              {`${minClockMhz()} – ${sleepDisableClockMhz()} MHz`}
+                            </Text>
+                            <Text class="text-(length:--type-xs) text-muted-foreground">
+                              {t("gpu-automations.clockLocking.maxClockLabel")}
+                            </Text>
+                          </View>
+                          <Slider
+                            testID="gpu-clock-sleep-disable-slider"
+                            accessibilityLabel={t(
+                              "gpu-automations.clockLocking.deactivatingSleepMode.title"
+                            )}
+                            min={minClockMhz()}
+                            max={maxClockMhz()}
+                            step={15}
+                            disabled={
+                              clockLimitsConfig().onSleepDisable.resetToDefault ||
+                              !clockLockSupported()
+                            }
+                            value={sleepDisableClockMhz()}
+                            onChange={(e) =>
+                              setSleepDisableClockLimit({
+                                maxClockMhz: Math.round(sliderNumber(e.value)),
+                                resetToDefault: false,
+                              })
+                            }
+                          />
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${minClockMhz()} MHz`}
+                            </Text>
+                            <Text class="font-mono text-(length:--type-xs) tabular-nums text-muted-foreground">
+                              {`${maxClockMhz()} MHz`}
                             </Text>
                           </View>
                         </View>
