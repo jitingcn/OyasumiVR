@@ -85,7 +85,7 @@ pub(crate) async fn dispatch(
                     "perceived_brightness_adjustment_gamma",
                 ],
             )?;
-            openvr::commands::openvr_set_image_brightness(brightness, gamma).await;
+            openvr::commands::openvr_set_image_brightness(brightness, gamma).await?;
             Ok(Value::Null)
         }
         "openvr_launch_binding_configuration" => {

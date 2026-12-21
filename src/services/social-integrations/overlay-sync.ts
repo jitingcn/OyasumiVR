@@ -134,6 +134,7 @@ let actionHandlers: OverlayActionHandlers = {};
 const overlaySyncActive = signal(false);
 const providerRevision = signal(0);
 let syncEffectInstalled = false;
+let lastSyncedSnapshot: OverlayStateSnapshot | null = null;
 let stopActionListener: (() => void) | null = null;
 let stopOvrStatusListener: (() => void) | null = null;
 let calibrationPrepareMs = DEFAULT_CALIBRATION_PREPARE_MS;
@@ -322,6 +323,70 @@ export function registerOverlayActionHandlers(handlers: OverlayActionHandlers): 
   actionHandlers = { ...actionHandlers, ...handlers };
 }
 
+function roundDisplayInt(value: number): number {
+  return Math.round(value) + 0;
+}
+
+function quantizeBrightnessSnapshot(
+  raw: OverlayBrightnessSnapshot
+): OverlayBrightnessSnapshot {
+  return {
+    ...raw,
+    brightness: roundDisplayInt(raw.brightness),
+    hardwareBrightness: roundDisplayInt(raw.hardwareBrightness),
+    softwareBrightness: roundDisplayInt(raw.softwareBrightness),
+    brightnessTransitionTarget: roundDisplayInt(raw.brightnessTransitionTarget),
+    hardwareBrightnessTransitionTarget: roundDisplayInt(raw.hardwareBrightnessTransitionTarget),
+    softwareBrightnessTransitionTarget: roundDisplayInt(raw.softwareBrightnessTransitionTarget),
+  };
+}
+
+function quantizeCctSnapshot(raw: OverlayCctSnapshot): OverlayCctSnapshot {
+  return {
+    ...raw,
+    value: roundDisplayInt(raw.value),
+    transitionTarget: roundDisplayInt(raw.transitionTarget),
+  };
+}
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "number") {
+    return Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!valuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key) || !valuesEqual(objA[key], objB[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pushOverlayStateSnapshot(): void {
+  const next = buildOverlayStateSnapshot();
+  if (lastSyncedSnapshot !== null && valuesEqual(lastSyncedSnapshot, next)) {
+    return;
+  }
+  if (syncOverlayState(next)) {
+    lastSyncedSnapshot = next;
+  }
+}
+
 /** Computes a complete `OverlayStateSnapshot` from live reactive signals. */
 export function buildOverlayStateSnapshot(): OverlayStateSnapshot {
   providerRevision();
@@ -389,8 +454,10 @@ export function buildOverlayStateSnapshot(): OverlayStateSnapshot {
       fadeout: micCfg.overlayMuteIndicatorFade,
       voiceActivationMode: voiceMode,
     },
-    brightnessState: stateProviders.getBrightnessSnapshot?.() ?? DEFAULT_BRIGHTNESS,
-    cctState: stateProviders.getCctSnapshot?.() ?? DEFAULT_CCT,
+    brightnessState: quantizeBrightnessSnapshot(
+      stateProviders.getBrightnessSnapshot?.() ?? DEFAULT_BRIGHTNESS
+    ),
+    cctState: quantizeCctSnapshot(stateProviders.getCctSnapshot?.() ?? DEFAULT_CCT),
   };
 }
 
@@ -533,15 +600,19 @@ export function initOverlaySyncService(): () => void {
   if (!syncEffectInstalled) {
     syncEffectInstalled = true;
     effect(() => {
-      if (!overlaySyncActive() || openvrStatus() !== "INITIALIZED") return;
-      syncOverlayState(buildOverlayStateSnapshot());
+      if (!overlaySyncActive() || openvrStatus() !== "INITIALIZED") {
+        lastSyncedSnapshot = null;
+        return;
+      }
+      pushOverlayStateSnapshot();
     });
     effect(() => {
       if (!overlaySyncActive()) return;
       syncOverlayMenuPolicy();
     });
   } else if (wasActive) {
-    if (openvrStatus() === "INITIALIZED") syncOverlayState(buildOverlayStateSnapshot());
+    if (openvrStatus() === "INITIALIZED") pushOverlayStateSnapshot();
+    else lastSyncedSnapshot = null;
     syncOverlayMenuPolicy();
   }
 
@@ -560,6 +631,7 @@ export function initOverlaySyncService(): () => void {
 
   return () => {
     overlaySyncActive.set(false);
+    lastSyncedSnapshot = null;
     stopActionListener?.();
     stopActionListener = null;
     stopOvrStatusListener?.();
@@ -570,6 +642,7 @@ export function initOverlaySyncService(): () => void {
 /** Resets overlay sync providers, action handlers, calibration state, and listeners between tests. */
 export function resetOverlaySyncForTest(): void {
   overlaySyncActive.set(false);
+  lastSyncedSnapshot = null;
   calibrationGeneration += 1;
   cancelPendingCalibrationDelay();
   activeCalibrationNotifId = null;

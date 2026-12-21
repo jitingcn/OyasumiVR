@@ -145,17 +145,25 @@ export function onCoreEvent<T = unknown>(
 }
 
 /** Pushes an `OverlayStateSnapshot` directly into `oyasumi-vr-overlay` via in-process watch channel. */
-export function syncOverlayState(snapshot: OverlayStateSnapshot): void {
-  lastSyncedOverlayState = snapshot;
-  for (const listener of Array.from(overlaySyncListeners)) {
-    listener(snapshot);
+export function syncOverlayState(snapshot: OverlayStateSnapshot): boolean {
+  if (testCommandHandler !== null) {
+    lastSyncedOverlayState = snapshot;
+    for (const listener of Array.from(overlaySyncListeners)) {
+      listener(snapshot);
+    }
+    return true;
   }
-  if (testCommandHandler !== null) return;
   try {
     OyasumiNative.syncOverlayState(snapshot);
   } catch (err) {
     console.error("[Bridge] syncOverlayState failed:", err);
+    return false;
   }
+  lastSyncedOverlayState = snapshot;
+  for (const listener of Array.from(overlaySyncListeners)) {
+    listener(snapshot);
+  }
+  return true;
 }
 
 /** Clears test handlers, synthetic listeners, and cached overlay state between test cases. */

@@ -275,7 +275,14 @@ impl OyasumiNative {
     pub fn sync_overlay_state(state: JsonValue) -> Result<(), String> {
         let parsed: OverlayAppState =
             serde_json::from_value(state).map_err(|e| format!("invalid overlay state: {e}"))?;
-        let _ = OVERLAY_CHANNELS.state_tx.send(parsed);
+        OVERLAY_CHANNELS.state_tx.send_if_modified(|current| {
+            if *current == parsed {
+                false
+            } else {
+                *current = parsed;
+                true
+            }
+        });
         Ok(())
     }
 
@@ -367,15 +374,22 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("unknown oyasumi-core command"));
 
+        let mut state_rx = OVERLAY_CHANNELS._state_rx.clone();
         let state = serde_json::to_value(OverlayAppState {
             sleep_mode: true,
             locale: "ja".into(),
             ..Default::default()
         })
         .unwrap();
-        OyasumiNative::sync_overlay_state(state).expect("sync overlay state");
-        assert!(OVERLAY_CHANNELS._state_rx.borrow().sleep_mode);
-        assert_eq!(OVERLAY_CHANNELS._state_rx.borrow().locale, "ja");
+        OyasumiNative::sync_overlay_state(state.clone()).expect("sync overlay state");
+        assert!(state_rx.has_changed().unwrap());
+        {
+            let borrowed = state_rx.borrow_and_update();
+            assert!(borrowed.sleep_mode);
+            assert_eq!(borrowed.locale, "ja");
+        }
+        OyasumiNative::sync_overlay_state(state).expect("deduplicated sync overlay state");
+        assert!(!state_rx.has_changed().unwrap());
     }
 
     #[test]

@@ -841,6 +841,28 @@ describe("Software, Simple vs Advanced Brightness, and Transition Cancellation",
           c.args?.perceivedBrightnessAdjustmentGamma === 0.7
       )
     ).toBe(true);
+
+    // A failed OpenVR brightness write allows the same percentage to retry cleanly.
+    let shouldFail = true;
+    let retryAttempts = 0;
+    setTestCommandHandler((command, args) => {
+      calls.push({ command, args });
+      if (command === "openvr_set_image_brightness") {
+        retryAttempts += 1;
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error("overlay unavailable");
+        }
+      }
+      return null;
+    });
+    await setSoftwareBrightness(55);
+    expect(softwareBrightness()).toBe(55);
+    expect(retryAttempts).toBe(1);
+    await setSoftwareBrightness(55);
+    expect(retryAttempts).toBe(2);
+    await setSoftwareBrightness(55);
+    expect(retryAttempts).toBe(2);
   });
 
   test("cancels active software, simple, and hardware transitions mid-flight without reaching target", async () => {

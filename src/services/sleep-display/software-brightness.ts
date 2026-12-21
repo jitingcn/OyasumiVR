@@ -16,6 +16,7 @@ const transitionTracker = createTransitionTracker<BrightnessTransitionTask>(
 
 export const softwareBrightness = signal<number>(100);
 export const softwareBrightnessGamma = signal<number | null>(DEFAULT_SOFTWARE_BRIGHTNESS_GAMMA);
+let lastApplyFailed = false;
 
 export const activeSoftwareBrightnessTransition = transitionTracker.active;
 export const softwareBrightnessTransitioning = transitionTracker.transitioning;
@@ -27,7 +28,9 @@ async function applySoftwareBrightness(percentage: number): Promise<void> {
       brightness: clamp(percentage, 0, 100) / 100,
       perceivedBrightnessAdjustmentGamma: softwareBrightnessGamma(),
     });
+    lastApplyFailed = false;
   } catch {
+    lastApplyFailed = true;
     // Ignore when OpenVR overlay bridge is unavailable in headless runs.
   }
 }
@@ -51,7 +54,7 @@ export async function setSoftwareBrightness(
     cancelSoftwareBrightnessTransition();
   }
   const clamped = clamp(percentage, 0, 100);
-  if (!force && clamped === softwareBrightness()) {
+  if (!force && clamped === softwareBrightness() && !lastApplyFailed) {
     return;
   }
   softwareBrightness.set(clamped);
@@ -97,6 +100,7 @@ export function initSoftwareBrightnessService(): () => void {
 
 export function resetSoftwareBrightnessForTest(): void {
   transitionTracker.reset();
+  lastApplyFailed = false;
   softwareBrightness.set(100);
   softwareBrightnessGamma.set(DEFAULT_SOFTWARE_BRIGHTNESS_GAMMA);
 }

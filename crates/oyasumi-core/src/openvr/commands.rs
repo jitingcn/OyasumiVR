@@ -137,9 +137,9 @@ pub async fn openvr_set_analog_color_temp(
 pub async fn openvr_set_image_brightness(
     brightness: f64,
     perceived_brightness_adjustment_gamma: Option<f64>,
-) {
+) -> Result<(), String> {
     super::brightness_overlay::set_brightness(brightness, perceived_brightness_adjustment_gamma)
-        .await;
+        .await
 }
 
 #[cfg(windows)]
