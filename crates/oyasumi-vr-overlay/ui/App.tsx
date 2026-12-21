@@ -1,5 +1,5 @@
 import { cleanup, host, mount, platform, signal, View } from "nsh";
-import { setAppLocale } from "../../../src/i18n";
+import { setAppLocale } from "./i18n";
 import { DashboardNotice } from "./overlays/DashboardNotice";
 import { DashboardOverlay } from "./overlays/DashboardOverlay";
 import { NotificationsOverlay } from "./overlays/NotificationsOverlay";

@@ -115,12 +115,11 @@ def check_locales() -> tuple[list[str], dict[str, str], set[str]]:
     for key in missing_cn:
         errors.append(f"assets/i18n/cn.json: missing key '{key}' present in en.json")
 
-    expected_catalog, _ = sync_locales.build_output()
-    out_path = sync_locales.OUT_PATH
-    if not out_path.is_file() or out_path.read_text(encoding="utf-8") != expected_catalog:
-        errors.append(
-            f"{out_path.relative_to(ROOT)}: out of date with assets/i18n/*.json (run scripts/sync_locales.py)"
-        )
+    for out_path, expected_catalog, _ in sync_locales.catalog_outputs():
+        if not out_path.is_file() or out_path.read_text(encoding="utf-8") != expected_catalog:
+            errors.append(
+                f"{out_path.relative_to(ROOT)}: out of date with assets/i18n/*.json (run scripts/sync_locales.py)"
+            )
 
     return errors, en_flat, en_namespaces
 

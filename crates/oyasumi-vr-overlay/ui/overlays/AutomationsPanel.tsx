@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { OverlayStateSnapshot } from "../../../../src/contracts/overlay-state";
-import { t } from "../../../../src/i18n";
+import { t } from "../i18n";
 import { controlMotion, focusRing, pressScale } from "../../../../src/ui/styles";
 import {
   formatWindowTime,

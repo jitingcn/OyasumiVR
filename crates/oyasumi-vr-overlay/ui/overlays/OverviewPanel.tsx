@@ -3,7 +3,7 @@ import type {
   OverlayStateSnapshot,
   VrcStatusName,
 } from "../../../../src/contracts/overlay-state";
-import { t } from "../../../../src/i18n";
+import { t } from "../i18n";
 import {
   formatClockTime,
   type OverlayDashboardTab,

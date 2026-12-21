@@ -75,13 +75,16 @@ struct OverlayTable {
     destroy: unsafe extern "system" fn(u64) -> i32,
     _before_flag: [Slot; 7],
     set_flag: unsafe extern "system" fn(u64, i32, bool) -> i32,
-    _before_alpha: [Slot; 4],
+    _get_flag: Slot,
+    get_flags: unsafe extern "system" fn(u64, *mut u32) -> i32,
+    _before_alpha: [Slot; 2],
     set_alpha: unsafe extern "system" fn(u64, f32) -> i32,
     _before_sort: [Slot; 3],
     set_sort_order: unsafe extern "system" fn(u64, u32) -> i32,
     _get_sort_order: Slot,
     set_width: unsafe extern "system" fn(u64, f32) -> i32,
-    _before_absolute: [Slot; 10],
+    _before_transform_type: [Slot; 9],
+    get_transform_type: unsafe extern "system" fn(u64, *mut i32) -> i32,
     set_absolute: unsafe extern "system" fn(u64, i32, *const [[f32; 4]; 3]) -> i32,
     get_absolute: unsafe extern "system" fn(u64, *mut i32, *mut [[f32; 4]; 3]) -> i32,
     set_relative: unsafe extern "system" fn(u64, u32, *const [[f32; 4]; 3]) -> i32,
@@ -107,7 +110,9 @@ struct OverlayTable {
         unsafe extern "system" fn(*const c_char, *const c_char, *mut u64, *mut u64) -> i32,
     dashboard_visible: unsafe extern "system" fn() -> bool,
     active_dashboard: unsafe extern "system" fn(u64) -> bool,
-    _before_primary: [Slot; 3],
+    _set_dashboard_scene_process: Slot,
+    get_dashboard_scene_process: unsafe extern "system" fn(u64, *mut u32) -> i32,
+    _show_dashboard: Slot,
     primary_device: unsafe extern "system" fn() -> u32,
     _show_keyboard: Slot,
     show_keyboard_for_overlay: unsafe extern "system" fn(
@@ -153,9 +158,11 @@ const _: () = {
     assert!(offset_of!(IntersectionResult, uv) == 24);
     assert!(offset_of!(IntersectionResult, distance) == 32);
     assert!(offset_of!(OverlayTable, find) == 0);
+    assert!(offset_of!(OverlayTable, get_flags) == 13 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_alpha) == 16 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_sort_order) == 20 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_width) == 22 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, get_transform_type) == 32 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, set_absolute) == 33 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, get_absolute) == 34 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, compute_intersection) == 53 * size_of::<Slot>());
@@ -178,6 +185,7 @@ const _: () = {
     assert!(offset_of!(OverlayTable, create_dashboard) == 67 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, dashboard_visible) == 68 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, active_dashboard) == 69 * size_of::<Slot>());
+    assert!(offset_of!(OverlayTable, get_dashboard_scene_process) == 71 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, show_keyboard_for_overlay) == 75 * size_of::<Slot>());
     assert!(offset_of!(OverlayTable, hide_keyboard) == 77 * size_of::<Slot>());
 };
@@ -390,16 +398,43 @@ impl MultiOverlayHost {
         Ok(OverlaySurfaceHandle::new(Rc::clone(&self.inner), handle))
     }
 
+    fn find_overlay(&self, key: &CStr) -> Option<u64> {
+        let mut handle = 0;
+        // SAFETY: IVROverlay_028 matches OverlayTable; FindOverlay borrows `key`.
+        let found = unsafe { ((*self.inner.api).find)(key.as_ptr(), &mut handle) };
+        (found == 0 && handle != 0).then_some(handle)
+    }
+
+    /// Checks for a listed, scene-independent dashboard tab without taking ownership.
+    pub fn has_dashboard_tab(&self, key: &CStr) -> bool {
+        const DASHBOARD_TAB: i32 = 5;
+        const NO_DASHBOARD_TAB: u32 = 1 << 3;
+
+        let Some(handle) = self.find_overlay(key) else {
+            return false;
+        };
+        let mut transform = 0;
+        let mut flags = 0;
+        let mut scene_pid = 0;
+        // SAFETY: HostInner retains IVROverlay_028; each getter writes one 32-bit value.
+        unsafe {
+            let api = &*self.inner.api;
+            (api.get_transform_type)(handle, &mut transform) == 0
+                && transform == DASHBOARD_TAB
+                && (api.get_flags)(handle, &mut flags) == 0
+                && flags & NO_DASHBOARD_TAB == 0
+                && (api.get_dashboard_scene_process)(handle, &mut scene_pid) == 0
+                && scene_pid == 0
+        }
+    }
+
     /// Reuse an existing overlay with `key` if present, or create a new one.
     pub fn find_or_create_overlay(
         &self,
         key: &CStr,
         name: &CStr,
     ) -> Result<OverlaySurfaceHandle, String> {
-        let mut handle = 0;
-        // SAFETY: IVROverlay_028 matches OverlayTable; FindOverlay borrows `key`.
-        let found = unsafe { ((*self.inner.api).find)(key.as_ptr(), &mut handle) };
-        if found == 0 && handle != 0 {
+        if let Some(handle) = self.find_overlay(key) {
             return Ok(OverlaySurfaceHandle::new(Rc::clone(&self.inner), handle));
         }
         self.create_overlay(key, name)

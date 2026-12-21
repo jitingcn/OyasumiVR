@@ -1,5 +1,5 @@
 import { Image, Text, View } from "nsh";
-import { t } from "../../../../src/i18n";
+import { t } from "../i18n";
 import type { OverlayUiAction } from "../types";
 import { OverlayIcon, VrCard } from "./OverlayControls";
 

@@ -58,7 +58,7 @@ pub const SPLASH_SORT_ORDER: u32 = 150;
 pub const SPLASH_LERP_ALPHA: f32 = 0.02;
 pub const SPLASH_PIXELS: [u32; 2] = [1024, 1024];
 
-pub const DESKTOP_DASHBOARD_KEY: &CStr = c"co.raphii.oyasumivr:DesktopDashboard";
+pub const DESKTOP_DASHBOARD_KEY: &CStr = c"co.raphii.oyasumivr:MainDashboard";
 pub const DESKTOP_DASHBOARD_NAME: &CStr = c"OyasumiVR";
 pub const DESKTOP_DASHBOARD_WIDTH_METERS: f32 = 2.8;
 pub const DESKTOP_NOTICE_PIXELS: [u32; 2] = [1280, 720];
@@ -1257,6 +1257,12 @@ mod surfaces {
 }
 
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+fn needs_desktop_tab(owned: bool, listed: impl Fn(&CStr) -> bool) -> bool {
+    // Steam may mirror an already running OyasumiVR until another desktop game starts.
+    !listed(c"valve.steam.desktopgame.2538150") && (owned || !listed(DESKTOP_DASHBOARD_KEY))
+}
+
+#[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 struct LiveOpenVrSession {
     host: openvr_overlay::MultiOverlayHost,
     dashboard: Option<openvr_overlay::OverlaySurfaceHandle>,
@@ -1267,6 +1273,7 @@ struct LiveOpenVrSession {
     pointer_left: Option<openvr_overlay::OverlaySurfaceHandle>,
     pointer_right: Option<openvr_overlay::OverlaySurfaceHandle>,
     pointer_visible: [bool; 2],
+    next_desktop_tab_check: Option<Instant>,
     desktop_tab: Option<(
         openvr_overlay::OverlaySurfaceHandle,
         openvr_overlay::OverlaySurfaceHandle,
@@ -1335,16 +1342,6 @@ impl LiveOpenVrSession {
         } else {
             openvr_overlay::MultiOverlayHost::connect()?
         };
-
-        let dashboard = host
-            .find_or_create_overlay(DASHBOARD_OVERLAY_KEY, DASHBOARD_OVERLAY_NAME)
-            .and_then(|h| {
-                h.set_width(DASHBOARD_WIDTH_METERS)?;
-                h.set_premultiplied(true)?;
-                Ok(h)
-            })
-            .map_err(|e| log::warn!("create dashboard overlay handle failed: {e}"))
-            .ok();
 
         let tooltip = host
             .find_or_create_overlay(TOOLTIP_OVERLAY_KEY, TOOLTIP_OVERLAY_NAME)
@@ -1453,9 +1450,9 @@ impl LiveOpenVrSession {
             .map_err(|e| log::warn!("decode mic_unmute.png failed: {e}"))
             .ok();
 
-        let mut session = Self {
+        Ok(Self {
             host,
-            dashboard,
+            dashboard: None,
             tooltip,
             notifications,
             mic_mute,
@@ -1463,6 +1460,7 @@ impl LiveOpenVrSession {
             pointer_left,
             pointer_right,
             pointer_visible: [false, false],
+            next_desktop_tab_check: None,
             desktop_tab: None,
             dashboard_surface: None,
             tooltip_surface: None,
@@ -1490,13 +1488,17 @@ impl LiveOpenVrSession {
             #[cfg(windows)]
             uploader_desktop: None,
             desktop_scale: DESKTOP_NOTICE_PIXELS.map(|size| size as f32),
-        };
-        session.configure_desktop_tab(config);
-        Ok(session)
+        })
     }
 
-    fn configure_desktop_tab(&mut self, config: &OverlayRuntimeConfig) {
-        if !cfg!(windows) || !config.desktop_mirror_enabled {
+    fn refresh_desktop_tab(&mut self, config: &OverlayRuntimeConfig, now: Instant) {
+        if self.next_desktop_tab_check.is_some_and(|at| now < at) {
+            return;
+        }
+        self.next_desktop_tab_check = Some(now + Duration::from_secs(1));
+        if !needs_desktop_tab(self.desktop_tab.is_some(), |key| {
+            self.host.has_dashboard_tab(key)
+        }) {
             self.desktop_tab = None;
         } else if self.desktop_tab.is_none() {
             self.desktop_scale = DESKTOP_NOTICE_PIXELS.map(|size| size as f32);
@@ -1523,7 +1525,7 @@ impl LiveOpenVrSession {
         }
         match self
             .host
-            .find_or_create_overlay(DASHBOARD_OVERLAY_KEY, DASHBOARD_OVERLAY_NAME)
+            .create_overlay(DASHBOARD_OVERLAY_KEY, DASHBOARD_OVERLAY_NAME)
             .and_then(|h| {
                 h.set_width(DASHBOARD_WIDTH_METERS)?;
                 h.set_premultiplied(true)?;
@@ -1531,7 +1533,6 @@ impl LiveOpenVrSession {
             }) {
             Ok(h) => {
                 self.dashboard = Some(h);
-                self.dashboard_surface = None;
                 true
             }
             Err(err) => {
@@ -1702,10 +1703,7 @@ impl LiveOpenVrSession {
 
     fn hide_dashboard(&mut self) {
         self.close_dashboard();
-        if let Some(handle) = &mut self.dashboard {
-            let _ = handle.hide();
-            let _ = handle.clear_texture();
-        }
+        self.dashboard = None;
         #[cfg(windows)]
         {
             self.uploader_dashboard = None;
@@ -2022,6 +2020,17 @@ impl OverlayRuntime {
         true
     }
 
+    fn close_dashboard(&mut self, now: Instant) {
+        self.pending_open_dashboard = None;
+        if self.dashboard.close(now) {
+            self.tooltip.force_hide();
+            #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+            if let Some(session) = &mut self.openvr {
+                session.close_dashboard();
+            }
+        }
+    }
+
     fn drain_commands(&mut self, now: Instant, waker: &Waker) {
         let mut cx = Context::from_waker(waker);
         while let Poll::Ready(Some(cmd)) = self.cmd_rx.poll_recv(&mut cx) {
@@ -2033,26 +2042,13 @@ impl OverlayRuntime {
                         self.next_openvr_attempt = None;
                     }
                 }
-                OverlayCommand::CloseDashboard => {
-                    self.pending_open_dashboard = None;
-                    if self.dashboard.close(now) {
-                        self.tooltip.set_text(None, now);
-                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                        if let Some(session) = &mut self.openvr {
-                            session.close_dashboard();
-                        }
-                    }
-                }
+                OverlayCommand::CloseDashboard => self.close_dashboard(now),
                 OverlayCommand::ToggleDashboard { role } => {
                     if self.dashboard.is_open() {
-                        self.pending_open_dashboard = None;
-                        if self.dashboard.close(now) {
-                            self.tooltip.set_text(None, now);
-                            #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                            if let Some(session) = &mut self.openvr {
-                                session.close_dashboard();
-                                session.host.trigger_haptic_pulse(role.into(), 65535);
-                            }
+                        self.close_dashboard(now);
+                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+                        if let Some(session) = &self.openvr {
+                            session.host.trigger_haptic_pulse(role.into(), 65535);
                         }
                     } else if !self.try_open_dashboard_now(role) && self.enabled {
                         self.pending_open_dashboard =
@@ -2061,7 +2057,9 @@ impl OverlayRuntime {
                     }
                 }
                 OverlayCommand::ShowTooltip { text } => {
-                    self.tooltip.set_text(text, now);
+                    if self.dashboard.is_open() {
+                        self.tooltip.set_text(text, now);
+                    }
                 }
                 OverlayCommand::AddNotification {
                     id,
@@ -2146,10 +2144,11 @@ impl OverlayRuntime {
                     self.config.desktop_mirror_enabled = enabled;
                     if !enabled {
                         self.release_desktop();
-                    }
-                    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
-                    if let Some(session) = &mut self.openvr {
-                        session.configure_desktop_tab(&self.config);
+                        #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+                        if let Some(session) = &mut self.openvr {
+                            session.desktop_tab = None;
+                            session.next_desktop_tab_check = None;
+                        }
                     }
                 }
                 OverlayCommand::SetDesktopMirrorTargetPid(pid) => {
@@ -2266,13 +2265,14 @@ impl OverlayRuntime {
 
     #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
     fn tick_desktop_mirror(&mut self, now: Instant) {
-        if !self.config.desktop_mirror_enabled {
+        if !cfg!(windows) || !self.config.desktop_mirror_enabled {
             return;
         }
         let Some(session) = &mut self.openvr else {
             return;
         };
         let Some((tab_main, _)) = &mut session.desktop_tab else {
+            session.refresh_desktop_tab(&self.config, now);
             return;
         };
         if !session.host.is_dashboard_visible() || !tab_main.is_active_dashboard() {
@@ -2282,6 +2282,8 @@ impl OverlayRuntime {
             {
                 let _ = tab_main.poll_dashboard_input(false, session.desktop_scale, |_| {});
                 self.release_desktop();
+            } else {
+                session.refresh_desktop_tab(&self.config, now);
             }
             return;
         }
@@ -2571,13 +2573,13 @@ impl OverlayRuntime {
             for action in drained_actions {
                 match action.get("type").and_then(|v| v.as_str()) {
                     Some("closeDashboard") => {
-                        if self.dashboard.close(now) {
-                            self.tooltip.set_text(None, now);
-                            session.close_dashboard();
-                        }
+                        self.close_dashboard(now);
                         continue;
                     }
                     Some("showTooltip") => {
+                        if !self.dashboard.is_open() {
+                            continue;
+                        }
                         let text = action
                             .get("text")
                             .and_then(|v| v.as_str())
@@ -3003,7 +3005,7 @@ mod tests {
         assert!(!snap.mic_muted);
         assert!(snap.mic_active);
 
-        // 2. Open dashboard + show tooltip + close dashboard (1s delay + tooltip dismissed).
+        // The tooltip belongs to the panel, not its fading texture.
         cmd_tx
             .try_send(OverlayCommand::OpenDashboard {
                 role: ControllerRole::Right,
@@ -3025,8 +3027,8 @@ mod tests {
         let snap = rt.snapshot();
         assert!(!snap.dashboard_open);
         assert!(snap.dashboard_closing);
-        // After 1s close delay, both dashboard and tooltip finish hiding.
-        assert!(rt.step(t0 + Duration::from_millis(1050)));
+        assert!(!snap.tooltip_shown);
+        assert!(rt.step(t0 + Duration::from_millis(240)));
         let snap = rt.snapshot();
         assert!(!snap.dashboard_open);
         assert!(!snap.dashboard_closing);
@@ -3078,6 +3080,56 @@ mod tests {
         assert!(dash.toggle(Some(&head), None, t0 + Duration::from_millis(100)));
         assert!(dash.is_open());
         assert!(!dash.is_closing());
+    }
+
+    #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
+    #[test]
+    fn desktop_tab_yields_to_steam_and_returns_when_another_game_takes_over() {
+        let steam = c"valve.steam.desktopgame.2538150";
+        let original = c"co.raphii.oyasumivr:MainDashboard";
+        assert!(!needs_desktop_tab(false, |key| key == steam));
+        assert!(!needs_desktop_tab(true, |key| key == steam || key == original));
+        let other_game = c"valve.steam.desktopgame.4296960";
+        assert!(needs_desktop_tab(false, |key| key == other_game));
+        assert!(!needs_desktop_tab(false, |key| key == original));
+        assert!(needs_desktop_tab(true, |key| key == original));
+    }
+
+    #[test]
+    fn toggling_during_fade_dismisses_old_tooltips_and_returns_to_idle() {
+        let (_state_tx, state_rx) = state_channel();
+        let (tx, rx) = command_channel(8);
+        let cfg = OverlayRuntimeConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let fade = cfg.dashboard_close_delay;
+        let mut rt = OverlayRuntime::new(cfg, state_rx, rx);
+        rt.set_simulated_poses(Some(head_at(0.0, 1.6, 0.0)), None, None);
+        let mut now = Instant::now();
+        for role in [ControllerRole::Right, ControllerRole::Left] {
+            tx.try_send(OverlayCommand::ToggleDashboard { role })
+                .unwrap();
+            tx.try_send(OverlayCommand::ShowTooltip {
+                text: Some("Brightness".into()),
+            })
+            .unwrap();
+            assert!(rt.step(now));
+            assert!(rt.dashboard.is_open() && rt.tooltip.is_shown());
+
+            tx.try_send(OverlayCommand::ToggleDashboard { role })
+                .unwrap();
+            tx.try_send(OverlayCommand::ShowTooltip {
+                text: Some("Late hover".into()),
+            })
+            .unwrap();
+            assert!(rt.step(now));
+            assert!(rt.dashboard.is_closing());
+            assert!(!rt.tooltip.is_shown());
+            now += fade / 2;
+        }
+        assert!(rt.step(now + fade));
+        assert!(!rt.needs_active_tick());
     }
 
     #[test]

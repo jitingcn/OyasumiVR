@@ -5,11 +5,32 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 I18N_DIR = ROOT / "assets" / "i18n"
 OUT_PATH = ROOT / "src" / "i18n" / "catalogs.generated.ts"
+OVERLAY_OUT_PATH = ROOT / "crates" / "oyasumi-vr-overlay" / "ui" / OUT_PATH.name
+
+OVERLAY_PREFIXES = (
+    "overlay.",
+    "notifications.turningOff",
+    "sleep-detection.modals.enableForSleepDetector.sensitivity.presets.",
+    "steamvr-dashboard.desktopNotice.",
+)
+OVERLAY_KEYS = {
+    "oscAutomations.sleepingAnimations.customPreset",
+    "shared.logo.tagline",
+    "shared.modals.back",
+    "shared.modals.cancel",
+    "shutdown-automations.overlay.cancel",
+    "shutdown-automations.overlay.title",
+    "sleep-detection.modals.enableForSleepDetector.calibration.action",
+    "sleep-detection.modals.enableForSleepDetector.calibration.title",
+    "sleep-detection.modals.enableForSleepDetector.sensitivity.title",
+    "sleep-detection.modals.sleepDetectorCalibration.calibrating.instruction",
+}
 
 EXPECTED_LOCALES = (
     "cn",
@@ -58,7 +79,7 @@ def flatten_dict(node: dict[str, object], prefix: str = "") -> dict[str, str]:
     return flat
 
 
-def build_output() -> tuple[str, dict[str, int]]:
+def read_catalogs() -> dict[str, dict[str, str]]:
     json_files = sorted(I18N_DIR.glob("*.json"))
     found_codes = tuple(path.stem for path in json_files)
     missing = [code for code in EXPECTED_LOCALES if code not in found_codes]
@@ -66,15 +87,31 @@ def build_output() -> tuple[str, dict[str, int]]:
         raise RuntimeError(f"Missing locale files in {I18N_DIR}: {', '.join(missing)}")
 
     catalogs: dict[str, dict[str, str]] = {}
-    counts: dict[str, int] = {}
     for path in json_files:
         code = path.stem
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"{path}: root must be a JSON object")
-        flat = flatten_dict(raw)
-        catalogs[code] = flat
-        counts[code] = len(flat)
+        catalogs[code] = flatten_dict(raw)
+    return catalogs
+
+
+def build_output(
+    catalogs: dict[str, dict[str, str]], *, overlay: bool
+) -> tuple[str, dict[str, int]]:
+    key_type = []
+    if overlay:
+        keys = OVERLAY_KEYS | {key for key in catalogs["en"] if key.startswith(OVERLAY_PREFIXES)}
+        catalogs = {
+            code: {key: value for key, value in flat.items() if key in keys}
+            for code, flat in catalogs.items()
+        }
+        key_type = [
+            "export type OverlayKey = " + " | ".join(map(json.dumps, catalogs["en"])) + ";",
+            "",
+        ]
+    found_codes = tuple(catalogs)
+    counts = {code: len(flat) for code, flat in catalogs.items()}
 
     locales_tuple = ", ".join(json.dumps(code) for code in found_codes)
     meta_entries: list[str] = []
@@ -112,6 +149,7 @@ def build_output() -> tuple[str, dict[str, int]]:
             "",
             "export type LocaleCode = (typeof SUPPORTED_LOCALES)[number];",
             "",
+            *key_type,
             "export interface LocaleMetadata {",
             "  readonly code: LocaleCode;",
             "  readonly bcp47: string;",
@@ -136,27 +174,32 @@ def build_output() -> tuple[str, dict[str, int]]:
     return content, counts
 
 
+def catalog_outputs() -> Iterator[tuple[Path, str, dict[str, int]]]:
+    catalogs = read_catalogs()
+    for path in (OUT_PATH, OVERLAY_OUT_PATH):
+        content, counts = build_output(catalogs, overlay=path == OVERLAY_OUT_PATH)
+        yield path, content, counts
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify src/i18n/catalogs.generated.ts is up to date without writing.",
+        help="Verify desktop and overlay locale catalogs are up to date without writing.",
     )
     args = parser.parse_args(argv)
 
-    content, counts = build_output()
-    if args.check:
-        if not OUT_PATH.is_file() or OUT_PATH.read_text(encoding="utf-8") != content:
-            print(f"{OUT_PATH.relative_to(ROOT)} is out of date; run scripts/sync_locales.py", file=sys.stderr)
-            return 1
-        print(f"Locale catalogs up to date ({len(counts)} locales, {sum(counts.values())} entries)")
-        return 0
-
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(content, encoding="utf-8")
-    summary = ", ".join(f"{code}:{count}" for code, count in sorted(counts.items()))
-    print(f"Generated {OUT_PATH.relative_to(ROOT)} ({len(counts)} locales, {sum(counts.values())} entries: {summary})")
+    for path, content, counts in catalog_outputs():
+        if args.check:
+            if not path.is_file() or path.read_text(encoding="utf-8") != content:
+                print(f"{path.relative_to(ROOT)} is out of date; run scripts/sync_locales.py", file=sys.stderr)
+                return 1
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        status = "Up to date" if args.check else "Generated"
+        print(f"{status}: {path.relative_to(ROOT)} ({len(counts)} locales, {sum(counts.values())} entries)")
     return 0
 
 

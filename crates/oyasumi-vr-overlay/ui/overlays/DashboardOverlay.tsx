@@ -1,6 +1,6 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import type { OverlayStateSnapshot } from "../../../../src/contracts/overlay-state";
-import { t } from "../../../../src/i18n";
+import { t } from "../i18n";
 import type { OverlayDashboardTab, OverlayUiAction } from "../types";
 import { AutomationsPanel } from "./AutomationsPanel";
 import { DeviceControlPanel } from "./DeviceControlPanel";
