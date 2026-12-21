@@ -27,16 +27,20 @@ import {
   mainWindowOpen,
   openvrDevices,
   openvrStatus,
+  refreshActiveRtssFrameLimits,
   refreshRtssStatus,
+  resetRtssAutoStartLatch,
   retainGpuSidecar,
   RTSS_ERROR_STATUSES,
   rtssChecking,
+  rtssStarting,
   rtssStatusInfo,
   rtssVerifiedPath,
   setFrameLimitForAppId,
   setRtssFrameLimitForProfile,
   setRtssInstallPath,
   showToast,
+  startRtss,
   updateAutomationConfig,
   watchActiveFrameLimits,
   watchActiveRtssFrameLimits,
@@ -91,6 +95,8 @@ const APP_ICONS: Record<number, ImageAsset> = {
 };
 
 const DISCORD_URL = "https://discord.gg/7MqdPJhYxC";
+const RTSS_DOWNLOAD_URL =
+  "https://www.guru3d.com/files-details/rtss-rivatuner-statistics-server-download.html";
 
 function appIconForId(appId?: number): ImageAsset {
   return appId !== undefined ? (APP_ICONS[appId] ?? steamIcon) : steamIcon;
@@ -100,14 +106,20 @@ function rtssProfileKey(profile: string): string {
   return profile ? profile.replace(/[^A-Za-z0-9._-]/g, "_") : "global";
 }
 
-function rtssStatusTone(status: RtssStatus, checking: boolean): AlertTone {
-  if (checking) return "info";
+function rtssStatusTone(status: RtssStatus, checking: boolean, starting: boolean): AlertTone {
+  if (checking || starting) return "info";
   if (status === "Ready") return "success";
-  if (status === "NotRunning") return "warning";
+  if (status === "NotRunning" || status === "NotFound") return "warning";
   return "destructive";
 }
 
-function rtssStatusDescription(status: RtssStatus, resolvedPath: string, checking: boolean): string {
+function rtssStatusDescription(
+  status: RtssStatus,
+  resolvedPath: string,
+  checking: boolean,
+  starting: boolean
+): string {
+  if (starting) return t("frame-limiter.rtss.status.Starting");
   if (checking) return t("frame-limiter.rtss.status.Checking");
   switch (status) {
     case "Ready":
@@ -153,7 +165,12 @@ function watchRtssLimits() {
 export function FrameLimiterPage() {
   const ui = surfaceUi();
   const visible = () => ui.vr || mainWindowOpen();
-  const activeTab = signal<FrameLimiterTab>("STEAMVR");
+  const activeTab = signal<FrameLimiterTab>(
+    automationConfigs().RTSS_FRAME_LIMITER.enabled &&
+      automationConfigs().FRAME_LIMIT_AUTOMATIONS.configs.length === 0
+      ? "RTSS"
+      : "STEAMVR"
+  );
 
   // SteamVR add-app modal state
   const addModalOpen = signal(false);
@@ -341,6 +358,12 @@ export function FrameLimiterPage() {
     updateAutomationConfig("RTSS_FRAME_LIMITER", {
       configs: [...existing, entry],
     });
+    if (
+      elevatedSidecarActive() &&
+      (rtssStatusInfo().status === "Ready" || rtssStatusInfo().status === "NotRunning")
+    ) {
+      void refreshActiveRtssFrameLimits();
+    }
     rtssAddModalOpen.set(false);
   };
 
@@ -603,9 +626,10 @@ export function FrameLimiterPage() {
                 testID="rtss-enable-switch"
                 accessibilityLabel={t("frame-limiter.rtss.enableTitle")}
                 checked={rtssConfig().enabled}
-                onChange={(e) =>
-                  updateAutomationConfig("RTSS_FRAME_LIMITER", { enabled: e.checked })
-                }
+                onChange={(e) => {
+                  if (e.checked) resetRtssAutoStartLatch();
+                  updateAutomationConfig("RTSS_FRAME_LIMITER", { enabled: e.checked });
+                }}
               />
             </SettingRow>
           </SettingList>
@@ -667,25 +691,119 @@ export function FrameLimiterPage() {
                         />
                       </View>
 
-                      <If when={rtssChecking() || rtssStatusInfo().status !== "Unknown"}>
+                      <If when={rtssChecking() || rtssStarting() || rtssStatusInfo().status !== "Unknown"}>
                         <Alert
                           testID="rtss-status-alert"
-                          tone={rtssStatusTone(rtssStatusInfo().status, rtssChecking())}
+                          tone={rtssStatusTone(
+                            rtssStatusInfo().status,
+                            rtssChecking(),
+                            rtssStarting()
+                          )}
                           description={rtssStatusDescription(
                             rtssStatusInfo().status,
                             rtssStatusInfo().resolvedPath,
-                            rtssChecking()
+                            rtssChecking(),
+                            rtssStarting()
                           )}
                           action={
-                            <If when={rtssChecking()}>
+                            <If
+                              when={rtssChecking() || rtssStarting()}
+                              else={
+                                <If when={rtssStatusInfo().status === "NotRunning"}>
+                                  <Button
+                                    testID="rtss-launch-btn"
+                                    variant="primary"
+                                    size="sm"
+                                    icon="play"
+                                    label={t("frame-limiter.rtss.launchRtss")}
+                                    onPress={() => void startRtss(rtssPathDraft())}
+                                  />
+                                </If>
+                              }
+                            >
                               <Spinner size="sm" />
                             </If>
                           }
                         />
                       </If>
+
+                      <If
+                        when={
+                          !rtssChecking() &&
+                          !rtssStarting() &&
+                          rtssStatusInfo().status === "NotFound"
+                        }
+                      >
+                        <View
+                          testID="rtss-install-guide"
+                          class="gap-3 rounded-(--radius) border border-border bg-surface-1 p-4"
+                        >
+                          <View class="gap-1">
+                            <Text class="text-(length:--type-sm) font-semibold text-foreground">
+                              {t("frame-limiter.rtss.installGuide.title")}
+                            </Text>
+                            <Text class="text-(length:--type-xs) text-muted-foreground">
+                              {t("frame-limiter.rtss.installGuide.subtitle")}
+                            </Text>
+                          </View>
+                          <View class="gap-1.5">
+                            <Text class="text-(length:--type-xs) text-foreground/90">
+                              {t("frame-limiter.rtss.installGuide.step1")}
+                            </Text>
+                            <Text class="text-(length:--type-xs) text-foreground/90">
+                              {t("frame-limiter.rtss.installGuide.step2")}
+                            </Text>
+                            <Text class="text-(length:--type-xs) text-foreground/90">
+                              {t("frame-limiter.rtss.installGuide.step3")}
+                            </Text>
+                          </View>
+                          <View class="flex-row flex-wrap items-center gap-2">
+                            <Button
+                              testID="rtss-download-btn"
+                              variant="primary"
+                              size="sm"
+                              icon="external-link"
+                              label={t("frame-limiter.rtss.installGuide.downloadButton")}
+                              onPress={() => {
+                                void openUrl(RTSS_DOWNLOAD_URL).catch(() => {});
+                              }}
+                            />
+                            <Button
+                              testID="rtss-redetect-btn"
+                              variant="outline"
+                              size="sm"
+                              icon="refresh"
+                              label={t("frame-limiter.rtss.installGuide.redetectButton")}
+                              onPress={() => verifyRtssNow(rtssPathDraft())}
+                            />
+                          </View>
+                        </View>
+                      </If>
                     </View>
                   }
                 />
+
+                <Divider />
+
+                <SettingRow
+                  title={t("frame-limiter.rtss.autoStartTitle")}
+                  description={t("frame-limiter.rtss.autoStartDescription")}
+                >
+                  <Switch
+                    testID="rtss-autostart-switch"
+                    accessibilityLabel={t("frame-limiter.rtss.autoStartTitle")}
+                    checked={rtssConfig().autoStartRtss !== false}
+                    onChange={(e) => {
+                      updateAutomationConfig("RTSS_FRAME_LIMITER", { autoStartRtss: e.checked });
+                      if (e.checked) {
+                        resetRtssAutoStartLatch();
+                        if (elevatedSidecarActive() && rtssStatusInfo().status === "NotRunning") {
+                          void startRtss(rtssPathDraft());
+                        }
+                      }
+                    }}
+                  />
+                </SettingRow>
               </SettingList>
             </SettingCategory>
           </If>

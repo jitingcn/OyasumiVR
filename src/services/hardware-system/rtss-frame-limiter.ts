@@ -57,6 +57,7 @@ interface PendingRtssWakeEntry {
 
 export const rtssStatusInfo = signal<RtssStatusInfo>(INITIAL_STATUS);
 export const rtssChecking = signal<boolean>(false);
+export const rtssStarting = signal<boolean>(false);
 export const rtssVerifiedPath = signal<string | null>(null);
 export const activeRtssFrameLimits = signal<Record<string, number | null>>({});
 
@@ -66,6 +67,8 @@ let statusGeneration = 0;
 let connectionEpoch = 0;
 let sleepPrepGeneration = 0;
 let writeQueue: Promise<void> = Promise.resolve();
+let startPromise: Promise<RtssStatusInfo> | null = null;
+let autoStartAttemptedKey: string | null = null;
 const profileWriteSeq = new Map<string, number>();
 const pendingWakeRecovery = new Map<string, PendingRtssWakeEntry>();
 let unsubscribers: Array<() => void> = [];
@@ -118,11 +121,88 @@ function nextProfileSeq(profile: string): number {
   return next;
 }
 
-export async function refreshRtssStatus(installPathOverride?: string): Promise<RtssStatusInfo> {
+export function resetRtssAutoStartLatch(): void {
+  autoStartAttemptedKey = null;
+}
+
+function applyStatusSnapshot(info: RtssStatusInfo, installPath: string): void {
+  if (!deepEqual(rtssStatusInfo(), info)) {
+    rtssStatusInfo.set(info);
+  }
+  const nextVerified = info.status === "Ready" ? installPath : null;
+  if (rtssVerifiedPath() !== nextVerified) {
+    rtssVerifiedPath.set(nextVerified);
+  }
+}
+
+export async function startRtss(installPathOverride?: string): Promise<RtssStatusInfo> {
+  if (startPromise) return startPromise;
+  const installPath = installPathOverride ?? automationConfigs().RTSS_FRAME_LIMITER.installPath;
+  autoStartAttemptedKey = installPath;
+  const epoch = connectionEpoch;
+  const run = (async (): Promise<RtssStatusInfo> => {
+    rtssStarting.set(true);
+    const release = retainGpuSidecar();
+    try {
+      const ready = await ensureGpuSidecar();
+      if (epoch !== connectionEpoch) return rtssStatusInfo();
+      if (!ready) {
+        const next: RtssStatusInfo = {
+          status: "SidecarUnavailable",
+          resolvedPath: "",
+          running: false,
+        };
+        applyStatusSnapshot(next, installPath);
+        return next;
+      }
+      const result = await invokeCore<RtssStatusInfo>("rtss_start", { installPath });
+      if (epoch !== connectionEpoch) return rtssStatusInfo();
+      const info: RtssStatusInfo = result?.status
+        ? {
+            status: result.status,
+            resolvedPath: result.resolvedPath ?? "",
+            running: Boolean(result.running),
+          }
+        : { status: "UnknownError", resolvedPath: "", running: false };
+      applyStatusSnapshot(info, installPath);
+      if (info.status === "Ready") {
+        void refreshActiveRtssFrameLimits();
+        if (pendingWakeRecovery.size > 0) {
+          void enqueueWrite(() => recoverPendingRtssWakeLimits());
+        }
+      }
+      return info;
+    } catch (err) {
+      const fallback: RtssStatusInfo = {
+        status: parseRtssError(err),
+        resolvedPath: "",
+        running: false,
+      };
+      if (epoch === connectionEpoch) {
+        applyStatusSnapshot(fallback, installPath);
+      }
+      return fallback;
+    } finally {
+      rtssStarting.set(false);
+      startPromise = null;
+      release();
+    }
+  })();
+  startPromise = run;
+  return run;
+}
+
+export async function refreshRtssStatus(
+  installPathOverride?: string,
+  options?: { silent?: boolean; autoStart?: boolean }
+): Promise<RtssStatusInfo> {
   const generation = ++statusGeneration;
   const epoch = connectionEpoch;
   const installPath = installPathOverride ?? automationConfigs().RTSS_FRAME_LIMITER.installPath;
-  rtssChecking.set(true);
+  const showChecking = !options?.silent || rtssStatusInfo().status === "Unknown";
+  if (showChecking && !rtssChecking()) {
+    rtssChecking.set(true);
+  }
   const release = retainGpuSidecar();
   try {
     const ready = await ensureGpuSidecar();
@@ -133,8 +213,7 @@ export async function refreshRtssStatus(installPathOverride?: string): Promise<R
         resolvedPath: "",
         running: false,
       };
-      rtssStatusInfo.set(next);
-      rtssVerifiedPath.set(null);
+      applyStatusSnapshot(next, installPath);
       return next;
     }
     const result = await invokeCore<RtssStatusInfo>("rtss_status", { installPath });
@@ -146,8 +225,18 @@ export async function refreshRtssStatus(installPathOverride?: string): Promise<R
           running: Boolean(result.running),
         }
       : { status: "UnknownError", resolvedPath: "", running: false };
-    rtssStatusInfo.set(info);
-    rtssVerifiedPath.set(info.status === "Ready" ? installPath : null);
+    applyStatusSnapshot(info, installPath);
+    if (
+      info.status === "NotRunning" &&
+      options?.autoStart &&
+      automationConfigs().RTSS_FRAME_LIMITER.autoStartRtss !== false &&
+      autoStartAttemptedKey !== installPath
+    ) {
+      if (generation === statusGeneration && rtssChecking()) {
+        rtssChecking.set(false);
+      }
+      return await startRtss(installPath);
+    }
     if (info.status === "Ready" && pendingWakeRecovery.size > 0) {
       void enqueueWrite(() => recoverPendingRtssWakeLimits());
     }
@@ -159,12 +248,13 @@ export async function refreshRtssStatus(installPathOverride?: string): Promise<R
       running: false,
     };
     if (generation === statusGeneration && epoch === connectionEpoch) {
-      rtssStatusInfo.set(fallback);
-      rtssVerifiedPath.set(null);
+      applyStatusSnapshot(fallback, installPath);
     }
     return fallback;
   } finally {
-    if (generation === statusGeneration) rtssChecking.set(false);
+    if (generation === statusGeneration && rtssChecking()) {
+      rtssChecking.set(false);
+    }
     release();
   }
 }
@@ -173,8 +263,13 @@ export async function setRtssInstallPath(path: string, save = true): Promise<Rts
   if (save && path !== automationConfigs().RTSS_FRAME_LIMITER.installPath) {
     updateAutomationConfig("RTSS_FRAME_LIMITER", { installPath: path });
   }
+  autoStartAttemptedKey = null;
   rtssVerifiedPath.set(null);
-  return refreshRtssStatus(path);
+  const info = await refreshRtssStatus(path);
+  if (info.status === "Ready" || info.status === "NotRunning") {
+    void refreshActiveRtssFrameLimits();
+  }
+  return info;
 }
 
 export async function refreshActiveRtssFrameLimits(): Promise<Record<string, number | null>> {
@@ -214,20 +309,40 @@ export async function refreshActiveRtssFrameLimits(): Promise<Record<string, num
 export function watchActiveRtssFrameLimits(): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const poll = async () => {
+  let limitsSynced = false;
+  let previousStatus: RtssStatus = rtssStatusInfo().status;
+
+  const poll = async (initial: boolean) => {
     if (stopped) return;
-    const info = await refreshRtssStatus();
-    if (!stopped && (info.status === "Ready" || info.status === "NotRunning")) {
+    if (!initial && (rtssChecking() || rtssStarting())) {
+      if (pollingEnabled) {
+        timer = setTimeout(() => void poll(false), 3000);
+      }
+      return;
+    }
+    const info = await refreshRtssStatus(undefined, {
+      silent: !initial,
+      autoStart: initial,
+    });
+    if (stopped) return;
+    const becameReady = info.status === "Ready" && previousStatus !== "Ready";
+    previousStatus = info.status;
+    if (
+      (initial && (info.status === "Ready" || info.status === "NotRunning")) ||
+      becameReady ||
+      (!limitsSynced && info.status === "Ready")
+    ) {
       await refreshActiveRtssFrameLimits();
+      limitsSynced = true;
     }
     if (!stopped && pollingEnabled) {
-      timer = setTimeout(() => void poll(), 2000);
+      timer = setTimeout(() => void poll(false), 3000);
     }
   };
   // Defer initial poll to a microtask so `rtssChecking.set(true)` never runs synchronously inside
   // an NSH `effect()` call stack.
   queueMicrotask(() => {
-    if (!stopped) void poll();
+    if (!stopped) void poll(true);
   });
   return () => {
     stopped = true;
@@ -259,11 +374,33 @@ async function performSetRtssFrameLimit(
       return { ok: false, errorStatus: "SidecarUnavailable" };
     }
     refreshRevision++;
-    await invokeCore("rtss_set_frame_limit", {
-      installPath,
-      profile,
-      framerateLimit: clamped,
-    });
+    try {
+      await invokeCore("rtss_set_frame_limit", {
+        installPath,
+        profile,
+        framerateLimit: clamped,
+      });
+    } catch (firstErr) {
+      const firstStatus = parseRtssError(firstErr);
+      if (
+        firstStatus !== "NotRunning" ||
+        automationConfigs().RTSS_FRAME_LIMITER.autoStartRtss === false
+      ) {
+        throw firstErr;
+      }
+      const started = await startRtss(installPath);
+      if (epoch !== connectionEpoch || profileWriteSeq.get(profile) !== seq) {
+        return { ok: false };
+      }
+      if (started.status !== "Ready") {
+        return { ok: false, errorStatus: started.status };
+      }
+      await invokeCore("rtss_set_frame_limit", {
+        installPath,
+        profile,
+        framerateLimit: clamped,
+      });
+    }
     if (epoch !== connectionEpoch || profileWriteSeq.get(profile) !== seq) {
       return { ok: true };
     }
@@ -485,6 +622,9 @@ export function initRtssFrameLimiterService(options?: { poll?: boolean }): void 
         statusGeneration++;
         refreshRevision++;
         rtssChecking.set(false);
+        rtssStarting.set(false);
+        startPromise = null;
+        autoStartAttemptedKey = null;
         rtssVerifiedPath.set(null);
         rtssStatusInfo.set(INITIAL_STATUS);
         activeRtssFrameLimits.set({});
@@ -514,6 +654,9 @@ export function resetRtssFrameLimiterForTest(): void {
   }
   unsubscribers = [];
   rtssChecking.set(false);
+  rtssStarting.set(false);
+  startPromise = null;
+  autoStartAttemptedKey = null;
   rtssVerifiedPath.set(null);
   rtssStatusInfo.set(INITIAL_STATUS);
   activeRtssFrameLimits.set({});

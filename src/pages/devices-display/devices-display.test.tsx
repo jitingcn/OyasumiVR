@@ -317,4 +317,24 @@ test("Frame Limiter RTSS tab enables backend, requests elevation, configures VRC
   );
   await app.press("id:rtss-add-cancel");
   await app.waitFor("id:rtss-add-dialog", { state: "gone" });
+
+  // NotFound state reveals the RTSS installation guide with download and re-detect buttons.
+  await app.type("id:rtss-path-input", "MISSING_RTSS");
+  await app.press("id:rtss-verify-btn");
+  await app.waitFor("id:rtss-install-guide");
+  await app.waitFor("id:rtss-download-btn");
+  await app.waitFor("id:rtss-redetect-btn");
+
+  // NotRunning state (with auto-start off) reveals the Start RTSS button and connects on click.
+  await app.press("id:rtss-autostart-switch");
+  await app.type("id:rtss-path-input", "STOPPED_RTSS");
+  await app.press("id:rtss-verify-btn");
+  await app.waitFor("id:rtss-launch-btn");
+  await app.press("id:rtss-launch-btn");
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("rtss_start"))
+  );
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes("Connected to verified RTSS"))
+  );
 });

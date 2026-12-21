@@ -10,6 +10,7 @@ use super::super::grpc::models::elevated_sidecar::{
 use super::SIDECAR_GRPC_CLIENT;
 
 const SIDECAR_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const SIDECAR_START_RTSS_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn sidecar_client() -> Option<OyasumiElevatedSidecarClient<Channel>> {
     SIDECAR_GRPC_CLIENT.lock().await.clone()
@@ -48,6 +49,45 @@ pub async fn rtss_get_status(install_path: String) -> RtssStatusInfo {
         }
         Err(_) => {
             error!("[Core] Timed out querying RTSS status");
+            return RtssStatusInfo {
+                status: RtssStatus::SidecarUnavailable,
+                resolved_path: String::new(),
+                running: false,
+            };
+        }
+    };
+    RtssStatusInfo {
+        status: RtssStatus::try_from(response.status).unwrap_or(RtssStatus::UnknownError),
+        resolved_path: response.resolved_path,
+        running: response.running,
+    }
+}
+
+pub async fn rtss_start(install_path: String) -> RtssStatusInfo {
+    let Some(mut client) = sidecar_client().await else {
+        return RtssStatusInfo {
+            status: RtssStatus::SidecarUnavailable,
+            resolved_path: String::new(),
+            running: false,
+        };
+    };
+    let response = match tokio::time::timeout(
+        SIDECAR_START_RTSS_TIMEOUT,
+        client.start_rtss(tonic::Request::new(RtssStatusRequest { install_path })),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response.into_inner(),
+        Ok(Err(e)) => {
+            error!("[Core] Could not start RTSS: {e}");
+            return RtssStatusInfo {
+                status: RtssStatus::SidecarUnavailable,
+                resolved_path: String::new(),
+                running: false,
+            };
+        }
+        Err(_) => {
+            error!("[Core] Timed out starting RTSS");
             return RtssStatusInfo {
                 status: RtssStatus::SidecarUnavailable,
                 resolved_path: String::new(),

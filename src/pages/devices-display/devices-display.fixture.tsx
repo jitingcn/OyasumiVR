@@ -44,12 +44,14 @@ function seedFixtureState(): void {
   resetAllServicesForTest();
   mainWindowOpen.set(true);
 
+  let rtssStarted = false;
   setTestCommandHandler((command, args) => {
     if (
       command !== "write_store_json" &&
       command !== "store_safety_save_snapshot" &&
       command !== "protect_secret" &&
-      command !== "unprotect_secret"
+      command !== "unprotect_secret" &&
+      command !== "rtss_get_frame_limit"
     ) {
       lastCoreCommand.set(`${command}:${JSON.stringify(args ?? {})}`);
     }
@@ -108,7 +110,26 @@ function seedFixtureState(): void {
         return { result: "ok" };
       case "elevated_sidecar_release":
         return true;
-      case "rtss_status":
+      case "rtss_status": {
+        const path = typeof args?.installPath === "string" ? args.installPath.trim() : "";
+        if (path.endsWith("STOPPED_RTSS") && !rtssStarted) {
+          return {
+            status: "NotRunning",
+            resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",
+            running: false,
+          };
+        }
+        if (path.endsWith("MISSING_RTSS")) {
+          return { status: "NotFound", resolvedPath: "", running: false };
+        }
+        return {
+          status: "Ready",
+          resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",
+          running: true,
+        };
+      }
+      case "rtss_start":
+        rtssStarted = true;
         return {
           status: "Ready",
           resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",

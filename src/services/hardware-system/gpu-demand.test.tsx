@@ -40,7 +40,9 @@ import {
   initRtssFrameLimiterService,
   refreshRtssStatus,
   resetRtssFrameLimiterForTest,
+  rtssChecking,
   rtssStatusInfo,
+  startRtss,
 } from "./rtss-frame-limiter";
 import {
   initMessageCenterMonitors,
@@ -655,7 +657,8 @@ test("RTSS skips stale sleep transitions, stale sleep preparation, and recovers 
   await sleep(0);
   expect(calls).toEqual([{ profile: "VRChat.exe", limit: 15 }]);
 
-  // 3) Wake while RTSS is NotRunning -> later RTSS Ready probe compensates once.
+  // 3) Wake while RTSS is NotRunning with auto-start disabled -> later RTSS Ready probe compensates once.
+  updateAutomationConfig("RTSS_FRAME_LIMITER", { autoStartRtss: false });
   rtssRunning = false;
   disableSleepMode();
   await sleep(0);
@@ -669,6 +672,83 @@ test("RTSS skips stale sleep transitions, stale sleep preparation, and recovers 
     { profile: "VRChat.exe", limit: 15 },
     { profile: "VRChat.exe", limit: 0 },
   ]);
+});
+
+test("RTSS silent polling avoids checking-state flicker and auto-starts RTSS once when NotRunning", async () => {
+  let rtssRunning = false;
+  let startCount = 0;
+  const setCalls: Array<{ profile: unknown; limit: unknown }> = [];
+  const checkingStates: boolean[] = [];
+
+  setTestCommandHandler((command, args) => {
+    if (command === "elevated_sidecar_started") return true;
+    if (command === "elevated_features_enable") return { result: "ok" };
+    if (command === "elevated_sidecar_release") return true;
+    if (command === "rtss_status") {
+      checkingStates.push(rtssChecking());
+      return {
+        status: rtssRunning ? "Ready" : "NotRunning",
+        resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",
+        running: rtssRunning,
+      };
+    }
+    if (command === "rtss_start") {
+      startCount++;
+      rtssRunning = true;
+      return {
+        status: "Ready",
+        resolvedPath: "C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSS.exe",
+        running: true,
+      };
+    }
+    if (command === "rtss_get_frame_limit") return 0;
+    if (command === "rtss_set_frame_limit") {
+      if (!rtssRunning) throw new Error('"NotRunning"');
+      setCalls.push({ profile: args?.profile, limit: args?.framerateLimit });
+      return null;
+    }
+    return null;
+  });
+
+  updateAppSettings({ elevatedFeaturesEnabled: true });
+  updateAutomationConfig("RTSS_FRAME_LIMITER", {
+    enabled: true,
+    installPath: "",
+    autoStartRtss: true,
+    configs: [
+      {
+        profile: "VRChat.exe",
+        appLabel: "VRChat",
+        appId: 438100,
+        onSleepPreparation: null,
+        onSleepEnable: 15,
+        onSleepDisable: 0,
+      },
+    ],
+  });
+  await initElevatedSidecarService();
+  initRtssFrameLimiterService({ poll: false });
+
+  // Sleep automation auto-starts RTSS when NotRunning and retries set_frame_limit seamlessly.
+  enableSleepMode();
+  await sleep(0);
+  expect(startCount).toBe(1);
+  expect(setCalls).toEqual([{ profile: "VRChat.exe", limit: 15 }]);
+  expect(rtssStatusInfo().status).toBe("Ready");
+
+  // Silent background poll never toggles rtssChecking once status is known.
+  checkingStates.length = 0;
+  await refreshRtssStatus(undefined, { silent: true });
+  expect(checkingStates).toEqual([false]);
+  expect(rtssChecking()).toBe(false);
+
+  // Explicit startRtss remains callable after user closes RTSS.
+  rtssRunning = false;
+  await refreshRtssStatus(undefined, { silent: true });
+  expect(rtssStatusInfo().status).toBe("NotRunning");
+  const started = await startRtss();
+  expect(started.status).toBe("Ready");
+  expect(startCount).toBe(2);
 });
 
 test("Message Center separates RTSS sidecar alerts from GPU automations and surfaces NVML errors for clock locking", async () => {

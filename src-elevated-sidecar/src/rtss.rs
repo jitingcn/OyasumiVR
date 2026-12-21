@@ -1,8 +1,10 @@
 use std::ffi::{c_char, CString, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use windows_sys::Win32::Foundation::{
@@ -58,6 +60,15 @@ impl Drop for LoadedRtss {
 }
 
 static RTSS_MODULE: LazyLock<Mutex<Option<LoadedRtss>>> = LazyLock::new(|| Mutex::new(None));
+
+struct VerifiedDllCache {
+    dll_path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
+static VERIFIED_DLL_CACHE: LazyLock<Mutex<Option<VerifiedDllCache>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 pub struct RtssProbeResult {
     pub status: RtssStatus,
@@ -243,15 +254,57 @@ fn map_signature_error(err: SetMsiAfterburnerProfileError) -> RtssStatus {
     }
 }
 
-fn verify_dll_signature_locked(dll_path: &Path) -> Result<ReadOnlyFileLock, RtssStatus> {
-    let lock = ReadOnlyFileLock::acquire(dll_path)?;
-    let dll_str = dll_path.to_str().ok_or(RtssStatus::InvalidExecutable)?;
-    verify_msi_signature(dll_str).map_err(map_signature_error)?;
+fn file_fingerprint(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((meta.len(), modified))
+}
+
+fn verify_binary_signature_locked(path: &Path) -> Result<ReadOnlyFileLock, RtssStatus> {
+    let lock = ReadOnlyFileLock::acquire(path)?;
+    let path_str = path.to_str().ok_or(RtssStatus::InvalidExecutable)?;
+    verify_msi_signature(path_str).map_err(map_signature_error)?;
     Ok(lock)
 }
 
+fn verify_dll_signature_for_status(dll_path: &Path) -> Result<(), RtssStatus> {
+    let fingerprint = file_fingerprint(dll_path);
+    if let Some((len, modified)) = fingerprint {
+        let guard = VERIFIED_DLL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.dll_path == dll_path && cached.len == len && cached.modified == modified {
+                return Ok(());
+            }
+        }
+    }
+    let _lock = verify_binary_signature_locked(dll_path)?;
+    if let Some((len, modified)) = file_fingerprint(dll_path) {
+        let mut guard = VERIFIED_DLL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(VerifiedDllCache {
+            dll_path: dll_path.to_path_buf(),
+            len,
+            modified,
+        });
+    }
+    Ok(())
+}
+
 fn verify_and_load_dll(dll_path: &Path) -> Result<LoadedRtss, RtssStatus> {
-    let _file_lock = verify_dll_signature_locked(dll_path)?;
+    let _file_lock = verify_binary_signature_locked(dll_path)?;
+    if let Some((len, modified)) = file_fingerprint(dll_path) {
+        let mut guard = VERIFIED_DLL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(VerifiedDllCache {
+            dll_path: dll_path.to_path_buf(),
+            len,
+            modified,
+        });
+    }
 
     let wide_path = to_wide_null(dll_path);
     // SAFETY: `wide_path` is NUL-terminated UTF-16; `_file_lock` prevents file modification or
@@ -419,7 +472,7 @@ pub fn get_rtss_status(install_path: &str) -> RtssProbeResult {
         with_loaded_rtss(install_path, |_| Ok(())).map(|(dll_path, ())| dll_path)
     } else {
         resolve_rtss_dll(install_path).and_then(|dll_path| {
-            let _lock = verify_dll_signature_locked(&dll_path)?;
+            verify_dll_signature_for_status(&dll_path)?;
             Ok(dll_path)
         })
     };
@@ -446,6 +499,86 @@ pub fn get_rtss_status(install_path: &str) -> RtssProbeResult {
             running,
         },
     }
+}
+
+pub fn start_rtss(install_path: &str) -> RtssProbeResult {
+    if is_rtss_running() {
+        return get_rtss_status(install_path);
+    }
+
+    let dll_path = match resolve_rtss_dll(install_path) {
+        Ok(path) => path,
+        Err(status) => {
+            return RtssProbeResult {
+                status,
+                resolved_path: String::new(),
+                running: false,
+            };
+        }
+    };
+    let Some(dir) = dll_path.parent() else {
+        return RtssProbeResult {
+            status: RtssStatus::InvalidExecutable,
+            resolved_path: String::new(),
+            running: false,
+        };
+    };
+    let raw_exe = dir.join(RTSS_EXE);
+    if !raw_exe.is_file() {
+        warn!(
+            "[RTSS] Could not find {RTSS_EXE} beside {}",
+            dll_path.display()
+        );
+        return RtssProbeResult {
+            status: RtssStatus::NotFound,
+            resolved_path: String::new(),
+            running: false,
+        };
+    }
+    let Ok(exe_path) = raw_exe.canonicalize().map(strip_verbatim_prefix) else {
+        return RtssProbeResult {
+            status: RtssStatus::InvalidExecutable,
+            resolved_path: String::new(),
+            running: false,
+        };
+    };
+    if !is_local_drive_path(&exe_path) {
+        return RtssProbeResult {
+            status: RtssStatus::InvalidExecutable,
+            resolved_path: String::new(),
+            running: false,
+        };
+    }
+
+    // Hold a read-only share lock on RTSS.exe across signature verification and process spawn.
+    let exe_lock = match verify_binary_signature_locked(&exe_path) {
+        Ok(lock) => lock,
+        Err(status) => {
+            return RtssProbeResult {
+                status,
+                resolved_path: String::new(),
+                running: false,
+            };
+        }
+    };
+
+    let spawn_result = Command::new(&exe_path).current_dir(dir).spawn();
+    drop(exe_lock);
+    if let Err(err) = spawn_result {
+        warn!("[RTSS] Could not launch {}: {err}", exe_path.display());
+        return RtssProbeResult {
+            status: RtssStatus::InvalidExecutable,
+            resolved_path: exe_path.to_string_lossy().into_owned(),
+            running: false,
+        };
+    }
+    info!("[RTSS] Launched verified {}", exe_path.display());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !is_rtss_running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    get_rtss_status(install_path)
 }
 
 pub fn get_rtss_frame_limit(install_path: &str, profile: &str) -> Result<u32, RtssStatus> {
@@ -606,6 +739,14 @@ mod tests {
         assert!(is_local_drive_path(Path::new(
             r"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe"
         )));
+        assert_eq!(
+            resolve_rtss_dll(r"..\RTSS").unwrap_err(),
+            RtssStatus::NotFound
+        );
+        assert_eq!(
+            resolve_rtss_dll(r"\\server\share\RivaTuner Statistics Server\RTSS.exe").unwrap_err(),
+            RtssStatus::NotFound
+        );
     }
 
     #[test]

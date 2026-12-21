@@ -364,6 +364,7 @@ export interface RtssFrameLimiterAppConfig {
 
 export interface RtssFrameLimiterAutomationConfig extends AutomationConfig {
   installPath: string;
+  autoStartRtss: boolean;
   configs: RtssFrameLimiterAppConfig[];
 }
 
@@ -920,6 +921,7 @@ export const AUTOMATION_CONFIGS_DEFAULT: AutomationConfigs = {
   RTSS_FRAME_LIMITER: {
     enabled: false,
     installPath: '',
+    autoStartRtss: true,
     configs: [
       {
         profile: RtssFrameLimiterPresets[0].profile,

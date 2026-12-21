@@ -16,6 +16,7 @@ service OyasumiElevatedSidecar {
     rpc SetNvmlGpuLockedClocks (NvmlGpuLockedClocksRequest) returns (NvmlGpuLockedClocksResponse) {}
     rpc ResetNvmlGpuLockedClocks (NvmlResetGpuLockedClocksRequest) returns (NvmlGpuLockedClocksResponse) {}
     rpc GetRtssStatus (RtssStatusRequest) returns (RtssStatusResponse) {}
+    rpc StartRtss (RtssStatusRequest) returns (RtssStatusResponse) {}
     rpc GetRtssFrameLimit (RtssGetFrameLimitRequest) returns (RtssGetFrameLimitResponse) {}
     rpc SetRtssFrameLimit (RtssSetFrameLimitRequest) returns (RtssSetFrameLimitResponse) {}
 }

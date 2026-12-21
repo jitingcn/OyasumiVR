@@ -176,6 +176,19 @@ impl OyasumiElevatedSidecar for OyasumiElevatedSidecarServerImpl {
         }))
     }
 
+    async fn start_rtss(
+        &self,
+        request: Request<RtssStatusRequest>,
+    ) -> Result<Response<RtssStatusResponse>, Status> {
+        let request = request.into_inner();
+        let probe = blocking(move || rtss::start_rtss(&request.install_path)).await?;
+        Ok(Response::new(RtssStatusResponse {
+            status: probe.status.into(),
+            resolved_path: probe.resolved_path,
+            running: probe.running,
+        }))
+    }
+
     async fn get_rtss_frame_limit(
         &self,
         request: Request<RtssGetFrameLimitRequest>,

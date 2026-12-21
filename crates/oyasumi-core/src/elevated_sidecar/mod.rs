@@ -30,7 +30,9 @@ pub use nvml::{
     nvml_get_devices, nvml_reset_gpu_locked_clocks, nvml_set_gpu_locked_clocks,
     nvml_set_power_management_limit, nvml_status,
 };
-pub use rtss::{RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit};
+pub use rtss::{
+    RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit, rtss_start,
+};
 
 pub static SIDECAR_GRPC_CLIENT: LazyLock<Mutex<Option<OyasumiElevatedSidecarClient<Channel>>>> =
     LazyLock::new(Default::default);
@@ -108,6 +110,15 @@ pub async fn uses_scheduled_task() -> bool {
     manager_guard
         .as_ref()
         .map(|m| m.launch == SidecarLaunch::ScheduledTask)
+        .unwrap_or(false)
+}
+
+/// Whether starting the elevated sidecar prompts UAC interactively (Dev builds).
+pub async fn uses_interactive_elevation() -> bool {
+    let manager_guard = SIDECAR_MANAGER.lock().await;
+    manager_guard
+        .as_ref()
+        .map(|m| m.launch == SidecarLaunch::ElevatedSpawn)
         .unwrap_or(false)
 }
 
@@ -519,6 +530,14 @@ mod tests {
             }
         );
         assert_eq!(
+            rtss_start(String::new()).await,
+            RtssStatusInfo {
+                status: RtssStatus::SidecarUnavailable,
+                resolved_path: String::new(),
+                running: false,
+            }
+        );
+        assert_eq!(
             rtss_get_frame_limit(String::new(), "VRChat.exe".to_string()).await,
             Err(RtssStatus::SidecarUnavailable)
         );
@@ -526,5 +545,23 @@ mod tests {
             rtss_set_frame_limit(String::new(), "VRChat.exe".to_string(), 15).await,
             Err(RtssStatus::SidecarUnavailable)
         );
+    }
+
+    #[tokio::test]
+    async fn interactive_elevation_keeps_sidecar_alive_on_idle_release() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let manager = SidecarManager::new(
+            "ELEVATED".to_string(),
+            "resources/elevated-sidecar/".to_string(),
+            "oyasumivr-elevated-sidecar.exe".to_string(),
+            tx,
+            false,
+            vec![],
+            SidecarLaunch::ElevatedSpawn,
+        );
+        *SIDECAR_MANAGER.lock().await = Some(manager);
+        assert!(uses_interactive_elevation().await);
+        assert!(!commands::elevated_sidecar_release().await);
+        *SIDECAR_MANAGER.lock().await = None;
     }
 }

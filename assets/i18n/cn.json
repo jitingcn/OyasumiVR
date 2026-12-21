@@ -1279,6 +1279,8 @@
         "profilePlaceholder": "VRChat.exe",
         "title": "添加 RTSS 目标"
       },
+      "autoStartDescription": "当 RTSS 已安装但未运行时，在打开此页面或触发睡眠限帧自动化时自动启动已验签的 RTSS。",
+      "autoStartTitle": "自动启动 RTSS",
       "configuration": "RTSS 配置",
       "description": "通过调用 RivaTuner Statistics Server (RTSS) 对任意头显（含 Quest、PICO 等串流头显）或桌面模式强制设置任意软件帧率上限，突破 SteamVR 原生头显限制。",
       "enableDescription": "允许 OyasumiVR 在入睡、睡前准备或醒来时自动修改 RTSS 配置文件的帧率上限。",
@@ -1286,6 +1288,16 @@
       "fpsUnit": "FPS",
       "globalProfile": "全局配置 (Global)",
       "infoWarning": "使用此后端时需要保持 RivaTuner Statistics Server 在后台运行。VRChat 在 VR 模式下，若发现限帧未生效，请勿最小化电脑桌面上的 VRChat 镜像窗口。",
+      "installGuide": {
+        "downloadButton": "下载 RTSS (Guru3D)",
+        "redetectButton": "重新检测",
+        "step1": "1. 前往 Guru3D 官方页面下载并安装 RivaTuner Statistics Server（也可通过 MSI Afterburner 安装包附带安装）。",
+        "step2": "2. 首次启动 RTSS；如不需要屏幕角落帧率浮窗，可在 RTSS 界面关闭「Show On-Screen Display」，建议开启「Start with Windows」或保持下方自动启动开启。",
+        "step3": "3. 安装完成后点击下方「重新检测」（或在上方手动填写安装路径）即可完成连接。",
+        "subtitle": "RTSS 是由 Unwinder (Guru3D) 开发的免费轻量级帧率限制工具。",
+        "title": "RTSS 安装指南"
+      },
+      "launchRtss": "启动 RTSS",
       "liveFpsLabel": "实时帧率上限",
       "noSidecar": "OyasumiVR 需要管理员权限来更新 RTSS 配置文件。",
       "pathDescription": "留空将从 Windows 注册表自动检测 RTSS 安装路径，也可手动填写 RTSS 目录或 RTSS.exe 路径。",
@@ -1296,10 +1308,11 @@
         "InvalidExecutable": "无法加载此位置的 RTSSHooks64.dll，或缺少必要导出函数。",
         "InvalidProfile": "指定的 RTSS 配置文件名无效，请使用 ASCII 可执行文件名（例如 VRChat.exe）。",
         "InvalidSignature": "无法验证此位置的 RTSSHooks64.dll 的官方 MSI 数字签名，出于安全原因已拒绝加载。",
-        "NotFound": "未找到 RivaTuner Statistics Server。请安装 RTSS 或在上方手动指定路径。",
-        "NotRunning": "已找到并通过签名校验，但 RTSS 当前未运行。请启动 RTSS 后再应用帧率限制。",
+        "NotFound": "未检测到 RivaTuner Statistics Server。请按下方指南安装 RTSS，或在上方手动指定安装路径。",
+        "NotRunning": "已找到并通过签名校验，但 RTSS 当前未运行。点击右侧按钮启动，或启用自动启动。",
         "Ready": "已连接到已验签的 RTSS（{path}）。",
         "SidecarUnavailable": "管理员辅助进程不可用。请启用管理员权限或重启 OyasumiVR。",
+        "Starting": "正在启动 RivaTuner Statistics Server...",
         "UnknownError": "与 RTSS 通信时发生未知错误。"
       }
     },

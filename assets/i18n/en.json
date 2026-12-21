@@ -1279,6 +1279,8 @@
         "profilePlaceholder": "VRChat.exe",
         "title": "Add RTSS Target"
       },
+      "autoStartDescription": "Automatically start verified RTSS when it is installed but not running on page open or sleep automation triggers.",
+      "autoStartTitle": "Auto-start RTSS",
       "configuration": "RTSS Configuration",
       "description": "Control RivaTuner Statistics Server (RTSS) to enforce arbitrary software frame rate limits on any headset (including Quest, PICO, and streaming runtimes) or in desktop mode.",
       "enableDescription": "Allow OyasumiVR to adjust RTSS profile frame rate limits automatically on sleep events.",
@@ -1286,6 +1288,16 @@
       "fpsUnit": "FPS",
       "globalProfile": "Global Profile",
       "infoWarning": "Keep RivaTuner Statistics Server running in the background while using this backend. For VRChat in VR mode, avoid minimizing the desktop mirror window if you notice RTSS stopping frame limiting.",
+      "installGuide": {
+        "downloadButton": "Download RTSS (Guru3D)",
+        "redetectButton": "Re-detect",
+        "step1": "1. Download and install RivaTuner Statistics Server (standalone installer from Guru3D, or bundled with MSI Afterburner).",
+        "step2": "2. Launch RTSS once. If you do not want an on-screen FPS overlay, turn off \"Show On-Screen Display\" in RTSS. Keeping \"Start with Windows\" or Auto-start RTSS enabled is recommended.",
+        "step3": "3. Click Re-detect below (or enter a custom installation path above) to verify and connect.",
+        "subtitle": "RTSS is a free, lightweight system utility by Unwinder (Guru3D) used to limit application frame rates.",
+        "title": "How to Install RTSS"
+      },
+      "launchRtss": "Start RTSS",
       "liveFpsLabel": "Live FPS Limit",
       "noSidecar": "OyasumiVR needs administrative permissions to update RTSS profiles.",
       "pathDescription": "Leave empty to auto-detect RTSS from the Windows registry, or specify your RTSS installation folder or RTSS.exe path.",
@@ -1296,10 +1308,11 @@
         "InvalidExecutable": "RTSSHooks64.dll at this location could not be loaded or is missing required exports.",
         "InvalidProfile": "The specified RTSS profile name is invalid. Use an ASCII executable filename such as VRChat.exe.",
         "InvalidSignature": "RTSSHooks64.dll could not be verified as an officially signed MSI/RTSS binary and was blocked for security.",
-        "NotFound": "RivaTuner Statistics Server could not be found. Install RTSS or specify its path above.",
+        "NotFound": "RivaTuner Statistics Server is not installed or could not be found. Follow the guide below or specify its path above.",
         "NotRunning": "RTSS was found and verified, but it is not currently running. Start RTSS to apply frame limits.",
         "Ready": "Connected to verified RTSS ({path}).",
         "SidecarUnavailable": "Administrative helper is unavailable. Enable administrative permissions or restart OyasumiVR.",
+        "Starting": "Starting RivaTuner Statistics Server...",
         "UnknownError": "An unknown error occurred while communicating with RTSS."
       }
     },

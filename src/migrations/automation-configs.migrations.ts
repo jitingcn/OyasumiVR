@@ -133,6 +133,11 @@ function normalizeV24Fields(normalized: any): any {
   }
 
   const rtss = normalized.RTSS_FRAME_LIMITER;
+  if (rtss && typeof rtss === 'object') {
+    if (typeof rtss.autoStartRtss !== 'boolean') {
+      rtss.autoStartRtss = true;
+    }
+  }
   if (rtss && typeof rtss === 'object' && Array.isArray(rtss.configs)) {
     const seen = new Set<string>();
     const cleanConfigs: any[] = [];

@@ -526,6 +526,11 @@ pub(crate) async fn dispatch(
                 opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();
             ok_json(elevated_sidecar::rtss::rtss_get_status(install_path).await)
         }
+        "rtss_start" => {
+            let install_path =
+                opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();
+            ok_json(elevated_sidecar::rtss::rtss_start(install_path).await)
+        }
         "rtss_get_frame_limit" => {
             let install_path =
                 opt::<String>(&args, &["installPath", "install_path"])?.unwrap_or_default();

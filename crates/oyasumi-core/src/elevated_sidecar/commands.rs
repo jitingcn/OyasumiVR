@@ -6,7 +6,7 @@ pub use super::nvml::{
     nvml_set_power_management_limit, nvml_status,
 };
 pub use super::rtss::{
-    RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit,
+    RtssStatusInfo, rtss_get_frame_limit, rtss_get_status, rtss_set_frame_limit, rtss_start,
 };
 
 /// Starts the sidecar and says what the attempt did. On the scheduled task path `Started` means
@@ -51,6 +51,9 @@ pub async fn elevated_features_enable() -> super::launcher::EnableResult {
 
 pub async fn elevated_sidecar_release() -> bool {
     let _transition = super::TRANSITION.lock().await;
+    if super::uses_interactive_elevation().await {
+        return false;
+    }
     super::request_stop().await;
     let mut guard = super::SIDECAR_MANAGER.lock().await;
     if let Some(manager) = guard.as_mut()
