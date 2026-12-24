@@ -21,7 +21,7 @@ nsh build crates/oyasumi-vr-overlay/ui --out target/overlay-ui
 mkdir -p "$STAGE_ROOT"
 rm -rf "$STAGE_ROOT/OyasumiVR" "$STAGE_ROOT"/OyasumiVR*.tar.gz
 
-echo "== Packaging NSH 0.10.1 Linux application into $STAGE_ROOT =="
+echo "== Packaging NSH 0.11.0 Linux application into $STAGE_ROOT =="
 nsh package . --target linux --out "$STAGE_ROOT"
 
 # Remove pre-staging archives emitted by `nsh package` so an archive without

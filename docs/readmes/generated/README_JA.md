@@ -600,14 +600,14 @@ HMDの色温度制御は現在、Valve Index, Bigscreen Beyond, HTC Vive(Pro)な
 
 OyasumiVRは以下で構築されています。
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1`（TypeScript/TSX、デスクトップ・VR オーバーレイ UI）
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0`（TypeScript/TSX、デスクトップ・VR オーバーレイ UI）
 - [Rust](https://www.rust-lang.org/)（Edition 2024、コア処理、OpenVR オーバーレイ、補助 sidecar）
 
 WebView2、Chromium、.NET を使わずにネイティブ動作します。
 
 ## 開発
 
-開発には Rust `1.100.0`（`rust-toolchain.toml` で指定）と Native Shell（`nsh` `0.10.1`）が必要です。
+開発には Rust `stable`（`rust-toolchain.toml` で指定）と Native Shell（`nsh` `0.11.0`）が必要です。
 
 ### プロジェクト構成
 

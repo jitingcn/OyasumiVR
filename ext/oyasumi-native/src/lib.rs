@@ -1,4 +1,4 @@
-//! Native Shell 0.10.1 extension (`oyasumi-native`) bridging TSX screens to `oyasumi-core`
+//! Native Shell 0.11.0 extension (`oyasumi-native`) bridging TSX screens to `oyasumi-core`
 //! and in-process VR overlays.
 
 mod commands;

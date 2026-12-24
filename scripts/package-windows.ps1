@@ -1,10 +1,10 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Builds and packages the OyasumiVR NSH 0.10.1 Windows distribution, zip archive, and installer.
+    Builds and packages the OyasumiVR NSH 0.11.0 Windows distribution, zip archive, and installer.
 .DESCRIPTION
     Compiles the preserved Rust security sidecars (elevated sidecar and privileged
-    launcher), builds the windowless VR overlay JS bundle, packages the NSH 0.10.1
+    launcher), builds the windowless VR overlay JS bundle, packages the NSH 0.11.0
     desktop binary for Windows into OutDir (default .nsh\out), stages required native
     DLLs, overlay bundle, resources, and sidecars directly into OutDir\OyasumiVR,
     rebuilds OyasumiVR.zip and OyasumiVR-setup.exe (via Inno Setup ISCC.exe), and
@@ -130,7 +130,7 @@ foreach ($ownedItem in @("OyasumiVR", "OyasumiVR.zip", $UpdateArchive, "OyasumiV
 node scripts/prepare-steamvr-host.js
 if ($LASTEXITCODE -ne 0) { throw "Could not prepare the NSH SteamVR renderer" }
 
-Write-Host "== Packaging NSH 0.10.1 Windows application into $StageRoot =="
+Write-Host "== Packaging NSH 0.11.0 Windows application into $StageRoot =="
 & $NshExe package . --target windows --out $StageRoot
 if ($LASTEXITCODE -ne 0) { throw "nsh package --target windows failed" }
 

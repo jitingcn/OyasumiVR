@@ -52,7 +52,7 @@ export interface RouteViewProps {
   onNavigate: (id: RouteId, deviceId?: string) => void;
 }
 
-/** Exhaustive router component mapping all 35 `RouteId` views to their NSH 0.10.1 pages. */
+/** Exhaustive router component mapping all 35 `RouteId` views to their NSH 0.11.0 pages. */
 export function RouteView(props: RouteViewProps) {
   const renderRoute = () => {
     const route = props.route;

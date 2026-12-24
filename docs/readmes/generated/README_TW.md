@@ -602,14 +602,14 @@ _（\*）Tundra 定位器回報電池電量與充電狀態的速度較慢，可�
 
 OyasumiVR 採用以下技術建構：
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1`（TypeScript/TSX，桌面與 VR 疊加層介面）
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0`（TypeScript/TSX，桌面與 VR 疊加層介面）
 - [Rust](https://www.rust-lang.org/)（Edition 2024，核心邏輯、OpenVR 疊加層與輔助 sidecar）
 
 應用程式直接原生執行，不依賴 WebView2、Chromium 或 .NET。
 
 ## 開發
 
-開發需要 Rust `1.100.0`（見 `rust-toolchain.toml`）與 Native Shell（`nsh` `0.10.1`）。
+開發需要 Rust `stable`（見 `rust-toolchain.toml`）與 Native Shell（`nsh` `0.11.0`）。
 
 ### 專案結構
 

@@ -599,14 +599,14 @@ _(\*) หมายเหตุ: Tundra Trackers มีการรายงา�
 
 OyasumiVR ถูกพัฒนาโดยใช้เทคโนโลยี:
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, UI เดสก์ท็อปและ VR overlay)
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0` (TypeScript/TSX, UI เดสก์ท็อปและ VR overlay)
 - [Rust](https://www.rust-lang.org/) (Edition 2024, โค้ดหลัก, OpenVR overlay และ sidecar เสริม)
 
 ทำงานแบบเนทีฟโดยไม่ใช้ WebView2, Chromium หรือ .NET
 
 ## การพัฒนา
 
-ต้องใช้ Rust `1.100.0` (กำหนดไว้ใน `rust-toolchain.toml`) และ Native Shell (`nsh` `0.10.1`)
+ต้องใช้ Rust `stable` (กำหนดไว้ใน `rust-toolchain.toml`) และ Native Shell (`nsh` `0.11.0`)
 
 ### โครงสร้างโปรเจกต์
 

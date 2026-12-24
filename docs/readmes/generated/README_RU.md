@@ -602,14 +602,14 @@ _(\*) Tundra трекеры имеют большую задержу отчет�
 
 OyasumiVR создан при помощи:
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, интерфейс приложения и VR-оверлея)
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0` (TypeScript/TSX, интерфейс приложения и VR-оверлея)
 - [Rust](https://www.rust-lang.org/) (Edition 2024, основная логика, OpenVR-оверлей и вспомогательные sidecar)
 
 Работает нативно, без WebView2, Chromium и .NET.
 
 ## Разработка
 
-Требуются Rust `1.100.0` (указан в `rust-toolchain.toml`) и Native Shell (`nsh` `0.10.1`).
+Требуются Rust `stable` (указан в `rust-toolchain.toml`) и Native Shell (`nsh` `0.11.0`).
 
 ### Структура проекта
 

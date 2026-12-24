@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NSH_VERSION: v0.10.1
+  NSH_VERSION: v0.11.0
   CARGO_FORK_VERSION: 0.103.0-3
   CARGO_FORK_AUTO_UPDATE: '0'
   CARGO_INCREMENTAL: '0'
@@ -139,10 +139,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchains
-        run: |
-          rustup show
-          rustup toolchain install 1.97.1 --profile minimal
+      - name: Install Rust toolchain
+        run: rustup show
 
       - name: Install huacnlee/cargo
         run: |

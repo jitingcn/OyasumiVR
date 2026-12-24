@@ -226,6 +226,7 @@ export function TranslationLoaderPage() {
             <Textarea
               testID="translation-loader-input"
               accessibilityLabel="Translation JSON catalog"
+              autoCorrect={false}
               rows={10}
               invalid={validation().status === "invalid"}
               placeholder={SAMPLE_PLACEHOLDER}

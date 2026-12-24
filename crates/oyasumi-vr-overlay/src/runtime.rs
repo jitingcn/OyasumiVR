@@ -862,7 +862,7 @@ fn load_overlay_image(uri: &str) -> Result<tiny_skia::Pixmap, String> {
     crate::image_loader::load_image(uri)
 }
 
-/// Windowless NSH 0.10.1 JS bundle overlay panel hosting `crates/oyasumi-vr-overlay/ui`.
+/// Windowless NSH 0.11.0 JS bundle overlay panel hosting `crates/oyasumi-vr-overlay/ui`.
 #[cfg(all(feature = "panel", any(windows, target_os = "linux")))]
 pub struct JsOverlayPanel {
     pub surface: nsh_overlay::Surface,
@@ -2279,11 +2279,10 @@ impl OverlayRuntime {
                         let hit = pose_opt.and_then(|pose| {
                             let params = controller_ray_params(&pose);
                             let res = dash_handle.compute_intersection(&params)?;
-                            ((0.0..=1.0).contains(&res.uv[0]) && (0.0..=1.0).contains(&res.uv[1]))
-                                .then_some(res)
+                            res.top_left_uv().map(|uv| (res, uv))
                         });
-                        if let Some(res) = hit {
-                            hit_uvs[idx] = Some([res.uv[0], 1.0 - res.uv[1]]);
+                        if let Some((res, uv)) = hit {
+                            hit_uvs[idx] = Some(uv);
                             if let Some(ov_tf) = overlay_transform {
                                 let hit_transform = overlay_hit_transform(&ov_tf, res.point);
                                 hit_transforms[idx] = Some(hit_transform);

@@ -1,7 +1,8 @@
-diff -r a/src/app.rs b/src/app.rs
+diff --git a/src/app.rs b/src/app.rs
+index 8db3030..a523acf 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -351,6 +351,7 @@
+@@ -351,6 +351,7 @@ impl AppView {
                  options.icon.as_deref(),
              );
          }
@@ -9,10 +10,11 @@ diff -r a/src/app.rs b/src/app.rs
          register_app_components(&options.components);
          surface.native.set_components(options.components.clone());
          surface.native.set_app_id(&options.app_id);
-diff -r a/src/app_window.rs b/src/app_window.rs
+diff --git a/src/app_window.rs b/src/app_window.rs
+index 18b8176..150f96d 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
-@@ -65,6 +65,20 @@
+@@ -65,6 +65,23 @@ use crate::{
      view::{Hosted, InvalidateTarget, NshView},
  };
  
@@ -20,20 +22,23 @@ diff -r a/src/app_window.rs b/src/app_window.rs
 +
 +pub(crate) fn is_dashboard(surface: &Surface, id: NodeId) -> bool {
 +    surface.windows.try_borrow().is_ok_and(|windows| {
-+        windows.iter().any(|w| w.id == id && w.dashboard.is_some())
++        windows
++            .iter()
++            .any(|w| w.id == id && w.dashboard.is_some())
 +    })
 +}
 +
 +pub(crate) fn has_dashboard(surface: &Surface) -> bool {
-+    surface.windows.try_borrow().is_ok_and(|windows| {
-+        windows.iter().any(|w| w.dashboard.is_some())
-+    })
++    surface
++        .windows
++        .try_borrow()
++        .is_ok_and(|windows| windows.iter().any(|w| w.dashboard.is_some()))
 +}
 +
  /// The timer that shows a window whose first frame did not come in time.
  const SHOW_TIMER: usize = 1;
  /// How long a window waits for its first frame at most.
-@@ -88,6 +102,7 @@
+@@ -88,6 +105,7 @@ enum ShowState {
  
  /// A window of the app's own.
  pub(crate) struct AppWindow {
@@ -41,7 +46,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      /// The dialog root it shows.
      id: NodeId,
      hwnd: HWND,
-@@ -428,6 +443,9 @@
+@@ -437,6 +455,9 @@ pub(crate) fn command(
      let Some(window) = get(surface, id) else {
          return log::debug!("window: no window for {id}");
      };
@@ -51,7 +56,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      let hwnd = window.hwnd;
      match command {
          DesktopCommand::SetAttributes(diff) => crate::shell::apply(surface, hwnd, diff),
-@@ -530,6 +548,7 @@
+@@ -552,6 +573,7 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
          None
      };
      let window = Rc::new(AppWindow {
@@ -59,7 +64,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
          id,
          hwnd,
          view: view.clone(),
-@@ -570,6 +589,10 @@
+@@ -592,6 +614,10 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      }));
      surface.windows.borrow_mut().push(window.clone());
      crate::navigation::window_opened(surface, id);
@@ -70,7 +75,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      crate::file_drop::window_opened(surface, id, hwnd);
      crate::shell::sync(surface, hwnd, None, resolved);
      place(&window, open);
-@@ -798,6 +821,10 @@
+@@ -820,6 +846,10 @@ pub(crate) fn invalidate_area(
  
  /// Asks for a `WM_PAINT` of `window`, which draws what changed.
  fn request_paint(window: &AppWindow) {
@@ -81,7 +86,18 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      if !crate::window::is_paintable(window.hwnd) {
          return;
      }
-@@ -816,6 +843,9 @@
+@@ -828,6 +858,10 @@ fn request_paint(window: &AppWindow) {
+ }
+ 
+ fn request_paint_keep_budget(window: &AppWindow) {
++    if window.dashboard.is_some() {
++        steamvr::request_paint(window);
++        return;
++    }
+     if !crate::window::is_paintable(window.hwnd) {
+         return;
+     }
+@@ -838,6 +872,9 @@ fn request_paint_keep_budget(window: &AppWindow) {
  
  /// True when any app window of `surface` is visible and not minimized.
  pub(crate) fn any_paintable(surface: &Surface) -> bool {
@@ -91,8 +107,8 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      surface
          .windows
          .try_borrow()
-@@ -1003,7 +1033,11 @@
-     if !window.positioned.get() {
+@@ -1030,7 +1067,11 @@ fn resize_to(surface: &Rc<Surface>, window: &AppWindow, pixels: (u32, u32)) {
+     if crate::window::is_minimized(window.hwnd) {
          return;
      }
 -    let scale = crate::window::dpi(window.hwnd) as f32 / 96.0;
@@ -102,9 +118,9 @@ diff -r a/src/app_window.rs b/src/app_window.rs
 +        crate::window::dpi(window.hwnd) as f32 / 96.0
 +    };
      window.pixels.set(pixels);
-     // Minimized: the root keeps its size.
      if pixels.0 == 0 || pixels.1 == 0 {
-@@ -1438,6 +1472,18 @@
+         return;
+@@ -1483,6 +1524,18 @@ pub(crate) fn handle(
      lparam: LPARAM,
  ) -> Option<Option<LRESULT>> {
      let window = get(surface, id);
@@ -123,7 +139,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      match msg {
          WM_PAINT => {
              let mut ps = PAINTSTRUCT::default();
-@@ -1653,6 +1699,9 @@
+@@ -1702,6 +1755,9 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -133,7 +149,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -1732,6 +1781,7 @@
+@@ -1782,6 +1838,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -141,7 +157,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-@@ -1792,6 +1842,7 @@
+@@ -1842,6 +1899,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -149,7 +165,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-@@ -2251,6 +2302,7 @@
+@@ -2301,6 +2359,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -157,7 +173,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-@@ -2308,6 +2360,7 @@
+@@ -2358,6 +2417,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -165,7 +181,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-@@ -3400,6 +3453,7 @@
+@@ -3511,6 +3571,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -173,7 +189,7 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-@@ -3939,6 +3993,7 @@
+@@ -4198,6 +4259,7 @@ pub(crate) mod tests {
              scale: Cell::new(1.0),
              prepared_size: Cell::new(None),
              invalid: Cell::new(false),
@@ -181,98 +197,135 @@ diff -r a/src/app_window.rs b/src/app_window.rs
              painting: Cell::new(false),
              pending_release: Cell::new(false),
              retry_count: Cell::new(0),
-diff -r a/src/input.rs b/src/input.rs
+diff --git a/src/input.rs b/src/input.rs
+index ede6a4f..9d351fd 100644
 --- a/src/input.rs
 +++ b/src/input.rs
-@@ -285,6 +285,7 @@
- enum Key {
+@@ -287,6 +287,7 @@ enum Key {
      /// The mouse (or touchpad clicks).
+     #[default]
      Mouse,
 +    Dashboard,
-     /// A finger or a pen, by its pointer id; behaves like a finger.
+     /// A finger, by its pointer id.
      Touch(u32),
- }
-@@ -938,7 +939,7 @@
-                     button: 0,
-                     buttons: input.mouse_buttons.get(),
-                     pointer: match key {
--                        Key::Mouse => 1,
-+                        Key::Mouse | Key::Dashboard => 1,
-                         Key::Touch(id) => id,
-                     },
-                     touch: matches!(key, Key::Touch(_)),
-@@ -1488,6 +1489,8 @@
-     }
-     let key = if event.touch || event.pen {
+     /// A pen, by its pointer id.
+@@ -297,7 +298,7 @@ impl Key {
+     /// Pointer metadata `(pointer, touch, pen)` matching [`PointerEvent`].
+     fn meta(self) -> (u32, bool, bool) {
+         match self {
+-            Key::Mouse => (1, false, false),
++            Key::Mouse | Key::Dashboard => (1, false, false),
+             Key::Touch(id) => (id, true, false),
+             Key::Pen(id) => (id, false, true),
+         }
+@@ -1634,6 +1635,8 @@ pub(crate) fn pointer(surface: &Rc<Surface>, event: PointerEvent) {
+         Key::Pen(event.pointer)
+     } else if event.touch {
          Key::Touch(event.pointer)
 +    } else if crate::app_window::is_dashboard(surface, surface.input_root().id()) {
 +        Key::Dashboard
      } else {
          Key::Mouse
      };
-@@ -1535,7 +1538,7 @@
-     }
-     let (x, y) = (event.x, event.y);
-     let time = event.time * 1000.0;
--    let mouse = key == Key::Mouse;
-+    let mouse = matches!(key, Key::Mouse | Key::Dashboard);
-     match event.kind {
-         PointerKind::Down => {
-             if mouse && event.button == 1 {
-@@ -2234,7 +2237,7 @@
+@@ -1716,7 +1719,7 @@ pub(crate) fn pointer(surface: &Rc<Surface>, event: PointerEvent) {
+             }
+             // Any press elsewhere clears a text selection, except on a
+             // control, which may act on it.
+-            if !keeps_selection(surface, x, y, key != Key::Mouse) {
++            if !keeps_selection(surface, x, y, !matches!(key, Key::Mouse | Key::Dashboard)) {
+                 crate::text::window_pressed(surface, x, y);
+                 crate::selectable_view::window_pressed(surface, x, y);
+             }
+@@ -1865,7 +1868,7 @@ fn raw_pointer(surface: &Rc<Surface>, key: Key, event: &PointerEvent) -> bool {
+             match hit.item {
+                 Some(native)
+                     if native.item.raw()
+-                        || (key == Key::Mouse
++                        || (matches!(key, Key::Mouse | Key::Dashboard)
+                             && !event.pen
+                             && event.button != 0
+                             && event.buttons & 1 == 0
+@@ -2501,7 +2504,7 @@ fn down(
      let Some(mut hit) = pick(&surface.input_root(), x, y, true) else {
          return;
      };
 -    let touch = key != Key::Mouse;
-+    let touch = matches!(key, Key::Touch(_));
++    let touch = !matches!(key, Key::Mouse | Key::Dashboard);
      let mut item = None;
      if let Some(native) = hit.item.take() {
          let hosted = Item::Hosted(hit.view.clone(), native);
-@@ -2654,7 +2657,7 @@
+@@ -2981,7 +2984,7 @@ fn report(surface: &Surface, phase: TouchPhase, changed: &Pointer, activated: Op
                  let (lx, ly) = local(&p.target, p.x, p.y);
                  let sample = match p.key {
-                     Key::Touch(id) => pen_sample(id),
+                     Key::Touch(id) | Key::Pen(id) => pen_sample(id),
 -                    Key::Mouse => None,
 +                    Key::Mouse | Key::Dashboard => None,
                  };
                  let sample = sample.as_ref();
                  let mut touch = TouchPoint {
-@@ -2670,7 +2673,7 @@
+@@ -2997,7 +3000,7 @@ fn report(surface: &Surface, phase: TouchPhase, changed: &Pointer, activated: Op
                      location: point(Points(lx), Points(ly)),
                      changed: is_changed,
                      pointer_type: match (p.key, sample.map(|s| s.pen)) {
 -                        (Key::Mouse, _) => nsh_core::PointerType::Mouse,
 +                        (Key::Mouse | Key::Dashboard, _) => nsh_core::PointerType::Mouse,
-                         (Key::Touch(_), Some(true)) => nsh_core::PointerType::Pen,
-                         (Key::Touch(_), _) => nsh_core::PointerType::Touch,
-                     },
-diff -r a/src/keyboard.rs b/src/keyboard.rs
+                         (Key::Pen(_), _) | (Key::Touch(_), Some(true)) => {
+                             nsh_core::PointerType::Pen
+                         }
+@@ -3684,7 +3687,7 @@ fn pointer_root(surface: &Surface) -> Option<((f32, f32), NshView)> {
+             .pointers
+             .borrow()
+             .iter()
+-            .any(|p| matches!(p.key, Key::Mouse | Key::Pen(_)))
++            .any(|p| matches!(p.key, Key::Mouse | Key::Dashboard | Key::Pen(_)))
+         || !input.raw.borrow().is_empty()
+         || input.window_press.borrow().is_some()
+     {
+@@ -4392,7 +4395,7 @@ fn modifiers_changed(surface: &Surface, modifiers: Modifiers) {
+             .pointers
+             .borrow()
+             .iter()
+-            .any(|p| matches!(p.key, Key::Mouse | Key::Pen(_)))
++            .any(|p| matches!(p.key, Key::Mouse | Key::Dashboard | Key::Pen(_)))
+     {
+         return;
+     }
+diff --git a/src/keyboard.rs b/src/keyboard.rs
+index 89e5749..9c160a3 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
-@@ -448,6 +448,7 @@
-     activate: bool,
+@@ -668,6 +668,13 @@ fn focus_view(
+     activation: Activation,
  ) {
      let window = window_of(surface, view);
-+    let activate = activate && !crate::app_window::is_dashboard(surface, window);
++    let activation = if activation == Activation::Request
++        && crate::app_window::is_dashboard(surface, window)
++    {
++        Activation::AlreadyFocused
++    } else {
++        activation
++    };
      if surface
          .keyboard
          .focus
-diff -r a/src/render.rs b/src/render.rs
+diff --git a/src/render.rs b/src/render.rs
+index 17c957b..bbed548 100644
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -1842,7 +1842,7 @@
+@@ -2144,7 +2144,7 @@ pub(crate) fn read_back(
  pub(crate) struct Readback {
      target: Option<(BitmapKey, ID2D1Bitmap1)>,
-     read: Option<(BitmapKey, ID2D1Bitmap1)>,
+     read: Option<(ReadKey, ID2D1Bitmap1)>,
 -    pixels: Pixels,
 +    pub(crate) pixels: Pixels,
  }
  
- /// What a kept bitmap was made for: its size in pixels, its scale (an
-diff -r a/src/surface.rs b/src/surface.rs
+ /// What a kept target bitmap was made for: its size in pixels, its scale (an
+diff --git a/src/surface.rs b/src/surface.rs
+index 7b5898c..6fa03a3 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
-@@ -1419,7 +1419,7 @@
+@@ -1545,7 +1545,7 @@ impl Surface {
      /// Whether any window of this surface is currently shown and composited
      /// (or running under automated tests).
      pub(crate) fn composing(&self) -> bool {
@@ -281,18 +334,19 @@ diff -r a/src/surface.rs b/src/surface.rs
      }
  
      /// Whether any window of this surface is visible and not minimized.
-diff -r a/src/text_input.rs b/src/text_input.rs
+diff --git a/src/text_input.rs b/src/text_input.rs
+index 2279387..b11839f 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
-@@ -2071,6 +2071,7 @@
+@@ -2233,6 +2233,7 @@ impl ActiveWindow {
  #[derive(Default)]
  struct Focus {
      view: Option<NshView>,
 +    dashboard: Option<NshView>,
      active: ActiveWindow,
- }
- 
-@@ -2233,7 +2234,16 @@
+     /// The listening custom view's composition, if any.
+     ime: CustomIme,
+@@ -2442,7 +2443,20 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
  
  /// The field that has the keyboard focus.
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
@@ -305,49 +359,60 @@ diff -r a/src/text_input.rs b/src/text_input.rs
 +    let view = FOCUS.with(|f| {
 +        let map = f.borrow();
 +        let state = map.get(&surface.key())?;
-+        if dashboard { state.dashboard.clone() } else { state.view.clone() }
++        if dashboard {
++            state.dashboard.clone()
++        } else {
++            state.view.clone()
++        }
 +    })?;
      // A field the app removed loses the focus quietly (its node is gone).
      if view.attached() && view.state().input.is_some() {
          return Some(view);
-@@ -2244,7 +2254,7 @@
+@@ -2453,7 +2467,8 @@ pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
  
  /// The field in `window` that has the keyboard focus.
  pub(crate) fn focused_in(surface: &Surface, window: NodeId) -> Option<NshView> {
 -    focused(surface).filter(|view| crate::app_window::window_of(surface, view) == window)
-+    focused_in_scope(surface, window).filter(|view| crate::app_window::window_of(surface, view) == window)
++    focused_in_scope(surface, window)
++        .filter(|view| crate::app_window::window_of(surface, view) == window)
  }
  
  /// Whether the focused field in `window` currently has an active IME composition.
-@@ -2324,21 +2334,34 @@
+@@ -2586,11 +2601,28 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
  /// `view` was removed ([`crate::input::removed`]): a field in it loses the
- /// focus without a blur, its `FOCUSED` state cleared.
- pub(crate) fn removed(surface: &Surface, view: &NshView) {
--    let field = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()));
--    if let Some(field) = field
--        && crate::input::holds(view, &field)
--    {
--        drop_quietly(surface, &field);
-+    let fields = FOCUS.with(|f| f.borrow().get(&surface.key())
-+        .map(|f| [f.view.clone(), f.dashboard.clone()]).unwrap_or_default());
+ /// focus without a blur, its `FOCUSED` state cleared. Returns that field.
+ pub(crate) fn removed(surface: &Surface, view: &NshView) -> Option<NshView> {
+-    let field = FOCUS
+-        .with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))
+-        .filter(|field| crate::input::holds(view, field))?;
+-    drop_quietly(surface, &field);
+-    Some(field)
++    let fields = FOCUS.with(|f| {
++        f.borrow()
++            .get(&surface.key())
++            .map(|f| [f.view.clone(), f.dashboard.clone()])
++            .unwrap_or_default()
++    });
++    let mut removed = None;
 +    for field in fields.into_iter().flatten() {
 +        if crate::input::holds(view, &field) {
 +            drop_quietly(surface, &field);
++            removed.get_or_insert(field);
 +        }
-     }
- }
- 
++    }
++    removed
++}
++
 +pub(crate) fn clear_dashboard(surface: &Surface) {
 +    FOCUS.with(|f| {
 +        if let Some(state) = f.borrow_mut().get_mut(&surface.key()) {
 +            state.dashboard = None;
 +        }
 +    });
-+}
-+
+ }
+ 
  /// The focused `field` loses the focus without a word.
- fn drop_quietly(surface: &Surface, field: &NshView) {
-     // Clear FOCUS before either ImmNotifyIME or RichEdit's WM_KILLFOCUS can
+@@ -2599,7 +2631,11 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
      // synchronously re-enter text_input::ime().
      FOCUS.with(|f| {
          if let Some(f) = f.borrow_mut().get_mut(&surface.key()) {
@@ -360,7 +425,33 @@ diff -r a/src/text_input.rs b/src/text_input.rs
          }
      });
      let input = input_of(field);
-@@ -2388,6 +2411,9 @@
+@@ -2629,16 +2665,19 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
+ /// now, while the thread is alive, rather than with the thread's locals,
+ /// whose destruction order is undefined (#1767).
+ pub(crate) fn stopped(surface: &Surface) {
+-    let view = FOCUS.with(|f| {
++    let views = FOCUS.with(|f| {
+         f.borrow_mut()
+             .get_mut(&surface.key())
+-            .and_then(|f| f.view.take())
++            .map(|f| [f.view.take(), f.dashboard.take()])
++            .unwrap_or_default()
+     });
+-    if let Some(input) = view.as_ref().and_then(input_of) {
+-        input.focused.set(false);
++    for view in views.into_iter().flatten() {
++        if let Some(input) = input_of(&view) {
++            input.focused.set(false);
++        }
++        // Dropped outside the borrow: the field's editor drops with it.
++        drop(view);
+     }
+-    // Dropped outside the borrow: the field's editor drops with it.
+-    drop(view);
+     blink::update();
+ }
+ 
+@@ -2649,6 +2688,9 @@ pub(crate) fn destroyed(surface: &Surface) {
  }
  
  pub(crate) fn window_active_in(surface: &Surface, window: NodeId) -> bool {
@@ -370,24 +461,36 @@ diff -r a/src/text_input.rs b/src/text_input.rs
      FOCUS.with(|f| {
          f.borrow()
              .get(&surface.key())
-@@ -2431,7 +2457,15 @@
+@@ -2692,9 +2734,26 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
      {
          return;
      }
 -    let old = focused(surface);
-+    let window = view.map(|v| crate::app_window::window_of(surface, v))
++    let window = view
++        .map(|v| crate::app_window::window_of(surface, v))
 +        .unwrap_or_else(|| surface.input_root().id());
 +    let dashboard = crate::app_window::is_dashboard(surface, window);
-+    let set_field = |field| FOCUS.with(|f| {
-+        let mut map = f.borrow_mut();
-+        let state = map.entry(surface.key()).or_default();
-+        if dashboard { state.dashboard = field; } else { state.view = field; }
-+    });
++    let set_field = |field| {
++        FOCUS.with(|f| {
++            let mut map = f.borrow_mut();
++            let state = map.entry(surface.key()).or_default();
++            if dashboard {
++                state.dashboard = field;
++            } else {
++                state.view = field;
++            }
++        });
++    };
 +    let old = focused_in_scope(surface, window);
      if old.as_ref() == view {
+-        if let Some(view) = view {
++        if let Some(view) = view
++            && !dashboard
++        {
+             crate::native::take_keyboard(surface, crate::app_window::window_of(surface, view));
+         }
          return;
-     }
-@@ -2454,7 +2488,7 @@
+@@ -2718,7 +2777,7 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
              input.with_editor(|e| e.set_focus(false));
              process(surface, old, &input);
          }
@@ -396,16 +499,20 @@ diff -r a/src/text_input.rs b/src/text_input.rs
          crate::input::set_state(surface, old, state::FOCUSED, false);
          send(surface, old, EventKind::Blur, || EventPayload::None);
          old.changed();
-@@ -2462,7 +2496,7 @@
-     if let Some(view) = view
-         && let Some(input) = input_of(view)
-     {
+@@ -2729,8 +2788,10 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+         let window = crate::app_window::window_of(surface, view);
+         // SetFocus sends WM_SETFOCUS synchronously. Let it update the active
+         // window before it can see the new field and activate its editor.
+-        crate::native::take_keyboard(surface, window);
 -        FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = Some(view.clone()));
++        if !dashboard {
++            crate::native::take_keyboard(surface, window);
++        }
 +        set_field(Some(view.clone()));
          input.focused.set(true);
          input.record_retries.set(0);
-         let window = crate::app_window::window_of(surface, view);
-@@ -3278,10 +3312,12 @@
+         input.active.set(window_active_in(surface, window));
+@@ -3941,10 +4002,12 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {

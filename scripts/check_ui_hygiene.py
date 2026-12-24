@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static hygiene gate for OyasumiVR NSH 0.10.0 TSX & i18n files."""
+"""Static hygiene gate for OyasumiVR NSH 0.11.0 TSX & i18n files."""
 from __future__ import annotations
 
 import json

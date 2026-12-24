@@ -601,14 +601,14 @@ Controlling the color temperature of the VR headset's display is currently suppo
 
 OyasumiVR은 다음으로 만들어졌습니다:
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, 데스크톱 및 VR 오버레이 UI)
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0` (TypeScript/TSX, 데스크톱 및 VR 오버레이 UI)
 - [Rust](https://www.rust-lang.org/) (Edition 2024, 핵심 로직, OpenVR 오버레이, 보조 sidecar)
 
 WebView2, Chromium, .NET 없이 네이티브로 실행됩니다.
 
 ## 개발
 
-개발에는 Rust `1.100.0`(`rust-toolchain.toml` 지정)과 Native Shell(`nsh` `0.10.1`)이 필요합니다.
+개발에는 Rust `stable`(`rust-toolchain.toml` 지정)과 Native Shell(`nsh` `0.11.0`)이 필요합니다.
 
 ### 프로젝트 구조
 

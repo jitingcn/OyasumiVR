@@ -1,8 +1,8 @@
-# OyasumiVR Interface Design System (NSH 0.10.1)
+# OyasumiVR Interface Design System (NSH 0.11.0)
 
 ## Targets
 - **Desktop (Windows primary, Linux secondary):** Compact OyasumiVR 12px-base desktop UI matching `develop:src-ui/styles/*.scss` (`6px` / `0.375rem` surface radius, 24/28/32px compact controls, persistent left sidebar, frameless custom title bar, system tray, global shortcuts).
-- **VR Overlays (`crates/oyasumi-vr-overlay/ui`):** Head-mounted / controller-relative windowless NSH 0.10.1 surfaces rendered via `nsh-overlay` (`pixel_ratio = 2.0`), high-contrast dark surfaces, large laser-friendly hit targets (>= 48pt).
+- **VR Overlays (`crates/oyasumi-vr-overlay/ui`):** Head-mounted / controller-relative windowless NSH 0.11.0 surfaces rendered via `nsh-overlay` (`pixel_ratio = 2.0`), high-contrast dark surfaces, large laser-friendly hit targets (>= 48pt).
 
 ## Typography & Surface Hierarchy
 - **12px base scale (`theme.json`):** `type-xs: 11px`, `type-sm: 12px`, `type-base: 12px`, `type-lg: 15px` (weight `400` card titles), `type-xl: 18px` (weight `400`–`500` pane titles), `type-2xl: 24px`.

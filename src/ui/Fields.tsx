@@ -39,13 +39,14 @@ export type InputProps = BaseInputProps & {
 
 /** Styled single-line text field wrapping `nsh/base` `Input`. */
 export function Input(props: InputProps) {
-  const [own, rest] = split(props, ["class", "size", "invalid", "leadingIcon", "trailing"]);
+  const [own, rest] = split(props, ["class", "size", "invalid", "leadingIcon", "trailing", "autoCorrect"]);
   const hasAdornment = own.leadingIcon !== undefined || own.trailing !== undefined;
 
   if (!hasAdornment) {
     return (
       <BaseInput
         {...rest}
+        autoCorrect={own.autoCorrect ?? false}
         accessibilityState={{ ...rest.accessibilityState, invalid: own.invalid ?? rest.accessibilityState?.invalid }}
         class={`${fieldSurface} ${fieldSize[own.size ?? "md"]} ${focusRing} ${own.invalid ? "border-destructive" : ""} disabled:opacity-50 placeholder:text-muted-foreground caret-ring ${own.class ?? ""}`}
       />
@@ -61,6 +62,7 @@ export function Input(props: InputProps) {
       </If>
       <BaseInput
         {...rest}
+        autoCorrect={own.autoCorrect ?? false}
         accessibilityState={{ ...rest.accessibilityState, invalid: own.invalid ?? rest.accessibilityState?.invalid }}
         class={`min-w-0 flex-1 text-foreground ${fieldSize[own.size ?? "md"]} px-0 disabled:opacity-50 placeholder:text-muted-foreground caret-ring`}
       />

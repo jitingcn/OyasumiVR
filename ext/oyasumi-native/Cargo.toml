@@ -1,6 +1,6 @@
 [package]
 name = "oyasumi-native"
-description = "Native Shell 0.10.1 bridge for oyasumi-core and in-process VR overlays"
+description = "Native Shell 0.11.0 bridge for oyasumi-core and in-process VR overlays"
 version = "26.12.0-beta.8"
 edition = "2024"
 license = "MIT"
@@ -15,7 +15,7 @@ all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
 
 [dependencies]
-nsh-core = "=0.10.1"
+nsh-core = "=0.11.0"
 oyasumi-core = { path = "../../crates/oyasumi-core" }
 oyasumi-vr-overlay = { path = "../../crates/oyasumi-vr-overlay", default-features = false, features = ["panel"] }
 serde = { version = "1.0.229", features = ["derive"] }

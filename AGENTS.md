@@ -4,18 +4,18 @@ Edit this file. `CLAUDE.md` imports it.
 
 ## The project
 
-OyasumiVR is a native desktop and SteamVR automation app for VRChat users, built on Native Shell (NSH) `0.10.1` and Rust. There is no WebView2, Chromium, CefSharp, .NET, Angular, Tauri, or Dear ImGui runtime in the app.
+OyasumiVR is a native desktop and SteamVR automation app for VRChat users, built on Native Shell (NSH) `0.11.0` and Rust. There is no WebView2, Chromium, CefSharp, .NET, Angular, Tauri, or Dear ImGui runtime in the app.
 
 | Directory | What it is |
 | --- | --- |
-| `App.tsx`, `src/shell/`, `src/pages/` | NSH `0.10.1` desktop UI shell and all 35 desktop routes |
+| `App.tsx`, `src/shell/`, `src/pages/` | NSH `0.11.0` desktop UI shell and all 35 desktop routes |
 | `src/ui/` | Shared semantic UI component wrappers over `nsh/base` and `theme.json` |
 | `src/i18n/` | ICU MessageFormat runtime and generated catalogs for 13 locales |
 | `src/models/`, `src/migrations/`, `src/utils/` | Domain models, 11 store migration suites, CCT and OSC utilities |
 | `src/services/` | Reactive signal-based domain services (`foundation`, `sleep-display`, `hardware-system`, `social-integrations`) |
 | `crates/oyasumi-core/` | Tauri-free Rust core (OpenVR, OSC, Lighthouse, Steam Frame, OS audio/power, store safety, VRChat logs, HTTP proxy, Elevated Sidecar gRPC client) |
 | `crates/oyasumi-vr-overlay/` | In-process VR overlay runtime (Dashboard, Tooltip, Notifications, Mic Mute, Splash, Windows WGC desktop mirror) plus its windowless NSH UI under `ui/` |
-| `ext/oyasumi-native/` | NSH `0.10.1` native extension bridging TSX to `oyasumi-core` and `oyasumi-vr-overlay` |
+| `ext/oyasumi-native/` | NSH `0.11.0` native extension bridging TSX to `oyasumi-core` and `oyasumi-vr-overlay` |
 | `src-elevated-sidecar/` | Preserved Rust sidecar for actions requiring administrator privileges |
 | `src-privileged-launcher/` | Preserved Rust launcher that verifies and starts the elevated sidecar |
 | `src-frame-helper/` | Preserved Rust helper installed on a paired Steam Frame |
@@ -35,7 +35,7 @@ GPU power limiting and MSI Afterburner profiles require administrator privileges
 
 - All UI colors come from `theme.json` semantic tokens (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `bg-primary`, `border-border`). Never write raw hex, RGB, RGBA, HSL, or OKLCH values or Tailwind color palette classes in TSX.
 - Use `<Icon name="..." />` from `src/ui/Icon.tsx` for all icons. Never use emoji or Unicode glyph characters as UI icons.
-- Use NSH `0.10.1` reactivity (`signal`, `computed`, `effect`, `batch`, `untrack`, `cleanup`). Never use `memo()`, never destructure component `props`, and never write signals inside component render bodies or effects.
+- Use NSH `0.11.0` reactivity (`signal`, `computed`, `effect`, `batch`, `untrack`, `cleanup`). Never use `memo()`, never destructure component `props`, and never write signals inside component render bodies or effects.
 - Inside `crates/oyasumi-vr-overlay/ui/`, use only `View`, `Text`, `Image`, `Button`, `Switch`, and `Slider` compatible with `nsh-overlay`. Do not render `Scroll`, `Input`, `Textarea`, `Canvas`, `CodeEditor`, or `Shader`.
 - Translations live in `assets/i18n/*.json`. After editing locale JSON files, run `python3 scripts/sync_locales.py` to regenerate `src/i18n/catalogs.generated.ts`.
 
@@ -62,7 +62,7 @@ pwsh -File scripts/package-windows.ps1
 
 ## Dependency pinning
 
-`nsh-core = "=0.10.1"` and `nsh-js = "=0.10.1"` rely on `quickjs-jit-stdlib = "=0.15.1"`, which requires `rsa` with the `sha2` feature (`=0.10.0-rc.19`). Keep the `_nsh_rsa_pin` optional dependency in NSH-linked Cargo manifests and keep `russh = "0.55.0"` in `crates/oyasumi-core/Cargo.toml`.
+`nsh-core = "=0.11.0"` and `nsh-js = "=0.11.0"` rely on `quickjs-jit-stdlib = "=0.15.3"`, which requires `rsa` with the `sha2` feature (`=0.10.0-rc.19`). Keep the `_nsh_rsa_pin` optional dependency in NSH-linked Cargo manifests and keep `russh = "0.55.0"` in `crates/oyasumi-core/Cargo.toml`.
 
 ## Steam Frame, icons, and debug reports
 

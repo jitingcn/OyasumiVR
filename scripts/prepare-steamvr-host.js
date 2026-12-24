@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const crate = 'nsh-platform-windows';
-const version = '0.10.1';
+const version = '0.11.0';
 const registry = join(process.env.CARGO_HOME || join(homedir(), '.cargo'), 'registry', 'src');
 function source() {
   return existsSync(registry) && readdirSync(registry)

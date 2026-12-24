@@ -601,14 +601,14 @@ Controlling the color temperature of the VR headset's display is currently suppo
 
 OyasumiVR is built with:
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, desktop and VR overlay UI)
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0` (TypeScript/TSX, desktop and VR overlay UI)
 - [Rust](https://www.rust-lang.org/) (Edition 2024, core logic, OpenVR overlay, and helper sidecars)
 
 It runs natively without WebView2, Chromium, or .NET.
 
 ## Development
 
-Requires Rust `1.100.0` (pinned in `rust-toolchain.toml`) and Native Shell (`nsh` `0.10.1`).
+Requires Rust `stable` (configured in `rust-toolchain.toml`) and Native Shell (`nsh` `0.11.0`).
 
 ### Project Layout
 
@@ -626,7 +626,7 @@ Linux (full check):
 bash scripts/verify.sh --all
 ```
 
-On Windows, run `node scripts/prepare-steamvr-host.js` before `nsh run .` to enable the SteamVR main tab. Packaging runs this step automatically. It builds the offscreen renderer against a local copy of NSH 0.10.1 under `.nsh/`. The tab has its own navigation and stays usable when the desktop window is minimized or in the tray.
+On Windows, run `node scripts/prepare-steamvr-host.js` before `nsh run .` to enable the SteamVR main tab. Packaging runs this step automatically. It builds the offscreen renderer against a local copy of NSH 0.11.0 under `.nsh/`. The tab has its own navigation and stays usable when the desktop window is minimized or in the tray.
 
 Windows (check, build, test, and package):
 

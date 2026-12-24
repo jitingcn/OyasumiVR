@@ -1,6 +1,6 @@
 import { writeFile } from "fs/promises";
 import { Canvas, cleanup, computed, Scroll, signal, Text, token, View } from "nsh";
-import { pickSavePath } from "nsh/desktop";
+import { FileDialog } from "nsh/desktop";
 import type { SleepingPose } from "../models";
 import {
   automationConfigs, dismissAllToasts, dismissToast, getSleepDetectorThresholdValues,
@@ -60,7 +60,7 @@ function toggleRecording() {
 
 async function exportData() {
   try {
-    const path = await pickSavePath({ fileName: "sleep-data.json", filters: [{ name: "JSON", extensions: ["json"] }] });
+    const path = await FileDialog.saveFile({ fileName: "sleep-data.json", filters: [{ name: "JSON", extensions: ["json"] }] });
     if (!path) return;
     const config = automationConfigs().SLEEP_MODE_ENABLE_FOR_SLEEP_DETECTOR;
     await writeFile(path, JSON.stringify({ timeData, thresholdValues, reportHandlingData, config }));

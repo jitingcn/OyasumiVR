@@ -100,9 +100,9 @@ function UiHarness() {
     <Pane scrollable testID="ui-harness">
       <SectionHeader
         title="OyasumiVR UI Gallery"
-        description="Interactive verification surface for NSH 0.10.1 controls"
+        description="Interactive verification surface for NSH 0.11.0 controls"
         icon="moon"
-        badge={<Badge label="NSH 0.10.1" tone="primary" icon="sparkles" />}
+        badge={<Badge label="NSH 0.11.0" tone="primary" icon="sparkles" />}
         actions={
           <View class="flex-row items-center gap-2">
             <StatusDot status="online" accessibilityLabel="VRChat Online" testID="status-dot" />

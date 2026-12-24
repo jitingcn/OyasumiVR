@@ -232,7 +232,7 @@ Pembuatan
 {{BUILT_WITH_BODY}}
 OyasumiVR dibuat dengan:
 
-- [Native Shell (NSH)](https://nsh.dev) `0.10.1` (TypeScript/TSX, UI desktop & overlay VR)
+- [Native Shell (NSH)](https://nsh.dev) `0.11.0` (TypeScript/TSX, UI desktop & overlay VR)
 - [Rust](https://www.rust-lang.org/) (Edition 2024, logika inti, overlay OpenVR, dan sidecar pendukung)
 
 Berjalan secara native tanpa WebView2, Chromium, atau .NET.
@@ -241,7 +241,7 @@ Berjalan secara native tanpa WebView2, Chromium, atau .NET.
 Pengembangan
 
 {{DEVELOPMENT_BODY}}
-Membutuhkan Rust `1.100.0` (ditentukan di `rust-toolchain.toml`) dan Native Shell (`nsh` `0.10.1`).
+Membutuhkan Rust `stable` (ditentukan di `rust-toolchain.toml`) dan Native Shell (`nsh` `0.11.0`).
 
 ### Struktur Proyek
 
