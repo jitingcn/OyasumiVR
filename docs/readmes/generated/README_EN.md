@@ -608,7 +608,7 @@ It runs natively without WebView2, Chromium, or .NET.
 
 ## Development
 
-Requires Rust `stable` (configured in `rust-toolchain.toml`) and Native Shell (`nsh` `0.11.0`).
+Requires Rust `1.101.0` (pinned in `rust-toolchain.toml`) and Native Shell (`nsh` `0.11.0`).
 
 ### Project Layout
 

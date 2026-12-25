@@ -261,7 +261,7 @@ async fn scan_for_devices(duration: Duration) {
         *ADAPTER.lock().await = None;
         return;
     }
-    let mut timer = Box::pin(sleep(duration));
+    let mut timer = std::pin::pin!(sleep(duration));
     loop {
         tokio::select! {
             _ = timer.as_mut() => {

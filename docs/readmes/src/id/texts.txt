@@ -241,7 +241,7 @@ Berjalan secara native tanpa WebView2, Chromium, atau .NET.
 Pengembangan
 
 {{DEVELOPMENT_BODY}}
-Membutuhkan Rust `stable` (ditentukan di `rust-toolchain.toml`) dan Native Shell (`nsh` `0.11.0`).
+Membutuhkan Rust `1.101.0` (ditentukan di `rust-toolchain.toml`) dan Native Shell (`nsh` `0.11.0`).
 
 ### Struktur Proyek
 

@@ -609,7 +609,7 @@ OyasumiVR создан при помощи:
 
 ## Разработка
 
-Требуются Rust `stable` (указан в `rust-toolchain.toml`) и Native Shell (`nsh` `0.11.0`).
+Требуются Rust `1.101.0` (указан в `rust-toolchain.toml`) и Native Shell (`nsh` `0.11.0`).
 
 ### Структура проекта
 

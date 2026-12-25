@@ -606,7 +606,7 @@ OyasumiVR ถูกพัฒนาโดยใช้เทคโนโลยี:
 
 ## การพัฒนา
 
-ต้องใช้ Rust `stable` (กำหนดไว้ใน `rust-toolchain.toml`) และ Native Shell (`nsh` `0.11.0`)
+ต้องใช้ Rust `1.101.0` (กำหนดไว้ใน `rust-toolchain.toml`) และ Native Shell (`nsh` `0.11.0`)
 
 ### โครงสร้างโปรเจกต์
 

@@ -595,7 +595,7 @@ OyasumiVR 基于以下技术构建：
 
 ## 开发
 
-开发需要 Rust `stable`（见 `rust-toolchain.toml`）和 Native Shell（`nsh` `0.11.0`）。
+开发需要 Rust `1.101.0`（见 `rust-toolchain.toml`）和 Native Shell（`nsh` `0.11.0`）。
 
 ### 项目结构
 

@@ -608,7 +608,7 @@ WebView2, Chromium, .NET 없이 네이티브로 실행됩니다.
 
 ## 개발
 
-개발에는 Rust `stable`(`rust-toolchain.toml` 지정)과 Native Shell(`nsh` `0.11.0`)이 필요합니다.
+개발에는 Rust `1.101.0`(`rust-toolchain.toml` 지정)과 Native Shell(`nsh` `0.11.0`)이 필요합니다.
 
 ### 프로젝트 구조
 
